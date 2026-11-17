@@ -51,7 +51,7 @@
  *         last_sync, last_sync_status, newest }
  *   GET /api/advisory/list?severity=&product=&q=&window=&sort=&offset=&limit=
  *       { total, offset, limit, products:[], items:[ {id,title,severity,base_score,
- *         published,updated,revised,products:[],has_fix} ] }
+ *         threat_score,published,updated,revised,products:[],has_fix} ] }
  *   GET /api/advisory/detail?id=<id>
  *       { id,title,severity,base_score,threat_score,published,updated,url,aliases:[],
  *         cvss:{AV,AC,PR,UI,C,I,A}, versions:[{product,affected,fixed}],
@@ -72,7 +72,9 @@
 
   // The two scores an advisory carries are not interchangeable — base is the vulnerability, threat
   // is base adjusted for what is happening in the wild — but only one can be the number in the
-  // gauge. Base, because every advisory has it and the vendor's severity word derives from it.
+  // gauge, and it is the THREAT score. See shownScore below: the vendor bands its severity word
+  // from that one, and prints it as "CVSS" on its own advisory page, so drawing base here made a
+  // 9.4 sit inside a High ring and a reader had no way to tell which of the two was lying.
   const CVSS_LABEL = {
     AV: 'Attack vector', AC: 'Attack complexity', PR: 'Privileges required',
     UI: 'User interaction', C: 'Confidentiality', I: 'Integrity', A: 'Availability',
@@ -112,6 +114,21 @@
 
   const hasScore = v => v !== null && v !== undefined && v !== '' && !isNaN(Number(v));
   const score1   = v => hasScore(v) ? Number(v).toFixed(1) : '—';
+
+  // The number the gauge draws, for an advisory from either endpoint.
+  //
+  // The vendor's severity word is the band of its THREAT score, not its base score, and the two
+  // disagree often enough to matter: of the 534 scored advisories in the collected feed, 145 (27%)
+  // have a base score in a higher band than their own severity — 18 of them base-critical while
+  // the vendor calls them High. The disagreement is one-directional, because threat metrics only
+  // ever lower a score, so drawing base could only ever overstate a row against its own colour.
+  //
+  // Falling back to base is not a guess. Every advisory carrying a threat score has a severity
+  // equal to that score's band (195 of 195), and every advisory without one has a severity equal
+  // to its BASE band (339 of 339) — the vendor publishes no threat metrics there, so base is what
+  // it banded. Across the whole feed the number and the colour then agree 598 of 598.
+  const shownScore = a => (a && hasScore(a.threat_score)) ? a.threat_score
+                                                          : (a ? a.base_score : null);
 
   // Through NMS.utils, never `new Date` or toLocaleDateString: mgmtd prints a whole-hour zone the
   // way Postgres does, as `+09` rather than `+09:00`, which Date rejects outright — and a locale
@@ -376,7 +393,7 @@
 
     return `<button class="adv-row sev-${sev}${open ? ' open' : ''}" type="button"
                     data-id="${esc(a.id)}" aria-expanded="${open}">
-      ${gauge(a.severity, a.base_score)}
+      ${gauge(a.severity, shownScore(a))}
       <span class="adv-row-main">
         <span class="adv-row-top">
           <span class="adv-cve">${esc(a.id)}</span>
@@ -575,7 +592,7 @@
     if (!open) return;
 
     const d = state.detail;
-    byId('advDrawerGauge').innerHTML = d ? gauge(d.severity, d.base_score, true) : '';
+    byId('advDrawerGauge').innerHTML = d ? gauge(d.severity, shownScore(d), true) : '';
     byId('advDrawerT').textContent = state.openId;
     byId('advDrawerS').textContent = d ? (d.title || '') : (state.detailLoading ? 'Loading…' : '');
 

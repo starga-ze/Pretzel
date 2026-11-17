@@ -250,8 +250,12 @@ void AdvisoryController::list(MgmtdServiceManager& sm, const pz::http::HttpReque
     if (sort == "published")
         order = "ORDER BY published_at DESC NULLS LAST, id DESC";
     else if (sort == "severity")
+        // Tie-break on the same number the band itself comes from. Ordering a band by
+        // base_score put a 9.4-base/7.7-threat row above an 8.9-base/8.8-threat one, which
+        // is backwards by the vendor's own measure — the two are only interchangeable for
+        // the advisories that carry no threat metrics, and coalesce is exactly those.
         order = "ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 "
-                "WHEN 'low' THEN 3 ELSE 4 END, base_score DESC NULLS LAST, "
+                "WHEN 'low' THEN 3 ELSE 4 END, coalesce(threat_score, base_score) DESC NULLS LAST, "
                 "coalesce(source_updated, published_at) DESC NULLS LAST, id DESC";
 
     const std::string sev = isSeverity(severity) ? severity : std::string();
@@ -274,7 +278,7 @@ void AdvisoryController::list(MgmtdServiceManager& sm, const pz::http::HttpReque
             body["total"] = std::stoi(*n);
 
         const auto rows = db.queryRows(
-            std::string("SELECT id, title, severity, base_score, "
+            std::string("SELECT id, title, severity, base_score, threat_score, "
                         " to_char(published_at, '") + kTs + "'), to_char(source_updated, '" + kTs + "'), "
             // `revised` is the vendor's own revision, not this appliance's observation of one —
             // see the note in overview() for why those are different and which one a reader wants.
@@ -284,21 +288,29 @@ void AdvisoryController::list(MgmtdServiceManager& sm, const pz::http::HttpReque
 
         for (const auto& r : rows)
         {
-            if (r.size() < 9)
+            if (r.size() < 10)
                 continue;
             json a;
             a["id"] = r[0];
             a["title"] = r[1];
             a["severity"] = r[2];
+            // Both scores travel with the row. The vendor bands its severity word from the THREAT
+            // score, not the base one, and prints that same number on its own advisory page — so a
+            // list that carried base alone could only draw a figure that contradicts its own
+            // colour. The console picks between them; the API states both and decides nothing.
             if (r[3].empty())
                 a["base_score"] = nullptr;
             else
                 a["base_score"] = std::stod(r[3]);
-            a["published"] = r[4];
-            a["updated"] = r[5];
-            a["products"] = parseTextArray(r[6]);
-            a["has_fix"] = (r[7] == "t");
-            a["revised"] = (r[8] == "t");
+            if (r[4].empty())
+                a["threat_score"] = nullptr;
+            else
+                a["threat_score"] = std::stod(r[4]);
+            a["published"] = r[5];
+            a["updated"] = r[6];
+            a["products"] = parseTextArray(r[7]);
+            a["has_fix"] = (r[8] == "t");
+            a["revised"] = (r[9] == "t");
             body["items"].push_back(std::move(a));
         }
 
