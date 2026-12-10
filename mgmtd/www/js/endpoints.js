@@ -1,4 +1,4 @@
-/* endpoints.js — Configuration ▸ API Profile ▸ API Endpoint.
+/* endpoints.js — Configuration ▸ API Endpoint.
  *
  * An API Endpoint is one call pretzel can make: the path and the query parameters, and nothing
  * about who to make it against. Keeping the device out is what makes it reusable — "fetch the
@@ -63,7 +63,7 @@
     // same tsg_id scope as ZTNA. It differs only in host and path layout, and it takes no region
     // header: the tenant is already the token's scope, so there is nothing left to disambiguate.
     scm: {
-      device: 'sase', label: 'Strata Cloud Manager', enabled: true,
+      device: 'sase', label: 'Strata Cloud Manager API', enabled: true,
       url: 'https://api.strata.paloaltonetworks.com/config/deployment/v1/service-connections',
       headers: [],
       params: [],
@@ -89,7 +89,7 @@
     // key. `cursor` is deliberately NOT seeded: it is a position handed back by the previous
     // response, so a value pinned in configuration would re-read the same page for ever.
     pab: {
-      device: 'sase', label: 'Prisma Browser', enabled: true,
+      device: 'sase', label: 'Prisma Browser API', enabled: true,
       url: 'https://api.sase.paloaltonetworks.com/seb-api/v1/user-requests?limit=1000&sort=request.created_at&order=desc',
       headers: [],
       // For SASE the query string IS the params list — splitSaseUrl() parses it off the URL the
@@ -234,14 +234,15 @@
     return deviceType === 'sase' ? blankSase(st) : blankNgfw(st);
   };
 
-  // The path + query string this endpoint calls, percent-encoded — matches the server-side build and
-  // is what actually goes on the wire.
+  // The path + query string this endpoint calls, as it is read: <show> and entry[@name='…'] stay
+  // themselves, the way API Collection shows them. Only for the screen — a call sends path and params
+  // separately and collectord percent-encodes them on the way out.
   function effectivePath(e) {
     let path = e.path || '';
     (e.params || []).forEach(p => {
       if (!p.name) return;
       path += (path.indexOf('?') === -1) ? '?' : '&';
-      path += encodeURIComponent(p.name) + '=' + encodeURIComponent(p.value);
+      path += `${p.name}=${p.value}`;
     });
     return path;
   }
@@ -340,13 +341,8 @@
   };
 
   // ── Render ───────────────────────────────────────────────────────────────────
-  // Two columns, not one badge stacked on another: device type decides which credentials can run the
-  // endpoint at all, subtype decides how the call is built. They answer different questions and are
-  // sorted and scanned separately.
-  const deviceBadge = (e) =>
-    `<span class="api-badge dev-${esc(e.device_type)}">${esc(e.device_type.toUpperCase())}</span>`;
-  const subtypeBadge = (e) =>
-    `<span class="api-badge ${esc(e.subtype)}">${esc(subtypeSpec(e.subtype).label)}</span>`;
+  // Device type is the heading a row sits under, since it decides which credentials can run the
+  // endpoint at all; subtype, which decides how the call is built, is the column.
 
   // Collection first, the local test only as a fallback. An endpoint no connector collects has no
   // other evidence, so the button is still worth having — but once it IS collected, what the
@@ -393,22 +389,23 @@
     searchPlaceholder: 'Search endpoints…',
     empty: `<div class="cfg-empty">No API endpoints yet — click <b>Add Endpoint</b> to define one.</div>`,
     onRows: wireRows,
+    group: { text: (e) => DEVICE_TYPES.find(d => d.id === e.device_type).label },
+    tools: () => '<button class="btn-primary btn-sm" id="epAdd">+ Add Endpoint</button>',
+    onTools: (el) => el.querySelector('#epAdd').addEventListener('click', () => openAddPicker()),
     columns: [
-      { key: 'name', label: 'Name', cls: 'col-name', filter: 'text',
+      { key: 'name', label: 'Name', cls: 'col-name', width: 18, filter: 'text',
         text: (e) => e.name,
         cell: (e) => `<div class="cell-name">${esc(e.name) || '<span class="muted">unnamed</span>'}</div>` },
-      { key: 'description', label: 'Description', cls: 'col-desc', filter: 'text',
-        text: (e) => e.description },
-      { key: 'device_type', label: 'Device Type', cls: 'col-dev', filter: 'enum',
-        text: (e) => String(e.device_type || '').toUpperCase(), cell: deviceBadge },
-      { key: 'subtype', label: 'SubType', cls: 'col-type', filter: 'enum',
-        text: (e) => subtypeSpec(e.subtype).label, cell: subtypeBadge },
-      { key: 'endpoint', label: 'Endpoint', cls: 'col-ep', filter: 'text',
+      { key: 'subtype', label: 'SubType', cls: 'col-type', width: 11, min: 90, filter: 'enum',
+        text: (e) => subtypeSpec(e.subtype).label },
+      { key: 'endpoint', label: 'Endpoint', cls: 'col-ep', width: 34, min: 160, filter: 'text',
         text: effectiveUrl,
         cell: (e) => `<span class="ep-path" title="${esc(effectiveUrl(e))}">${esc(effectiveUrl(e))}</span>` },
-      { key: 'status', label: 'Status', cls: 'col-status', filter: 'enum',
+      { key: 'description', label: 'Description', cls: 'col-desc', width: 18, filter: 'text',
+        text: (e) => e.description },
+      { key: 'status', label: 'Status', cls: 'col-status', width: 6, min: 108, filter: 'enum',
         text: statusText, sortValue: statusRank, cell: statusCell },
-      { key: 'act', label: '', cls: 'col-act', sort: false,
+      { key: 'act', label: '', cls: 'col-act', fixed: 214, sort: false,
         cell: (e, i) => `
           <button class="btn-sm" data-test="${i}">Endpoint Test</button>
           <button class="icon-btn" data-edit="${i}" title="Edit">
@@ -426,14 +423,6 @@
 
     el.innerHTML = `
       <div class="cfg-page">
-        <div class="cfg-toolbar">
-          <div class="cfg-toolbar-meta">
-            <span class="cfg-h">API Endpoints</span>
-            <span class="cfg-h-sub">${state.endpoints.length} endpoint${state.endpoints.length === 1 ? '' : 's'}</span>
-          </div>
-          <button class="btn-primary btn-sm" id="epAdd">+ Add Endpoint</button>
-        </div>
-
         <div id="epTable"></div>
 
       </div>
@@ -619,8 +608,7 @@
     });
   }
 
-  // The preview is the encoded URL that actually goes on the wire — for XML that means the pasted
-  // <> show up percent-encoded, which is the point.
+  // The whole call as one line, assembled from whatever the form holds right now.
   function refreshPreview() {
     const body = document.getElementById('epBody');
     const prev = document.getElementById('epPreview');
@@ -859,7 +847,7 @@
 
     if (!keys.length) {
       window.NMS.notice(`No API Credential is bound to a ${e.device_type.toUpperCase()} device yet — add one under ` +
-            'API Profile ▸ API Credential first.');
+            'Configuration ▸ API Credentials first.');
       return;
     }
 
@@ -983,7 +971,6 @@
   }
 
   function wire() {
-    document.getElementById('epAdd')?.addEventListener('click', openAddPicker);
     table.mount(document.getElementById('epTable'), state.endpoints);
   }
 

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace pz::topologyd
 {
@@ -29,14 +30,34 @@ class TopologydServiceManager;
 // connectors, which scope the samples — that chain is how `site` becomes a key over a table that has
 // no site column of its own.
 
-// The newest sample per (connector, endpoint) stream — the raw material of a composition.
+// One endpoint a connector polls on one device.
+struct Stream
+{
+    std::string connectorOid;
+    std::string endpointOid;
+    nlohmann::json endpoint;
+    long intervalSec{0};
+};
+
+// What a stream last gave: its newest good answer, and how its newest attempt went.
 struct CollectedSample
 {
     std::string body;
     std::string at;
-    bool ok{false};
+    long ageSec{-1};
+    bool ok{false};          // there is a good answer to read
+    bool lastOk{false};      // the newest attempt was one
+    bool truncated{false};
+    std::string error;       // of the newest attempt
 };
-using SampleMap = std::unordered_map<std::string, CollectedSample>;
+
+// The raw material of a composition: the streams of each device in scope, and their samples keyed
+// by (connector, endpoint).
+struct Collected
+{
+    std::unordered_map<std::string, std::vector<Stream>> streams;
+    std::unordered_map<std::string, CollectedSample> samples;
+};
 
 class TopologyService
 {
@@ -53,10 +74,10 @@ private:
     // The two halves of the picture. Separate because they are separate estates that happen to
     // belong to the same customer: the SASE fabric is a service someone else runs, the firewalls are
     // boxes in the customer's own racks. They are not two views of one graph.
-    // `samples` is read once per composition and passed to both halves. It carries the response
+    // `collected` is read once per composition and passed to both halves. It carries the response
     // bodies, so scanning it twice would double the only expensive part of this job.
-    nlohmann::json composeSase(const std::string& siteOid, const SampleMap& samples, nlohmann::json& sources);
-    nlohmann::json composeNgfw(const std::string& siteOid, const SampleMap& samples, nlohmann::json& sources);
+    nlohmann::json composeSase(const std::string& siteOid, const Collected& collected, nlohmann::json& sources);
+    nlohmann::json composeNgfw(const std::string& siteOid, const Collected& collected, nlohmann::json& sources);
 
     // The one place the two estates are joined, and it runs after both are composed because it needs
     // both: a Service Connection's peer address, read off the Prisma side, matched against the

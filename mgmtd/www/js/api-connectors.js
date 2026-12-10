@@ -139,16 +139,16 @@
   const endpointByOid = (oid) => (window.NMS.apiEndpoints && window.NMS.apiEndpoints.byOid(oid)) || null;
   const endpointName = (oid) => { const e = endpointByOid(oid); return e ? e.name : ''; };
 
-  // The path with the endpoint's own parameters applied — what the device will actually be
-  // asked for, and what the test sends.
-  function endpointPath(oid) {
+  // The path with the endpoint's own parameters applied: as it is read on screen, or — with
+  // encodeURIComponent — as the test sends it.
+  function endpointPath(oid, enc = (s) => s) {
     const e = endpointByOid(oid);
     if (!e) return '';
     let path = e.path || '';
     (e.params || []).forEach(p => {
       if (!p || !p.name) return;
       path += (path.indexOf('?') === -1) ? '?' : '&';
-      path += encodeURIComponent(p.name) + '=' + encodeURIComponent(p.value || '');
+      path += enc(p.name) + '=' + enc(p.value || '');
     });
     return path;
   }
@@ -173,18 +173,11 @@
             <div class="cell-sub">${esc(o.target)}</div>`;
   }
 
-  // The site is derived from the bound device, not stored on the connector.
-  function siteCell(c) {
-    const o = objectByOid(c.object);
-    const name = o ? siteName(o.site) : '';
-    return name ? `<span class="cell-name">${esc(name)}</span>` : `<span class="muted">—</span>`;
-  }
-
   function profileCell(c) {
     if (!c.auth_profile) return `<span class="authp-missing">none</span>`;
     const name = window.NMS.apiKeys && window.NMS.apiKeys.label(c.auth_profile);
     return name
-      ? `<span class="authp-chip">${esc(name)}</span>`
+      ? esc(name)
       : `<span class="authp-missing" title="Profile ${esc(c.auth_profile)} no longer exists">missing</span>`;
   }
 
@@ -227,6 +220,7 @@
   // ── Column accessors ─────────────────────────────────────────────────────────
   // Plain text for search, filtering and ordering. A reference that no longer resolves reads as
   // "missing" here exactly as it does in the cell, so filtering for the broken ones is possible.
+  // The site is derived from the bound device, not stored on the connector.
   const siteText = (c) => {
     const o = objectByOid(c.object);
     return o ? (siteName(o.site) || '') : '';
@@ -292,6 +286,7 @@
   // ── Table (sort / filter / search) ───────────────────────────────────────────
   // Rebuilt on every render because it names what is still missing.
   let tableEmpty = '';
+  let addBlocker = '';   // what has to be defined before a connector can be added
 
   const table = window.NMS.table.create({
     id: 'cfg.connectors',
@@ -300,26 +295,27 @@
     empty: () => tableEmpty,
     onRows: wireRows,
     rowClass: (c) => (anyEnabled(c) ? '' : 'row-off'),
+    group: { text: siteText, none: 'No site' },
+    tools: () => `${addBlocker ? `<span class="tbl-note">${esc(addBlocker)}</span>` : ''}
+      <button class="btn-primary btn-sm" id="acAdd" ${addBlocker ? 'disabled' : ''}>+ Add Connector</button>`,
+    onTools: (el) => el.querySelector('#acAdd').addEventListener('click', () => openEditor(null)),
     columns: [
-      { key: 'name', label: 'Name', cls: 'col-name', filter: 'text',
+      { key: 'name', label: 'Name', cls: 'col-name', width: 18, filter: 'text',
         text: (c) => c.name,
-        // The description is on the same cell, so the search box has to see it.
-        searchText: (c) => [c.name, c.description].filter(Boolean).join(' '),
-        cell: (c) => `<div class="cell-name">${esc(c.name) || '<span class="muted">unnamed</span>'}</div>
-          ${c.description ? `<div class="cell-sub">${esc(c.description)}</div>` : ''}` },
-      { key: 'site', label: 'Site', cls: 'col-site', filter: 'enum',
-        text: siteText, cell: siteCell },
-      { key: 'device', label: 'Device', cls: 'col-obj', filter: 'text',
+        cell: (c) => `<div class="cell-name">${esc(c.name) || '<span class="muted">unnamed</span>'}</div>` },
+      { key: 'device', label: 'Device', cls: 'col-obj', width: 19, filter: 'text',
         text: objectText, cell: objectCell },
-      { key: 'api_key', label: 'API Credential', cls: 'col-authp', filter: 'enum',
+      { key: 'api_key', label: 'API Credential', cls: 'col-authp', width: 18, min: 110, filter: 'enum',
         text: profileText, cell: profileCell },
-      { key: 'collection', label: 'Endpoint Control', cls: 'col-ep', filter: 'text',
+      { key: 'collection', label: 'Endpoint Control', cls: 'col-ep', width: 33, min: 200, filter: 'text',
         text: collectionText,
         sortValue: (c) => (c.items || []).length,
         // The hover card is anchored to this element, so the index rides on it rather than on the
         // td — the cell markup is the tab's, the td is the table module's.
         cell: (c, i) => `<div data-ep="${i}">${collectionCell(c)}</div>` },
-      { key: 'act', label: '', cls: 'col-act', sort: false,
+      { key: 'description', label: 'Description', cls: 'col-desc', width: 20, filter: 'text',
+        text: (c) => c.description },
+      { key: 'act', label: '', cls: 'col-act', fixed: 96, sort: false,
         cell: (c, i) => `
           <button class="icon-btn" data-edit="${i}" title="Edit">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4z"/></svg>
@@ -345,7 +341,7 @@
       endpointList().length ? '' : 'an API endpoint',
     ].filter(Boolean);
     const ready = !missingParts.length;
-    const addBlocker = ready ? '' : `Define ${missingParts.join(', ')} first — a connector binds them together.`;
+    addBlocker = ready ? '' : `Define ${missingParts.join(', ')} first — a connector binds them together.`;
 
     const emptyHint = ready
       ? 'click <b>Add Connector</b> to decide what a device is polled for.'
@@ -359,18 +355,6 @@
 
     el.innerHTML = `
       <div class="cfg-page">
-        <div class="cfg-toolbar">
-          <div class="cfg-toolbar-meta">
-            <span class="cfg-h">API Connectors</span>
-            <span class="cfg-h-sub">${addBlocker
-              ? esc(addBlocker)
-              : `${state.connectors.length} connector${state.connectors.length === 1 ? '' : 's'}
-                 · ${objects().length} device${objects().length === 1 ? '' : 's'} available`}</span>
-          </div>
-          <button class="btn-primary btn-sm" id="acAdd" ${ready ? '' : 'disabled'}
-                  title="${esc(addBlocker)}">+ Add Connector</button>
-        </div>
-
         <div id="acTable"></div>
       </div>
 
@@ -765,7 +749,7 @@
       // reference is resolved here and the finished path is sent.
       const payload = testPayload(c);
       payload.api_type = endpointApiType(endpointOid);
-      payload.endpoint = endpointPath(endpointOid);
+      payload.endpoint = endpointPath(endpointOid, encodeURIComponent);
       payload.params = [];   // an endpoint carries its own parameters
       res = await runDeviceTest('/api/connector/endpoint-test', payload);
     } catch (e) {
@@ -815,7 +799,6 @@
   }
 
   function wire() {
-    document.getElementById('acAdd')?.addEventListener('click', () => openEditor(null));
     table.mount(document.getElementById('acTable'), state.connectors);
   }
 

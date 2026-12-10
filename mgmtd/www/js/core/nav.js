@@ -1,7 +1,7 @@
 /* nav.js — everything that decides where you are and what you can reach.
  *
  * The single source of truth for the console's shape: which pages exist (PAGES), how
- * Configuration is grouped into tabs (SETTINGS_GROUPS), and what the sidebar lists (SIDEBAR_NAV).
+ * Configuration is made of (SETTINGS_GROUPS), and what the sidebar lists (SIDEBAR_NAV).
  * The sidebar, its flyouts, its collapse state and its tiers are all renderings of that.
  *
  *   NMS.nav.PAGES / SETTINGS_GROUPS / SETTINGS_SECTIONS / groupOfTab / parseHref
@@ -12,64 +12,33 @@
 
   window.NMS = window.NMS || {};
 
-  // ── Configuration groups ─────────────────────────────────────────────────
-  // One definition drives both navigation levels: the sidebar flyout lists the groups, and the
-  // topbar shows the tabs of whichever group is open. A group with a single tab renders no tab
-  // row; its name in the flyout is the whole story.
+  // ── Configuration pages ──────────────────────────────────────────────────
+  // One entry per page. The sidebar flyout lists them under their section heading and opening one
+  // shows that page alone; there is no tab row, so the section is read where the page is chosen.
   //
-  // `section` is what the group configures, and it is what the flyout puts its headings on. Without
-  // it the flyout was one flat list of seven, and "AI Provider" sat next to "API Profile" with
-  // nothing to say that one decides what the appliance itself says to a vendor while the other
-  // describes the estate it manages — two words a letter apart doing entirely different jobs.
+  //   Infrastructure  where things are, what is there, and how it is called
+  //   AI              which vendors serve a turn, and who inspects it on the way
+  //   System          who may sign in
   //
-  //   Infrastructure  Site Management   where things are, and what is there (a Site is one customer)
-  //                   API Profile       the reusable definitions a connector references
-  //                   API Connector     binding a device + credential + endpoints on a schedule
-  //   AI              AI Provider       which vendors serve a turn (the pretzel-ai deployment)
-  //                   AI Route          how a turn reaches a model, and who inspects it on the way
-  //   System          User Management   who may sign in
-  //
-  // System Operation is NOT here. Saving and loading a configuration file, and the appliance's own
-  // upkeep, are things you DO — they take effect when pressed, they stage nothing, and there is no
-  // Publish for them. Everything else in this flyout is a declaration you edit and then publish,
-  // and putting an action among them made Publish look like it applied to both.
-  //
-  // The order is the sidebar's own, read top to bottom: the column puts Infrastructure first, under
-  // SITE, and AI after it, under SHARED. A flyout that opens off that column and then re-sorts what
-  // it contains makes the operator hold two orders in their head for one set of things. System is
-  // last in both, being the one an operator visits least.
-  //
-  // This decides where a bare /settings lands, since settingsDefaultTab is the first tab of the
-  // first group — Sites, which is both the most-visited page here and the one everything else in
-  // the estate is declared against.
+  // The order within a section is the order things are set up in, and the first entry is where a
+  // bare /settings lands.
+  const page = (section, id, label) => ({ id, label, section, tabs: [{ id, label }] });
   const SETTINGS_GROUPS = [
-    { id: 'site-management', label: 'Site Management', section: 'infra', tabs: [
-        { id: 'sites',        label: 'Sites'        },
-        { id: 'devices',      label: 'Devices'      } ] },
-    { id: 'api-profile', label: 'API Profile', section: 'infra', tabs: [
-        { id: 'api-key',      label: 'API Credential' },
-        { id: 'api-endpoint', label: 'API Endpoint' } ] },
-    { id: 'api-connector', label: 'API Connector', section: 'infra', tabs: [
-        { id: 'api-connector', label: 'API Connector' } ] },
-    { id: 'ai-provider', label: 'AI Provider', section: 'ai', tabs: [
-        { id: 'ai-provider', label: 'AI Provider' } ] },
-    { id: 'ai-route', label: 'AI Route', section: 'ai', tabs: [
-        { id: 'ai-route', label: 'AI Route' } ] },
-    // One group each rather than two tabs under a "System Management" heading. They are not two
-    // views of one subject the way Sites and Devices are: one is who may sign in, the other is what
-    // the appliance does with its own disks and clock, and an operator going to either was reading
-    // a tab row to find out they had landed on the wrong one. The tab ids are unchanged — users.js
-    // and operation.js still key off `user` and `operation` — so only the way in moved.
-    { id: 'user-management', label: 'User Management', section: 'system', tabs: [
-        { id: 'user',         label: 'User Management'  } ] },
-    // No `section`, deliberately: this group is promoted to its own sidebar entry under
-    // Administrator, and the missing field is what keeps it out of the Configuration flyout. It
-    // stays in this list because ?tab=operation still has to resolve to a group and a heading.
+    page('infra',  'sites',         'Sites'),
+    page('infra',  'devices',       'Devices'),
+    page('infra',  'api-key',       'API Credentials'),
+    page('infra',  'api-endpoint',  'API Endpoint'),
+    page('infra',  'api-connector', 'API Connector'),
+    page('ai',     'ai-provider',   'AI Provider'),
+    page('ai',     'ai-route',      'AI Route'),
+    page('system', 'user',          'User Management'),
+    // No `section`, deliberately: it has its own sidebar entry under Administrator, and the missing
+    // field keeps it out of the Configuration flyout. It stays in this list because ?tab=operation
+    // still has to resolve to a heading.
     //
-    // `staging: false` for the same reason it has no section: it is not part of the candidate.
-    // Its cards act on the appliance immediately — Load swaps the running configuration, Update
-    // re-crawls — so there is nothing here for a Publish to send and nothing for a Revert to put
-    // back. It is the one settings group that stages nothing (see buildTopbar).
+    // `staging: false` because it is not part of the candidate. Its cards act on the appliance
+    // immediately — Load swaps the running configuration, Update re-crawls — so there is nothing
+    // here for a Publish to send (see buildTopbar).
     { id: 'system-operation', label: 'System Operation', staging: false, tabs: [
         { id: 'operation',    label: 'System Operation' } ] },
   ];
@@ -217,8 +186,7 @@
 
     { type: 'section', label: 'Administrator' },
     {
-      // A flyout group, not a link: the groups live here so the topbar carries a single row of
-      // tabs. Each subitem opens its group's first tab.
+      // A flyout group, not a link: the pages are chosen here, each opening on its own.
       type: 'group', id: 'configuration', label: 'Configuration',
       // `section` is what puts a group in this flyout, and its absence is what takes it out. A
       // group promoted to a sidebar entry of its own drops the field and disappears from here,
@@ -285,8 +253,7 @@
     'benchtest':       { title: 'Benchtest', tabs: [
                            { id: 'test',   label: 'Test'   },
                            { id: 'result', label: 'Result' } ] },
-    // The group is chosen in the sidebar flyout (SETTINGS_GROUPS); the topbar shows that
-    // group's name and one row of its tabs.
+    // The page is chosen in the sidebar flyout (SETTINGS_GROUPS); the topbar shows its name.
     //
     // `staging: true` — the only page whose tabs edit a candidate, so the only page that carries
     // Publish and Revert. A group inside it may opt out with its own `staging: false`.
@@ -320,6 +287,7 @@
     document.querySelectorAll('.nav-group .nav-group-toggle').forEach(toggle => {
       let subs;
       try { subs = JSON.parse(toggle.dataset.subitems || '[]'); } catch (_) { return; }
+      if (!subs.some(s => s.tabs)) return;   // the site switcher's active entry is not a tab
       let any = false;
       subs.forEach(s => {
         s.active = !!(s.tabs && s.tabs.indexOf(tabId) !== -1);
@@ -677,9 +645,8 @@
       try { subs = JSON.parse(toggle.dataset.subitems || '[]'); } catch (_) { /* ignore */ }
 
       // A heading is emitted whenever the section changes, so a flyout whose items carry none
-      // renders exactly as it did before. Configuration is the only one that uses them today, and
-      // it needs them: "AI Provider" and "API Profile" are two words a letter apart doing
-      // different jobs, and a flat list of six gave the reader nothing to tell them apart by.
+      // renders exactly as it did before. Configuration is the only one that uses them today:
+      // without them nothing says whether a page configures the infrastructure, the AI or the system.
       //
       // The panel's own name is dropped when it has them. It would sit directly above the first
       // section heading in the same size, weight and colour — two stacked labels where the reader

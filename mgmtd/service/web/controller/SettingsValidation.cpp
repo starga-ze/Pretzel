@@ -128,7 +128,7 @@ bool validSite(const json& s)
 // running_config is append-versioned and shown verbatim in the review diff, so a secret written
 // there would be permanent and visible. They stay in the operator's browser until the encrypted
 // credential store exists, and a commit carrying one is refused below.
-//   { oid, name, device, endpoint, username? }
+//   { oid, name, description?, device, endpoint, username? }
 bool validApiKey(const json& k)
 {
     if (!k.is_object())

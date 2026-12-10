@@ -44,6 +44,7 @@ private:
     struct ProbeTarget
     {
         std::string ip;
+        std::vector<std::string> configured;   // device targets at this address, port included
         std::uint16_t sequence = 0;
         bool alive = false;
     };

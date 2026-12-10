@@ -61,6 +61,11 @@ bool recordTlsStep(const pz::http::ClientResponse& r, bool hadPin, nlohmann::jso
 std::string extractXmlTag(const std::string& xml, const std::string& tag);
 std::string xmlErrorMessage(const std::string& xml);
 
+// The PAN-OS XML API answers a command it refused with HTTP 200 and status="error" in the body, so
+// the HTTP status alone cannot say whether a read worked. True for such an answer — except "No such
+// node", which is how it says that part of the configuration was never set: a finding, not a fault.
+bool xmlRejected(const std::string& body);
+
 // Build the PAN-OS keygen request: the pinned base request with the account credentials appended as
 // query parameters (the form every release accepts). Shared so CredentialController (which persists
 // the key) and EndpointController (which uses it transiently) issue keys the exact same way.
@@ -107,7 +112,7 @@ inline constexpr std::size_t kMaxSampleBody = 64 * 1024;
 // ships to engined. A pure function of its inputs (no timer, no IPC, no config), which is what makes
 // it unit-testable in isolation.
 //
-//   ok          : tlsOk && requestSent && HTTP 200 — a usable response, not merely a reply
+//   ok          : tlsOk && requestSent && HTTP 200 && !xmlRejected — a usable response, not merely a reply
 //   http_status : present only when the request was actually sent (a pin gate stops before that)
 //   body        : the response, cut to `maxBody`; `truncated` says whether it was
 //   error       : set only when !ok, naming the stage that failed

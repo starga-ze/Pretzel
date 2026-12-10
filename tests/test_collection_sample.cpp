@@ -138,3 +138,29 @@ TEST(CollectionSample, BodyExactlyAtTheCapIsNotTruncated)
     EXPECT_FALSE(s.at("truncated").get<bool>());
     EXPECT_EQ(s.at("body").get<std::string>().size(), kCap);
 }
+
+TEST(CollectionSample, AnXmlCommandTheDeviceRefusedIsAFailureDespiteThe200)
+{
+    auto r = okResponse();
+    r.body = "<response status=\"error\" code=\"17\"><msg><line>bad command</line></msg></response>";
+    const json s = build(r);
+
+    EXPECT_FALSE(s.at("ok").get<bool>());
+    EXPECT_EQ(s.at("http_status").get<int>(), 200);
+    EXPECT_EQ(s.at("error"), "bad command");
+    EXPECT_EQ(s.at("body"), r.body);
+}
+
+TEST(CollectionSample, AnUnconfiguredNodeIsAnAnswerNotAFailure)
+{
+    auto r = okResponse();
+    r.body = "<response status=\"error\"><msg><line>No such node</line></msg></response>";
+    EXPECT_TRUE(build(r).at("ok").get<bool>());
+}
+
+TEST(CollectionSample, OnlyTheXmlApisOwnRootIsReadForAnError)
+{
+    auto r = okResponse();
+    r.body = R"({"note":"<response status=\"error\">"})";
+    EXPECT_TRUE(build(r).at("ok").get<bool>());
+}

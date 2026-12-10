@@ -100,12 +100,12 @@
     // those should move the page.
     const openedNow = selected && key(selected) !== shownInline;
     shownInline = selected ? key(selected) : null;
-    el.innerHTML = `<div class="cfg-page"><div class="cfg-toolbar"><div class="cfg-toolbar-meta"><span class="cfg-h">Tech Documentation</span><span class="cfg-h-sub">Technical documentation available to the assistant</span></div>
-      <div class="cfg-toolbar-actions"><button class="btn-sm" id="tdpRefresh" ${statusLoading ? 'disabled' : ''}>${statusLoading ? 'Refreshing…' : 'Refresh'}</button><a class="btn-sm" href="/settings?tab=operation">Update corpus</a></div></div>
+    el.innerHTML = `<div class="cfg-page">
       ${statusError ? `<p class="op-msg err" role="alert">${esc(statusError)}</p>` : ''}
       <div class="tdp-stats"><div><span class="tdp-k">Documents</span><span class="tdp-v">${status ? num(status.documents) : '—'}</span></div>
         <div><span class="tdp-k">Distinct bodies</span><span class="tdp-v">${status ? num(status.bodies) : '—'}</span></div>
-        <div><span class="tdp-k">Last run</span><span class="tdp-v">${esc(status?.last_run_status || '—')}</span></div></div>
+        <div><span class="tdp-k">Last run</span><span class="tdp-v">${esc(status?.last_run_status || '—')}</span></div>
+        <div class="tdp-actions"><button class="btn-sm" id="tdpRefresh" ${statusLoading ? 'disabled' : ''}>${statusLoading ? 'Refreshing…' : 'Refresh'}</button><a class="btn-sm" href="/settings?tab=operation">Update corpus</a></div></div>
       <label class="tdp-search-label" for="tdpSearch">Search document titles and URLs</label><input class="tdp-search" id="tdpSearch" type="search" maxlength="256" placeholder="Search all titles and URLs (3+ characters)…" value="${esc(query)}" autocomplete="off">
       ${!query.trim()
         ? `<div class="tdp-tree" id="tdpTree">${status ? tree() : statusLoading ? '<p class="cm-loading">Loading categories…</p>' : ''}</div>`

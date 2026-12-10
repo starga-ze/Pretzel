@@ -95,6 +95,14 @@ target_sources(test-ngfw-model PRIVATE
     ${CMAKE_SOURCE_DIR}/topologyd/service/topology/NgfwModel.cpp)
 target_include_directories(test-ngfw-model PRIVATE ${CMAKE_SOURCE_DIR}/topologyd)
 
+# The firewall's operational answers, and what holds across several firewalls. Pure as well.
+pz_add_test(test-ngfw-estate        test_ngfw_estate.cpp        GTest::gtest_main)
+target_sources(test-ngfw-estate PRIVATE
+    ${CMAKE_SOURCE_DIR}/topologyd/service/topology/NgfwModel.cpp
+    ${CMAKE_SOURCE_DIR}/topologyd/service/topology/NgfwOps.cpp
+    ${CMAKE_SOURCE_DIR}/topologyd/service/topology/NgfwEstate.cpp)
+target_include_directories(test-ngfw-estate PRIVATE ${CMAKE_SOURCE_DIR}/topologyd)
+
 # probed's ICMP wire codec. Three translation units with no socket, no engine and no service
 # behind them: the codec turns an IcmpPacket into bytes and back, which is the whole reason the
 # framing logic was kept out of IcmpConnection.

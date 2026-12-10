@@ -732,9 +732,6 @@ html, body {
 .page-tab:hover { color: var(--text); }
 .page-tab.active { color: var(--text); border-bottom-color: var(--accent); }
 
-/* Configuration groups live in the sidebar flyout, so the topbar keeps a single tab row —
-   see SETTINGS_GROUPS in js/main.js. */
-
 /* ══════════════════════════════════════
    STATUS CARDS
 ══════════════════════════════════════ */
@@ -3154,12 +3151,6 @@ a.details-btn { display: inline-block; text-decoration: none; }
 
 /* probe targets table */
 .cfg-table { width: 100%; border-collapse: collapse; }
-/* ── Resizable columns ───────────────────────────────────────────────────────
-   Applied by table-tools.js on the first drag, and re-applied on every repaint while any width is
-   set. Fixed layout is what makes the widths binding — in auto layout the content outvotes them and
-   a dragged column springs back as soon as a long cell renders. */
-.cfg-table.is-sized { table-layout: fixed; }
-.cfg-table.is-sized th, .cfg-table.is-sized td { overflow: hidden; text-overflow: ellipsis; }
 /* The grip sits ON the boundary — half in this column, half in the next — so the pointer finds it
    where the line is rather than where the cell ends. The last one is harmless: dragging it widens
    the last column, which is the same thing it does anywhere else. */
@@ -3172,13 +3163,11 @@ a.details-btn { display: inline-block; text-decoration: none; }
 }
 .th-grip::after {
   content: ""; position: absolute; top: 25%; bottom: 25%; left: 3px; width: 1px;
-  background: var(--border); opacity: 0; transition: opacity .12s, background .12s;
+  background: var(--accent);   /* always shown: it is what says the column can be resized */
 }
-.th-grip:hover::after { opacity: 1; background: var(--accent); }
 /* While dragging, the cursor belongs to the whole page: the pointer leaves the 7px grip long before
    the drag ends, and without this it flickers back to a text caret over every cell it crosses. */
 body.is-col-resizing { cursor: col-resize; user-select: none; }
-body.is-col-resizing .th-grip::after { opacity: 1; background: var(--accent); }
 .cfg-table th {
   text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .04em;
   color: var(--text-muted); font-weight: 600; padding: 9px 14px; border-bottom: 1px solid var(--border);
@@ -3295,14 +3284,6 @@ body.is-col-resizing .th-grip::after { opacity: 1; background: var(--accent); }
 }
 .field-row select:hover, .item-top select:hover { border-color: var(--text-muted); }
 
-/* ── Network config: compact probe-target table (no cards) ── */
-.cfg-toolbar {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px;
-}
-.cfg-toolbar-meta { display: flex; align-items: baseline; gap: 10px; }
-.cfg-h { font-size: 13px; font-weight: 700; color: var(--text); }
-.cfg-h-sub { font-size: 10.5px; color: var(--text-muted); }
-
 /* ══════════════════════════════════════
    CONFIGURATION TABLES — search · sort · per-column filter   (see www/js/table-tools.js)
    One set of rules for all five Configuration tables. The table chrome itself is unchanged: these
@@ -3311,7 +3292,8 @@ body.is-col-resizing .th-grip::after { opacity: 1; background: var(--accent); }
 ══════════════════════════════════════ */
 .tbl-host { display: flex; flex-direction: column; gap: 9px; }
 
-/* Bar above the table: search, what is currently narrowing it, and the resulting count. */
+/* Bar above the table: search, what is currently narrowing it, how many rows that leaves, and the
+   page's own buttons. */
 .tbl-bar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-height: 28px; }
 .tbl-spacer { flex: 1 1 auto; }
 
@@ -3354,8 +3336,11 @@ body.is-col-resizing .th-grip::after { opacity: 1; background: var(--accent); }
 .tbl-chip-sort:hover { background: var(--surface-hover); }
 .tbl-chip-sort .tbl-chip-v { font-size: 11px; color: var(--accent); font-weight: 700; }
 
-.tbl-count { font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
-.tbl-count.is-narrowed { color: var(--accent); font-weight: 700; }
+.tbl-count { font-size: 10.5px; color: var(--accent); font-weight: 700; white-space: nowrap; }
+
+/* The page's own buttons, and a note only when there is something to say about them. */
+.tbl-tools { display: flex; align-items: center; gap: 10px; margin-left: 5px; }
+.tbl-note { font-size: 10.5px; color: var(--text-muted); }
 
 .tbl-reset {
   border: 1px solid var(--border); background: var(--surface); color: var(--text-muted);
@@ -3414,8 +3399,51 @@ body.is-col-resizing .th-grip::after { opacity: 1; background: var(--accent); }
 .th-filter:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
 .cfg-table.tbl th.th-filtered .th-filter { opacity: 1; color: var(--accent); }
 
+/* ── The table itself ──
+   One block for every table built by table-tools.js. Column widths are declared with the columns and
+   applied there; the frame scrolls only when it is narrower than the columns' minimums. */
+.tbl-frame { border: 1px solid var(--border); background: var(--surface); overflow-x: auto; }
+.tbl-frame .cfg-table { table-layout: fixed; }
+.tbl-frame .cfg-table th { font-size: 9.5px; padding: 8px 12px; }
+.tbl-frame .cfg-table td {
+  padding: 7px 12px; vertical-align: middle; overflow: hidden; overflow-wrap: anywhere;
+  font-size: 11px; color: var(--text);
+}
+.tbl-frame .th-label { white-space: normal; }
+.tbl-frame .col-act { text-align: right; white-space: nowrap; }
+.tbl-frame td.col-act > :first-child { margin-left: 0; }
+.tbl-frame td.col-act .icon-btn { width: 26px; height: 26px; }
+.tbl-frame td.col-act .icon-btn svg { width: 13px; height: 13px; }
+.tbl-frame tr.row-off td:not(.col-act) { opacity: .5; }
+
+/* One typeface, size, weight and colour for everything in a cell, whatever class drew it: those
+   classes are shared with editors and cards that want their own sizes. Three things differ, and
+   only in colour — text that is secondary to the value beside it, and a state. */
+.tbl-frame tr:not(.tbl-empty-row) > td:not(.col-act) * {
+  font-family: inherit; font-size: inherit; font-weight: inherit; letter-spacing: normal;
+  text-transform: none; color: inherit;
+}
+.tbl-frame td:not(.col-act) :is(.cell-sub, .muted, .st-never, .cred-pw, .usr-pw, .usr-tag, .ai-fam,
+  .epc-count, .epc-more, .epc-en.off, .mdl-count, .mdl-more, .gr-pill-n, .gr-keyname, .gr-pill.is-na,
+  .ai-key.is-none, .ai-key.is-unknown) { color: var(--text-muted); }
+.tbl-frame td:not(.col-act) :is(.st-ok, .ai-key.is-set, .gr-pill.is-on, .ur-s-approved) { color: var(--ink-green); }
+.tbl-frame td:not(.col-act) :is(.st-warn, .ai-key.is-staged, .usr-tag.is-staged, .gr-pill.is-off, .gr-tag,
+  .ur-s-pending, .ur-await) { color: var(--ink-amber); }
+.tbl-frame td:not(.col-act) :is(.st-fail, .ref-missing, .authp-missing, .ai-key.is-drop, .usr-tag.is-drop,
+  .ur-s-declined) { color: var(--ink-red); }
+/* A lifetime or a schedule is a value until it runs short. */
+.tbl-frame .cfg-table td:is(.col-expiry, .col-refresh) :is(.st-ok, .st-never, .muted) { color: inherit; }
+
 /* A filtered-to-nothing table keeps its header, so the row that says so has to fill the width. */
 .cfg-table.tbl tbody tr.tbl-empty-row:hover { background: none; }
+
+/* Heading over the rows that share a group (the devices or API Credentials of one site). The rows
+   under it are stepped in, so which heading they belong to reads without following a line across. */
+.cfg-table.tbl tr.tbl-group-row td {
+  padding-top: 8px; padding-bottom: 8px;
+  background: var(--surface-2); font-weight: 700;
+}
+.cfg-table.tbl tr.tbl-group-row ~ tr:not(.tbl-group-row) td:first-child { padding-left: 28px; }
 
 /* ── Filter panel ──
    Body-mounted (the table has its own overflow) and positioned under the funnel that opened it. */
@@ -3492,10 +3520,6 @@ body.is-col-resizing .th-grip::after { opacity: 1; background: var(--accent); }
 /* type badge (function): neutral chip */
 .type-badge { display: inline-block; font-size: 9.5px; font-weight: 700; padding: 2px 8px; border-radius: 20px;
   letter-spacing: .02em; background: rgba(107,114,128,.14); color: #4b5563; }
-/* access-type badge: direct/IP-based (hollow) vs tenant/cloud-based (blue) */
-.access-badge { display: inline-block; font-size: 9px; font-weight: 700; padding: 1px 7px; border-radius: 20px; letter-spacing: .03em; }
-.access-badge.direct { background: transparent; color: var(--text-muted); border: 1px solid var(--border); padding: 0 6px; }
-.access-badge.tenant { background: rgba(37,99,235,.12); color: var(--blue); }
 /* endpoint-identifier kind tag (IP / TSG) before the value */
 .id-tag { display: inline-block; font-family: var(--font-ui); font-size: 8.5px; font-weight: 700; letter-spacing: .04em;
   color: var(--text-muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 4px;
@@ -3515,53 +3539,7 @@ body.is-col-resizing .th-grip::after { opacity: 1; background: var(--accent); }
 .tst-fail  { color: var(--red);   font-weight: 700; font-size: 10px; }
 
 /* auth-profile / site references in the Inventory table */
-.authp-chip { display: inline-block; font-size: 10px; padding: 1px 7px; border-radius: 20px;
-  background: var(--surface-2); border: 1px solid var(--border); color: var(--text); }
-.site-chip  { display: inline-block; font-size: 10px; padding: 1px 7px; border-radius: 20px;
-  background: rgba(37,99,235,.08); border: 1px solid rgba(37,99,235,.25); color: var(--blue); }
 .authp-missing { font-size: 10px; font-weight: 700; color: var(--red); }
-
-/* Site tab table */
-
-/* API Connector tab table */
-.cfg-table-conn { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-.cfg-table-conn th { font-size: 9.5px; padding: 8px 12px; }
-.cfg-table-conn td { font-size: 11px; padding: 7px 12px; vertical-align: middle; }
-/* API Endpoint tab table */
-
-.cfg-table-conn .col-api   { width: 8%;  white-space: nowrap; }
-.cfg-table-conn .col-ep    { width: 30%; }
-.cfg-table-conn .col-name  { width: 15%; }
-.cfg-table-conn .col-oid   { width: 22%; }
-.cfg-table-conn .col-site  { width: 12%; }
-.cfg-table-conn .col-obj   { width: 18%; }
-.cfg-table-conn .col-authp { width: 13%; }
-.cfg-table-conn .col-int   { width: 8%;  font-family: var(--font-mono); white-space: nowrap; }
-.cfg-table-conn .col-en    { width: 6%;  text-align: center; }
-.cfg-table-conn .col-act   { width: 8%;  text-align: right; white-space: nowrap; }
-.cfg-table-conn .muted { color: var(--text-muted); opacity: .6; }
-.cfg-table-conn td.col-act .icon-btn { width: 26px; height: 26px; margin-left: 6px; }
-.cfg-table-conn td.col-act .icon-btn svg { width: 13px; height: 13px; }
-.cfg-table-conn tr.row-off td.col-name,
-.cfg-table-conn tr.row-off td.col-oid,
-.cfg-table-conn tr.row-off td.col-obj,
-.cfg-table-conn tr.row-off td.col-authp,
-.cfg-table-conn tr.row-off td.col-api,
-.cfg-table-conn tr.row-off td.col-ep,
-.cfg-table-conn tr.row-off td.col-int { opacity: .5; }
-
-/* XML vs REST is the first thing to read on a connector row, so it gets a colour split */
-.api-badge { display: inline-block; font-size: 9px; font-weight: 700; padding: 1px 7px; border-radius: 20px;
-  letter-spacing: .03em; }
-.api-badge.rest { background: rgba(37,99,235,.12); color: var(--blue); }
-.api-badge.xml  { background: rgba(147,51,234,.12); color: #7e22ce; }
-/* Device type — its own column, because it decides which credentials can run the endpoint at all. */
-.api-badge.dev-ngfw { background: rgba(147,51,234,.12); color: #7e22ce; }
-.api-badge.dev-sase { background: rgba(22,163,74,.14); color: var(--ink-green); }
-/* SASE subtypes (the cloud products). */
-.api-badge.ztna { background: rgba(22,163,74,.14); color: var(--ink-green); }
-.api-badge.scm  { background: rgba(180,83,9,.14);  color: var(--ink-amber); }
-.api-badge.pab  { background: rgba(37,99,235,.12); color: var(--blue); }
 
 /* Values derived from another field and shown read-only beside it — host and path, split out of the
    pasted URL. Presented as output, not as inputs an operator might try to correct. */
@@ -3603,6 +3581,7 @@ body.is-col-resizing .th-grip::after { opacity: 1; background: var(--accent); }
 .ep-path { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted);
   display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   vertical-align: bottom; }
+.cell-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }   /* pair with a title */
 .cred-pw { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); letter-spacing: 1px; }
 
 /* gated create flow: each test button carries its own state lamp */
@@ -3905,16 +3884,15 @@ body.is-col-resizing .th-grip::after { opacity: 1; background: var(--accent); }
 /* Endpoint Control — one row style (.epc-row) shared by the inline cell and the hover card, so
    the two read identically. Compact type keeps the table rows short. */
 .epc { display: flex; flex-direction: column; gap: 2px; cursor: default; }
-.epc-count { font-size: 10px; color: var(--accent); font-weight: 600; margin-bottom: 2px; }
-.epc-count b { color: var(--accent); font-weight: 700; }
+.epc-count { font-size: 11px; color: var(--text-muted); margin-bottom: 2px; }
+.epc-count b { font-weight: 400; }
 .epc-row { display: flex; align-items: baseline; gap: 6px; }
-.epc-name { font-size: 11px; font-weight: 600; color: var(--text);
-  max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.epc-int { font-size: 10.5px; font-family: var(--font-mono); color: var(--text-muted); white-space: nowrap; }
-.epc-en { font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
+.epc-name { font-size: 11px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.epc-int { font-size: 11px; color: var(--text); white-space: nowrap; }
+.epc-en { font-size: 11px; color: var(--text); white-space: nowrap; }
 .epc-int::before, .epc-en::before { content: "|"; color: var(--border); margin-right: 6px; }
-.epc-en.off { opacity: .65; }
-.epc-more { font-size: 10px; color: var(--text-muted); margin-top: 1px; }
+.epc-en.off { color: var(--text-muted); }
+.epc-more { font-size: 11px; color: var(--text-muted); margin-top: 1px; }
 
 /* Hover card: the full list, reusing .epc-row verbatim. Body-mounted so the table's overflow
    never crops it; opens directly below the hovered cell. */
@@ -4304,76 +4282,10 @@ input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1
 .cm-prog-fill.error { background: var(--red); }
 .cm-prog-fill.warn  { background: var(--orange); }
 
-/* ── Configuration tables (one block per tab) ─────────────────────────────────
-   Shared chrome first, then only the column widths that differ per tab. */
-.cfg-table-site, .cfg-table-device, .cfg-table-apikey, .cfg-table-endpoint, .cfg-table-conn,
-.cfg-table-aiprov {
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius); overflow: hidden;
-}
-.cfg-table-site th, .cfg-table-device th, .cfg-table-apikey th,
-.cfg-table-endpoint th, .cfg-table-conn th, .cfg-table-aiprov th { font-size: 9.5px; padding: 8px 12px; }
-.cfg-table-site td, .cfg-table-device td, .cfg-table-apikey td,
-.cfg-table-endpoint td, .cfg-table-conn td,
-.cfg-table-aiprov td { font-size: 11px; padding: 7px 12px; vertical-align: middle; }
-.cfg-table-site .muted, .cfg-table-device .muted, .cfg-table-apikey .muted,
-.cfg-table-endpoint .muted, .cfg-table-conn .muted,
-.cfg-table-aiprov .muted { color: var(--text-muted); opacity: .6; }
-.cfg-table-site td.col-act .icon-btn, .cfg-table-device td.col-act .icon-btn,
-.cfg-table-apikey td.col-act .icon-btn, .cfg-table-endpoint td.col-act .icon-btn,
-.cfg-table-conn td.col-act .icon-btn,
-.cfg-table-aiprov td.col-act .icon-btn { width: 26px; height: 26px; margin-left: 6px; }
-.cfg-table-site td.col-act .icon-btn svg, .cfg-table-device td.col-act .icon-btn svg,
-.cfg-table-apikey td.col-act .icon-btn svg, .cfg-table-endpoint td.col-act .icon-btn svg,
-.cfg-table-conn td.col-act .icon-btn svg,
-.cfg-table-aiprov td.col-act .icon-btn svg { width: 13px; height: 13px; }
-.cfg-table-apikey td.col-act, .cfg-table-endpoint td.col-act { white-space: nowrap; }
-
-/* Sites: Name | Description | Devices */
-.cfg-table-site .col-name    { width: 24%; }
-.cfg-table-site .col-desc    { width: 40%; color: var(--text-muted); }
-.cfg-table-site .col-devices { width: 26%; }
-.cfg-table-site .col-act     { width: 10%; text-align: right; white-space: nowrap; }
 .mix-item { display: inline-block; margin-right: 10px; font-size: 10.5px; color: var(--text-muted); }
 .mix-item b { color: var(--text); font-size: 11.5px; }
 
-/* Devices: Name | Description | Site | Device Type | Access Type | Access Identifier */
-.cfg-table-device .col-name     { width: 16%; }
-.cfg-table-device .col-desc     { width: 14%; color: var(--text-muted); }
-.cfg-table-device .col-site     { width: 12%; }
-.cfg-table-device .col-type     { width: 11%; white-space: nowrap; }
-.cfg-table-device .col-access   { width: 12%; white-space: nowrap; }
-.cfg-table-device .col-endpoint { width: 17%; font-family: var(--font-mono); font-weight: 600; }
-/* Wide enough for the SASE row's Infrastructure Test button beside the two icon buttons. */
-.cfg-table-device .col-act      { width: 18%; text-align: right; white-space: nowrap; }
-.cfg-table-device tr.row-off td { opacity: .5; }
-.cfg-table-device tr.row-off td.col-act { opacity: 1; }
-
-/* API Key: Name | Device | Endpoint | Credential | Key | Status */
-.cfg-table-apikey .col-name    { width: 10%; }
-.cfg-table-apikey .col-site    { width: 9%; }
-.cfg-table-apikey .col-device  { width: 14%; }
-.cfg-table-apikey .col-ep      { width: 12%; }
-.cfg-table-apikey .col-cred    { width: 9%;  font-family: var(--font-mono); }
-.cfg-table-apikey .col-key     { width: 8%; }
-.cfg-table-apikey .col-expiry  { width: 8%;  white-space: nowrap; }
-.cfg-table-apikey .col-refresh { width: 9%;  white-space: nowrap; }
-.cfg-table-apikey .col-status  { width: 8%;  white-space: nowrap; }
-.cfg-table-apikey .col-act     { width: 15%; text-align: right; }
 /* API Credential editor refresh controls. */
-
-/* API Endpoint: Name | Description | Device Type | SubType | Endpoint | Status */
-.cfg-table-endpoint .col-name   { width: 15%; }
-.cfg-table-endpoint .col-desc   { width: 15%; color: var(--text-muted); }
-.cfg-table-endpoint .col-dev    { width: 8%;  white-space: nowrap; }
-.cfg-table-endpoint .col-type   { width: 11%; white-space: nowrap; }
-.cfg-table-endpoint .col-ep     { width: 30%; }
-.cfg-table-endpoint .col-status { width: 8%;  white-space: nowrap; }
-.cfg-table-endpoint .col-act    { width: 13%; text-align: right; }
-
-/* Enough of the issued key to recognise it, not enough to use it. */
-.key-mask { font-family: var(--font-mono); font-size: 10px; color: var(--text);
-  background: var(--surface-2); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; }
 
 /* Test outcome, shown per row */
 .st-ok    { color: var(--green); font-weight: 700; font-size: 10px; }
@@ -4579,6 +4491,7 @@ input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1
    The corpus is a copy; the original is what you check it against. */
 .tdp-stats { display: flex; flex-wrap: wrap; gap: 12px 30px; padding: 4px 0 16px; border-bottom: 1px solid var(--border); }
 .tdp-stats > div { display: flex; flex-direction: column; gap: 2px; }
+.tdp-stats > .tdp-actions { flex-direction: row; align-items: center; gap: 8px; margin-left: auto; }
 .tdp-k { font-size: 11px; color: var(--text-muted); }
 .tdp-v { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
@@ -4657,11 +4570,6 @@ input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1
    An ordinary Configuration tab: table, Add, slideover editor, edit/delete at the right of a row.
    Column order follows the order the fields are filled — which vendor, its key, then what to ask
    it for. */
-.cfg-table-aiprov .col-name   { width: 22%; }
-.cfg-table-aiprov .col-key    { width: 22%; }
-.cfg-table-aiprov .col-models { width: auto; }
-.cfg-table-aiprov .col-act    { width: 8%; text-align: right; white-space: nowrap; }
-
 /* The key's state: a coloured dot and one word. Scannable down the column at a glance, which a
    green string of text next to a timestamp was not. A staged key is deliberately a different
    colour from a stored one — the point of moving the key onto Publish is that "entered" and "in
@@ -4678,7 +4586,7 @@ input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1
 .ai-key.is-drop    { color: var(--ink-red); }
 .ai-key.is-none    { color: var(--text-muted); }
 .ai-key.is-none i  { background: none; border: 1.5px solid currentColor; }
-.ai-key.is-unknown { color: var(--text-muted); opacity: .6; }
+.ai-key.is-unknown { color: var(--text-muted); }
 .ai-key.is-unknown i { background: none; border: 1.5px dashed currentColor; }
 
 /* Models: a count and the first couple inline, the rest on hover. Every id is long and they are
@@ -4686,18 +4594,18 @@ input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1
    .mdl-row is shared by the cell and the card, so the two read identically — same font, same
    colours — which is what makes the card feel like the cell growing rather than a second widget. */
 .mdl { display: flex; flex-direction: column; gap: 2px; cursor: default; }
-.mdl-count { font-size: 10px; color: var(--accent); font-weight: 600; margin-bottom: 2px; }
-.mdl-count b { color: var(--accent); font-weight: 700; }
+.mdl-count { font-size: 11px; color: var(--text-muted); margin-bottom: 2px; }
+.mdl-count b { font-weight: 400; }
 .mdl-row { display: flex; align-items: baseline; gap: 6px; }
 .mdl-name {
-  font-size: 11px; font-weight: 600; color: var(--text);
+  font-size: 11px; color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .mdl-id {
-  font-size: 10.5px; font-family: var(--font-mono); color: var(--text-muted); white-space: nowrap;
+  font-size: 11px; color: var(--text-muted); white-space: nowrap;
 }
 .mdl-id::before { content: "|"; color: var(--border); margin-right: 6px; }
-.mdl-more { font-size: 10px; color: var(--text-muted); margin-top: 1px; }
+.mdl-more { font-size: 11px; color: var(--text-muted); margin-top: 1px; }
 #aiModelPop .mdl-row { padding: 1px 0; }
 /* Scoped to this card, not to .ep-pop: the endpoints page's popovers are short and are meant to
    stay untouchable, and this is the only one that holds a list long enough to need scrolling.
@@ -4833,51 +4741,15 @@ input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1
 /* ── AI Route (www/js/ai-route.js) ─────────────────────────────────────────────
    A Configuration table like the others: rows, an Add button, a slideover editor. The rows are the
    two engines pretzel-ai runs, and each says who inspects its turns and where. */
-.cfg-table-airoute { table-layout: fixed; width: 100%; }
-.cfg-table-airoute th { font-size: 9.5px; padding: 8px 12px; }
-.cfg-table-airoute td { font-size: 11px; padding: 7px 12px; vertical-align: middle; }
-.cfg-table-airoute .muted { color: var(--text-muted); opacity: .6; }
-/* Rebalanced when the one Guardrail column became two — Transport and Inspection, the two axes.
-   The table is `table-layout: fixed`, so these are shares and not minimums. Both new columns carry
-   a short name and nothing else now, which is what lets them be narrow: while they each carried an
-   endpoint URL underneath, an unbroken 50-character string in a 19% column had nowhere to wrap and
-   painted straight over the cell beside it.
-   Checkpoints takes what is left — it holds four pills and is the part a scan report is read
-   against, so it is the column that must not be the one to run out of room. */
-.cfg-table-airoute .col-name      { width: 14%; }
-.cfg-table-airoute .col-transport { width: 13%; }
-.cfg-table-airoute .col-guard     { width: 16%; }
-.cfg-table-airoute .col-points    { width: auto; }
-.cfg-table-airoute .col-key       { width: 17%; }
-.cfg-table-airoute .col-act       { width: 7%; text-align: right; white-space: nowrap; }
-
-/* A fixed-layout table gives a cell no more room than its share, and nothing in this table is
-   allowed to paint outside it. Belt to the braces above: a long profile name or a label this file
-   has not anticipated wraps rather than overlapping its neighbour. */
-.cfg-table-airoute td { overflow-wrap: anywhere; }
-.cfg-table-airoute td.col-act .icon-btn { width: 26px; height: 26px; margin-left: 6px; }
-.cfg-table-airoute td.col-act .icon-btn svg { width: 13px; height: 13px; }
-
-/* A row's checkpoints, as four pills in the order a turn passes through them. Pills rather than
-   "2 of 4": which two is the fact a scan report has to be read against, and a count does not say. */
-.gr-pills { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.gr-pill {
-  font-size: 9.5px; font-weight: 600; letter-spacing: .01em;
-  border-radius: 999px; padding: 2px 7px; white-space: nowrap;
-}
-.gr-pill.is-on  { color: var(--ink-green); background: var(--tint-green); }
-.gr-pill.is-off { color: var(--ink-orange); background: var(--tint-orange); }
-/* Not "off" — absent. Struck through rather than tinted, because a colour would put it on the same
-   scale as a choice somebody made, and this one was never available to make. */
-.gr-pill.is-na  { color: var(--text-muted); opacity: .5; text-decoration: line-through; }
-.gr-pill-n { margin-left: 3px; font-size: 10px; color: var(--text-muted); font-weight: 600; }
+/* A row's checkpoints, by name and in the order a turn passes through them, rather than "2 of 4":
+   which two is the fact a scan report has to be read against. .tbl-frame colours the inspected and
+   the uninspected; one that was never available is struck through, since nobody chose it. */
+.gr-pills { display: flex; align-items: center; gap: 2px 12px; flex-wrap: wrap; }
+.gr-pill { white-space: nowrap; }
+.gr-pill.is-na { opacity: .5; text-decoration: line-through; }
 
 /* On the service name: this engine is configurable but not yet served. */
-.gr-tag {
-  margin-left: 7px; font-size: 9px; font-weight: 700; letter-spacing: .03em;
-  text-transform: uppercase; color: var(--ink-orange); background: var(--tint-orange);
-  border-radius: 4px; padding: 1px 5px; vertical-align: middle;
-}
+.gr-tag { margin-left: 7px; }
 .gr-notice {
   margin: -4px 0 13px; padding: 9px 11px; border-radius: 8px;
   font-size: 11.5px; line-height: 1.55; color: var(--ink-orange); background: var(--tint-orange);
@@ -5030,47 +4902,18 @@ textarea.is-invalid {
 
 /* ── User Management (www/js/users.js) ─────────────────────────────────────────
    The same Configuration table as its neighbours; only the columns differ. */
-.cfg-table-user { table-layout: fixed; width: 100%; }
-.cfg-table-user th { font-size: 9.5px; padding: 8px 12px; }
-.cfg-table-user td { font-size: 11px; padding: 7px 12px; vertical-align: middle; }
-.cfg-table-user .col-name { width: auto; }
-.cfg-table-user .col-role { width: 16%; }
 /* The password column: dots when one is held, a tag when it is not. The secret never reaches the
    browser, so the dots state that one exists rather than render it. */
-.cfg-table-user .col-pw { width: 18%; }
 .usr-pw { color: var(--text-muted); letter-spacing: 1px; font-size: 11px; }
-.cfg-table-user .col-act  { width: 10%; text-align: right; white-space: nowrap; }
-.cfg-table-user td.col-act .icon-btn { width: 26px; height: 26px; margin-left: 6px; }
-.cfg-table-user td.col-act .icon-btn svg { width: 13px; height: 13px; }
 /* A disabled row action is the rule stated in place — the two that cannot be removed are the
    account you are signed in as and the last one left. The title says which. */
-.cfg-table-user td.col-act .icon-btn[disabled] { opacity: .3; cursor: not-allowed; }
-.cfg-table-user td.col-act .icon-btn[disabled]:hover { background: none; color: inherit; }
-
-/* The role, as a badge. Both roles get one: leaving `user` as bare muted text made it read as an
-   empty cell beside the tinted Admin, so the column looked half-filled rather than like two states
-   of one thing.
-   Orange for admin because it is the role that can change who may sign in — the same weight this
-   console gives every other "read this before you rely on it". Green for user because it is the
-   ordinary case, not a lesser one. */
-.usr-role {
-  display: inline-block;
-  font-size: 10.5px; font-weight: 600;
-  border-radius: 4px; padding: 1px 7px;
-}
-.usr-role.is-admin { color: var(--ink-orange); background: var(--tint-orange); }
-.usr-role.is-user  { color: var(--ink-green);  background: var(--tint-green); }
+.tbl-frame td.col-act .icon-btn[disabled] { opacity: .3; cursor: not-allowed; }
+.tbl-frame td.col-act .icon-btn[disabled]:hover { background: none; color: inherit; }
 
 /* Marks beside a name, and only when there is something to say: which row is you, and whichever of
-   the password's states is not the ordinary one. The plain form is an orientation aid rather than a
-   status, so it stays grey; the two that mean "this row is not settled" are tinted. */
-.usr-tag {
-  margin-left: 7px; font-size: 9px; font-weight: 700; letter-spacing: .04em;
-  text-transform: uppercase; color: var(--text-muted); background: var(--surface-2);
-  border-radius: 4px; padding: 1px 5px; vertical-align: middle;
-}
-.usr-tag.is-staged { color: var(--ink-orange); background: var(--tint-orange); }
-.usr-tag.is-drop   { color: var(--ink-red); background: var(--tint-red); }
+   the password's states is not the ordinary one. Plain words; .tbl-frame gives them their colour. */
+.usr-tag { margin-left: 7px; }
+
 
 
 /* Corpus update and category browser. */

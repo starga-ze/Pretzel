@@ -92,14 +92,8 @@
       `<a class="page-tab ${t.id === activeTab ? 'active' : ''}" href="${page}?tab=${t.id}" data-tab="${t.id}">${t.label}</a>`
     ).join('') + `</nav>`;
 
-    if (cfg.groups) {
-      // One row only: the tabs of the group the sidebar opened. A single-tab group is its own
-      // content, so a tab row of one would be noise.
-      if (activeGroup.tabs.length > 1) {
-        el.classList.add('has-tabs');
-        html += tabRow(activeGroup.tabs);
-      }
-    } else if (cfg.tabs) {
+    // Configuration has no tab row: its pages are chosen in the sidebar flyout, one at a time.
+    if (cfg.tabs) {
       el.classList.add('has-tabs');
       html += tabRow(cfg.tabs);
     }
@@ -116,35 +110,14 @@
         return allTabs.some(x => x.id === t) ? t : defaultTab;
       };
 
-      function onTabClick(e) {
-        e.preventDefault();
-        const tabId = e.currentTarget.dataset.tab;
-        if (tabId !== currentTab()) switchTab(tabId, true);
-      }
-
       function switchTab(tabId, push) {
         if (push) history.pushState({ tab: tabId }, '', `${page}?tab=${tabId}`);
 
         const group = groupOfTab(tabId);
 
-        // Changing group changes both the heading and which tabs exist.
         const title = el.querySelector('.topbar-title');
         if (title) title.textContent = group.label;
         document.title = 'Pretzel — ' + group.label;
-
-        const existing = el.querySelector('.page-tabs');
-        if (group.tabs.length > 1) {
-          if (existing) existing.outerHTML = tabRow(group.tabs);
-          else el.insertAdjacentHTML('beforeend', tabRow(group.tabs));
-          el.classList.add('has-tabs');
-          el.querySelectorAll('.page-tab').forEach(a => {
-            a.classList.toggle('active', a.dataset.tab === tabId);
-            a.addEventListener('click', onTabClick);
-          });
-        } else {
-          if (existing) existing.remove();
-          el.classList.remove('has-tabs');
-        }
 
         // Keep the sidebar highlight in step. Only the stored subitem state and the links'
         // classes are rewritten — rebuilding the sidebar would mean re-running initFlyouts, whose
@@ -154,18 +127,19 @@
         document.dispatchEvent(new CustomEvent('nms:tab-change', { detail: { tab: tabId, group: group.id } }));
       }
 
-      el.querySelectorAll('.page-tab').forEach(a => a.addEventListener('click', onTabClick));
       window.addEventListener('popstate', () => switchTab(currentTab(), false));
 
-      // The sidebar flyout navigates between groups. While already on this page that should be
-      // the same in-place switch as a tab click — a full load would rebuild the topbar and make
-      // the Publish state flicker back through disabled.
-      window.NMS = window.NMS || {};
-      window.NMS.gotoSettingsTab = (tabId) => {
-        if (!allTabs.some(t => t.id === tabId) || tabId === currentTab()) return false;
-        switchTab(tabId, true);
-        return true;
-      };
+      // The sidebar flyout moves between pages. Within Configuration that is a switch in place — a
+      // full load would rebuild the topbar and make the Publish state flicker back through
+      // disabled. System Operation has no Config Review button to keep, so leaving it is an
+      // ordinary navigation that builds one.
+      if (stages) {
+        window.NMS.gotoSettingsTab = (tabId) => {
+          if (!allTabs.some(t => t.id === tabId) || tabId === currentTab()) return false;
+          switchTab(tabId, true);
+          return true;
+        };
+      }
     }
 
     // Nothing paints the button here. It ships disabled in its own markup and the staging

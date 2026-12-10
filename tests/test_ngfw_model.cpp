@@ -558,3 +558,125 @@ TEST(GlobalProtect, ReadersReturnNothingForAnEmptyDocumentRatherThanThrowing)
         EXPECT_TRUE(readIkeGateways(doc).empty()) << body;
     }
 }
+
+// ── The XML API ─────────────────────────────────────────────────────────────────────────────────
+// The same configuration arrives as JSON over REST or as XML, and the picture must not depend on
+// which. So each resource is written both ways and the two must convert to the same document.
+
+namespace
+{
+
+std::string xmlAnswer(const std::string& inner)
+{
+    return "<response status=\"success\"><result>" + inner + "</result></response>";
+}
+
+json xmlEndpoint(const std::string& xpath)
+{
+    return {{"path", "/api/"},
+            {"params", {{{"name", "type"}, {"value", "config"}},
+                        {{"name", "action"}, {"value", "show"}},
+                        {{"name", "xpath"}, {"value", xpath}}}}};
+}
+
+const std::string kDevice = "/config/devices/entry[@name='localhost.localdomain']";
+
+}
+
+TEST(ConfigXml, EthernetInterfacesMatchTheRestDocument)
+{
+    const json rest = json::parse(R"({"result":{"entry":[
+      {"@name":"ethernet1/1","layer3":{"ip":{"entry":[{"@name":"192.168.1.1/23"},{"@name":"192.168.199.1/24"}]},
+                                       "lldp":{"enable":"no"}},"link-state":"auto","comment":"A & B"},
+      {"@name":"ethernet1/2","layer3":{"ip":{"entry":[{"@name":"1.214.192.59/28"}]}}}
+    ]}})");
+    const json xml = fromConfigXml(xmlAnswer(R"(
+      <ethernet>
+        <entry name="ethernet1/1">
+          <layer3><ip><entry name="192.168.1.1/23"/><entry name="192.168.199.1/24"/></ip>
+                  <lldp><enable>no</enable></lldp></layer3>
+          <link-state>auto</link-state><comment>A &amp; B</comment>
+        </entry>
+        <entry name="ethernet1/2"><layer3><ip><entry name="1.214.192.59/28"/></ip></layer3></entry>
+      </ethernet>)"));
+    EXPECT_EQ(xml, rest);
+    EXPECT_EQ(interfaceAddresses(entriesOf(xml)[0]), interfaceAddresses(entriesOf(rest)[0]));
+}
+
+TEST(ConfigXml, TunnelAndIkeGatewayMatchTheRestDocument)
+{
+    EXPECT_EQ(fromConfigXml(xmlAnswer(R"(<ipsec><entry name="to-sc"><auto-key>
+                <ike-gateway><entry name="SC-sherpain"/></ike-gateway>
+                <ipsec-crypto-profile>default</ipsec-crypto-profile></auto-key>
+                <tunnel-interface>tunnel.1</tunnel-interface><disabled>no</disabled></entry></ipsec>)")),
+              json::parse(R"({"result":{"entry":[{"@name":"to-sc","auto-key":{
+                "ike-gateway":{"entry":[{"@name":"SC-sherpain"}]},"ipsec-crypto-profile":"default"},
+                "tunnel-interface":"tunnel.1","disabled":"no"}]}})"));
+
+    const auto gws = readIkeGateways(fromConfigXml(xmlAnswer(R"(<gateway><entry name="SC-sherpain">
+        <local-address><ip>1.214.192.59/28</ip><interface>ethernet1/2</interface></local-address>
+        <peer-address><fqdn>sc-sherpain.south-korea.sc.gyoyy52oy.gpcloudservice.com</fqdn></peer-address>
+        <protocol><version>ikev2</version></protocol></entry></gateway>)")));
+    ASSERT_EQ(gws.size(), 1u);
+    EXPECT_EQ(gws[0].interfaceName, "ethernet1/2");
+    EXPECT_EQ(gws[0].peer.tenant, "gyoyy52oy");
+    EXPECT_EQ(gws[0].version, "ikev2");
+}
+
+TEST(ConfigXml, GlobalProtectIsReadAcrossEveryVsys)
+{
+    const auto portals = readGpPortals(fromConfigXml(xmlAnswer(R"(
+      <global-protect-portal><entry name="P1">
+        <portal-config><local-address><ip><ipv4>192.168.1.1/23</ipv4></ip><interface>ethernet1/1</interface></local-address></portal-config>
+        <client-config><configs><entry name="a"><gateways><external><list>
+          <entry name="ext"><ip><ipv4>1.214.192.59:12929</ipv4></ip></entry></list></external></gateways></entry></configs></client-config>
+      </entry></global-protect-portal>
+      <global-protect-portal><entry name="P2"><portal-config/></entry></global-protect-portal>)")));
+    ASSERT_EQ(portals.size(), 2u);
+    EXPECT_EQ(portals[0].interfaceName, "ethernet1/1");
+    EXPECT_EQ(portals[0].localIp, "192.168.1.1/23");
+    ASSERT_EQ(portals[0].gateways.size(), 1u);
+    EXPECT_EQ(portals[0].gateways[0], "ext @ 1.214.192.59:12929");
+    EXPECT_EQ(portals[1].name, "P2");
+    EXPECT_EQ(portals[1].interfaceName, "");
+
+    const auto gws = readGpGateways(fromConfigXml(xmlAnswer(R"(<global-protect-gateway><entry name="GW">
+        <tunnel-mode>yes</tunnel-mode><remote-user-tunnel-configs><entry name="x">
+        <ip-pool><member>172.16.110.0/29</member></ip-pool></entry></remote-user-tunnel-configs></entry></global-protect-gateway>)")));
+    ASSERT_EQ(gws.size(), 1u);
+    EXPECT_TRUE(gws[0].tunnelMode);
+    ASSERT_EQ(gws[0].pools.size(), 1u);
+}
+
+TEST(ConfigXml, CandidateAttributesAndAnEntryLevelXpathReadTheSame)
+{
+    EXPECT_EQ(fromConfigXml(R"(<response status="success" code="19"><result total-count="1" count="1">
+                <entry name="e1" admin="kim" dirtyId="3"><comment admin="kim" dirtyId="3">x</comment></entry></result></response>)"),
+              json::parse(R"({"result":{"entry":[{"@name":"e1","comment":"x"}]}})"));
+}
+
+TEST(ConfigXml, ARefusedCutOrForeignAnswerIsEmptyRatherThanAnError)
+{
+    EXPECT_TRUE(fromConfigXml(R"(<response status="error"><msg><line>No such node</line></msg></response>)").empty());
+    EXPECT_TRUE(fromConfigXml(R"(<response status="success"><result><ethernet><entry na)").empty());
+    EXPECT_TRUE(fromConfigXml("<html><body>login</body></html>").empty());
+    EXPECT_EQ(entriesOf(fromConfigXml(R"(<response status="success" code="7"><result/></response>)")).size(), 0u);
+}
+
+TEST(ConfigXml, TheXpathNamesTheSameResourceRestDoes)
+{
+    EXPECT_EQ(resourcePath(xmlEndpoint(kDevice + "/network/interface/ethernet")), "/Network/EthernetInterfaces");
+    EXPECT_EQ(resourcePath(xmlEndpoint(kDevice + "/network/interface/ethernet/entry")), "/Network/EthernetInterfaces");
+    EXPECT_EQ(resourcePath(xmlEndpoint(kDevice + "/network/tunnel/ipsec")), "/Network/IPSecTunnels");
+    EXPECT_EQ(resourcePath(xmlEndpoint(kDevice + "/vsys/entry/global-protect/global-protect-portal")), "/Network/GlobalProtectPortals");
+    EXPECT_EQ(resourcePath(xmlEndpoint(kDevice + "/vsys/entry/global-protect/global-protect-gateway")), "/Network/GlobalProtectGateways");
+
+    // Not a whole resource: the tunnel side of a gateway, one interface, a list of names, a command.
+    EXPECT_EQ(resourcePath(xmlEndpoint(kDevice + "/network/tunnel/global-protect-gateway")), "");
+    EXPECT_EQ(resourcePath(xmlEndpoint(kDevice + "/network/interface/ethernet/entry[@name='ethernet1/1']")), "");
+    EXPECT_EQ(resourcePath(xmlEndpoint(kDevice + "/network/tunnel/ipsec/entry/@name")), "");
+    EXPECT_EQ(resourcePath(json{{"path", "/api/"}, {"params", {{{"name", "cmd"}, {"value", "<show><interface>all</interface></show>"}}}}}), "");
+
+    EXPECT_EQ(resourcePath(json{{"path", "/restapi/v10.2/Network/IPSecTunnels"}, {"params", json::array()}}),
+              "/restapi/v10.2/Network/IPSecTunnels");
+}

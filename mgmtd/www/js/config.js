@@ -1,17 +1,18 @@
-/* config.js — Configuration ▸ Site Management ▸ Devices.
+/* config.js — Configuration ▸ Devices.
  *
- * A Device is one managed box (or one cloud tenant) belonging to a Site. `device_type` is the
- * single axis that decides everything else:
+ * A Device is one managed box (or one cloud tenant) belonging to a Site. `device_type` decides how it
+ * can be reached, and Access Type picks one of those ways:
  *
- *   ngfw           on-prem/VM firewall → reached at its own address    → Access Identifier = IP / FQDN
- *   sase           cloud platform      → reached via a tenant-scoped API → Access Identifier = Tenant ID
+ *   ngfw   on-prem/VM firewall → its own address            → IP:Port or FQDN
+ *   sase   cloud platform      → a tenant-scoped API        → Tenant ID
  *
- * Access Type is therefore derived, never stored twice and never asked of the operator.
+ * Access Type is chosen in the editor but never stored: the saved identifier already says which one
+ * it is, so a second copy could only ever disagree with it.
  *
  * The device also carries `fingerprint`, the pinned certificate of its host. It is not an
  * operator-entered field: the first API Key test records it once the operator confirms it, and
  * every later call to this box is checked against it. Credentials do not live here — an API Key
- * (API Profile ▸ API Key) references a device and holds the account used against it.
+ * (Configuration ▸ API Credentials) references a device and holds the account used against it.
  */
 (function () {
   'use strict';
@@ -24,22 +25,60 @@
 
   const { esc, newUuid } = window.NMS.utils;
 
-  // [key, label, access kind, access-identifier label, placeholder]
+  // [key, label, the access types it can be reached by]
   const DEVICE_TYPES = [
-    ['ngfw', 'NGFW', 'direct', 'IP / FQDN', '192.168.0.10'],
-    ['sase', 'SASE', 'tenant', 'Tenant ID', '1963594622'],
+    ['ngfw', 'NGFW', ['ip', 'fqdn']],
+    ['sase', 'SASE', ['tenant']],
   ];
   const typeRow = (t) => DEVICE_TYPES.find(([k]) => k === t) || DEVICE_TYPES[0];
   const typeLabel = (t) => typeRow(t)[1];
-  const accessKind = (t) => typeRow(t)[2];
-  const accessLabel = (t) => typeRow(t)[3];
-  const accessPlaceholder = (t) => typeRow(t)[4];
+
+  const PORT_HINT = 'Port 443 is used if omitted — enter 4443 when GlobalProtect shares the interface.';
+  const ACCESS_TYPES = {
+    ip:     { label: 'IP:Port',   hint: `Management IP address, e.g. 192.168.0.10:4443. ${PORT_HINT}` },
+    fqdn:   { label: 'FQDN',      hint: `Management host name, e.g. fw.example.com:4443. ${PORT_HINT}` },
+    tenant: { label: 'Tenant ID', hint: '' },
+  };
+
+  // "host" or "host:port". Two colons or more is an IPv6 literal, which is left whole.
+  function splitTarget(target) {
+    const parts = String(target || '').split(':');
+    return parts.length === 2 ? { host: parts[0], port: parts[1] } : { host: target || '', port: null };
+  }
+  const isIp = (host) => host.split(':').length > 2 ||
+    (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) && host.split('.').every(n => Number(n) <= 255));
+  // Dotted labels; an all-numeric last label is a mistyped address, not a name.
+  const isHostName = (host) =>
+    /^(?!-)[a-z0-9_-]+(?<!-)(\.(?!-)[a-z0-9_-]+(?<!-))*$/i.test(host) && !/(^|\.)\d+$/.test(host);
+
+  // Which access type a saved device uses, read from its identifier.
+  function accessOf(d) {
+    if (d.device_type === 'sase') return 'tenant';
+    return isHostName(splitTarget(d.target).host) ? 'fqdn' : 'ip';
+  }
+
+  // collectord drops a port it cannot read and dials 443 instead, so a bad one is refused here.
+  function targetError(d, access) {
+    if (!d.target) return `${ACCESS_TYPES[access].label} is required.`;
+    if (access === 'tenant') return '';
+    if (/[\s/]/.test(d.target)) return 'Enter only the address — no https:// or path.';
+    const { host, port } = splitTarget(d.target);
+    if (access === 'ip' && !isIp(host))
+      return 'That is not an IP address — correct it, or set Access Type to FQDN.';
+    if (access === 'fqdn' && isIp(host))
+      return 'That is an IP address — set Access Type to IP:Port.';
+    if (access === 'fqdn' && !isHostName(host)) return 'That is not a valid host name.';
+    if (port !== null && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535))
+      return 'The port must be a number from 1 to 65535.';
+    return '';
+  }
 
   const state = { devices: [] };
   let deployed = [];
   let editIdx = null;
   let draftOid = null;           // survives the rebuild a device-type change performs
   let draftFingerprint = '';     // NGFW pinned cert, held across rebuilds like draftOid
+  let draftAccess = 'ip';        // the Access Type picked in the open editor; not part of the device
   // The SASE api-key in plaintext, held ONLY between a paste and the Save that ships it to the
   // appliance. It is deliberately not part of state.devices: the staged draft goes to localStorage,
   // and a secret has no business being there. Once saved it lives sealed in the database and the
@@ -68,7 +107,7 @@
       description: d.description || '',
       site: d.site || '',              // Site oid, '' = unassigned
       device_type: deviceType,
-      target: d.target || '',          // access identifier: IP/FQDN or tenant id
+      target: d.target || '',          // access identifier: host[:port] or tenant id
       // Pinned certificate of this host — written by the API Key test, never typed.
       fingerprint: d.fingerprint || '',
     };
@@ -134,21 +173,11 @@
 
   const commitPayload = () => [{ scope: 'pretzel', domain: 'site', values: splitForConfig(state.devices) }];
 
-  // Site is a reference; show the site's name, and flag a dangling oid so a deleted site is
-  // visible rather than silently blank.
-  function siteCell(d) {
-    if (!d.site) return `<span class="muted">—</span>`;
-    const name = window.NMS.sites && window.NMS.sites.label(d.site);
-    return name
-      ? `<span class="site-chip">${esc(name)}</span>`
-      : `<span class="ref-missing" title="Site ${esc(d.site)} no longer exists">missing</span>`;
-  }
-
-  // A dangling site reference reads as "missing" rather than as a blank, in the cell and equally in
-  // the Site filter — an operator hunting for broken references filters for exactly that word.
+  // Heading the device is listed under. A reference to a deleted site gets a heading of its own, so
+  // it is visible rather than filed with the devices that never had one.
   function siteText(d) {
     if (!d.site) return '';
-    return (window.NMS.sites && window.NMS.sites.label(d.site)) || 'missing';
+    return (window.NMS.sites && window.NMS.sites.label(d.site)) || 'Deleted site';
   }
 
   // ── Table (sort / filter / search) ─────────────────────────────────────────────
@@ -158,24 +187,24 @@
     searchPlaceholder: 'Search devices…',
     empty: `<div class="cfg-empty">No devices yet — click <b>Add Device</b> to define one.</div>`,
     onRows: wireRows,
+    group: { text: siteText, none: 'No site' },
+    tools: () => `${window.NMS.sites && window.NMS.sites.list().length ? ''
+      : '<span class="tbl-note"><a href="settings?tab=sites">Create a site first</a> so devices can belong to one</span>'}
+      <button class="btn-primary btn-sm" id="devAdd">+ Add Device</button>`,
+    onTools: (el) => el.querySelector('#devAdd').addEventListener('click', () => openEditor(null)),
     columns: [
-      { key: 'name', label: 'Name', cls: 'col-name', filter: 'text',
+      { key: 'name', label: 'Name', cls: 'col-name', width: 20, filter: 'text',
         text: (d) => d.name,
         cell: (d) => `<div class="cell-name">${esc(d.name) || '<span class="muted">—</span>'}</div>` },
-      { key: 'description', label: 'Description', cls: 'col-desc', filter: 'text',
-        text: (d) => d.description },
-      { key: 'site', label: 'Site', cls: 'col-site', filter: 'enum',
-        text: siteText, cell: siteCell },
-      { key: 'device_type', label: 'Device Type', cls: 'col-type', filter: 'enum',
-        text: (d) => typeLabel(d.device_type),
-        cell: (d) => `<span class="type-badge">${esc(typeLabel(d.device_type))}</span>` },
-      { key: 'access_type', label: 'Access Type', cls: 'col-access', filter: 'enum',
-        text: (d) => accessLabel(d.device_type),
-        cell: (d) => `<span class="access-badge ${esc(accessKind(d.device_type))}">${
-          esc(accessLabel(d.device_type))}</span>` },
-      { key: 'target', label: 'Access Identifier', cls: 'col-endpoint', filter: 'text',
+      { key: 'device_type', label: 'Device Type', cls: 'col-type', width: 11, min: 90, filter: 'enum',
+        text: (d) => typeLabel(d.device_type) },
+      { key: 'access_type', label: 'Access Type', cls: 'col-access', width: 14, min: 110, filter: 'enum',
+        text: (d) => ACCESS_TYPES[accessOf(d)].label },
+      { key: 'target', label: 'Access Identifier', cls: 'col-endpoint', width: 20, min: 120, filter: 'text',
         text: (d) => d.target },
-      { key: 'act', label: '', cls: 'col-act', sort: false,
+      { key: 'description', label: 'Description', cls: 'col-desc', width: 22, filter: 'text',
+        text: (d) => d.description },
+      { key: 'act', label: '', cls: 'col-act', fixed: 250, sort: false,
         cell: (d, i) => `
           ${d.device_type === 'sase'
             ? `<button class="btn-sm" data-satest="${i}" title="Run the infrastructure check">Infrastructure Test</button>`
@@ -194,22 +223,8 @@
     const el = document.getElementById('contentBody');
     if (!el || activeTab() !== 'devices') return;
 
-    const counts = DEVICE_TYPES.map(([k, label]) =>
-      `${state.devices.filter(d => d.device_type === k).length} ${label}`).join(' · ');
-    const noSites = !(window.NMS.sites && window.NMS.sites.list().length);
-
     el.innerHTML = `
       <div class="cfg-page">
-        <div class="cfg-toolbar">
-          <div class="cfg-toolbar-meta">
-            <span class="cfg-h">Devices</span>
-            <span class="cfg-h-sub">${counts}${noSites
-              ? ' · <a href="settings?tab=sites">create a site first</a> so devices can belong to one'
-              : ''}</span>
-          </div>
-          <button class="btn-primary btn-sm" id="devAdd">+ Add Device</button>
-        </div>
-
         <div id="devTable"></div>
       </div>
 
@@ -238,6 +253,10 @@
     const typeOpts = DEVICE_TYPES.map(([k, label]) =>
       `<option value="${esc(k)}" ${d.device_type === k ? 'selected' : ''}>${esc(label)}</option>`).join('');
 
+    const accessOpts = typeRow(d.device_type)[2].map((k) =>
+      `<option value="${k}" ${draftAccess === k ? 'selected' : ''}>${esc(ACCESS_TYPES[k].label)}</option>`).join('');
+    const access = ACCESS_TYPES[draftAccess];
+
     const sites = (window.NMS.sites && window.NMS.sites.list()) || [];
     const siteOpts = (d.site ? [] : ['<option value="">— none —</option>']).concat(
       sites.map(s => `<option value="${esc(s.oid)}" ${d.site === s.oid ? 'selected' : ''}>${esc(s.name)}</option>`)
@@ -254,12 +273,10 @@
       <div class="editor-sec">ACCESS</div>
       <div class="field-row"><label class="req">Device Type</label>
         <select data-f="device_type" data-typesel>${typeOpts}</select></div>
-      <!-- Derived, not chosen: the device type decides it, which is why the field is disabled and
-           why it carries no asterisk. A mark on a field an operator cannot fill tells them to do
-           something there is nothing to do about. -->
-      <div class="field-row"><label>Access Type</label>
-        <input value="${esc(accessLabel(d.device_type))}" disabled/></div>
-      ${fieldRow(accessLabel(d.device_type), 'target', d.target, true)}
+      <div class="field-row"><label class="req">Access Type</label>
+        <select data-accesssel>${accessOpts}</select></div>
+      ${fieldRow(access.label, 'target', d.target, true)}
+      ${access.hint ? `<p class="field-hint">${esc(access.hint)}</p>` : ''}
       ${d.device_type === 'sase' ? healthSection(d, d.health || {}) : ngfwStatusSection(d)}`;
   }
 
@@ -436,6 +453,7 @@
     const d = idx == null ? blank() : normalize(JSON.parse(JSON.stringify(state.devices[idx])));
     draftOid = d.oid;
     draftFingerprint = d.fingerprint || '';
+    draftAccess = accessOf(d);
     draftApiKey = '';   // a stored key stays on the appliance; the editor opens showing bullets
     document.getElementById('devTitle').textContent = idx == null ? 'Add Device' : 'Edit Device';
     paintEditor(d);
@@ -482,9 +500,17 @@
   function wireEditor() {
     const body = document.getElementById('devBody');
 
-    // Device type drives the access labels and placeholder, so switching rebuilds the form —
-    // entered values and the oid survive through collectForm.
+    // Device type decides which access types are offered and access type decides what the identifier
+    // is called, so switching either rebuilds the form — entered values and the oid survive through
+    // collectForm.
     body.querySelector('[data-typesel]')?.addEventListener('change', () => {
+      const d = collectForm(body);
+      draftAccess = accessOf(d);
+      paintEditor(d);
+      wireEditor();
+    });
+    body.querySelector('[data-accesssel]')?.addEventListener('change', (e) => {
+      draftAccess = e.target.value;
       paintEditor(collectForm(body));
       wireEditor();
     });
@@ -524,8 +550,9 @@
     document.getElementById('devCertProbe')?.addEventListener('click', async () => {
       const d = collectForm(body);
       const out = document.getElementById('devCertResult');
-      if (!d.target) {
-        out.innerHTML = `<span style="color:var(--text-danger,#c33)">Enter the ${esc(accessLabel(d.device_type))} first.</span>`; return;
+      const bad = targetError(d, draftAccess);
+      if (bad) {
+        out.innerHTML = `<span style="color:var(--text-danger,#c33)">${esc(bad)}</span>`; return;
       }
       out.textContent = 'Testing…';
       const btn = document.getElementById('devCertProbe');
@@ -579,8 +606,8 @@
       window.NMS.utils.clearEditorError(body);
       const d = collectForm(body);
       if (!d.name) return window.NMS.utils.editorError(body, 'Device name is required.', 'name');
-      if (!d.target)
-        return window.NMS.utils.editorError(body, `${accessLabel(d.device_type)} is required.`, 'target');
+      const badTarget = targetError(d, draftAccess);
+      if (badTarget) return window.NMS.utils.editorError(body, badTarget, 'target');
 
       // A freshly pasted api-key goes to the appliance now, not into the staged draft: it is sealed
       // there and must outlive both this page and the publish that clears the draft. Everything else
@@ -619,7 +646,6 @@
   }
 
   function wire() {
-    document.getElementById('devAdd')?.addEventListener('click', () => openEditor(null));
     table.mount(document.getElementById('devTable'), state.devices);
   }
 

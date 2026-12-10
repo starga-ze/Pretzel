@@ -6,21 +6,22 @@
  * Nothing there can say whether it worked. This page is the other half of that sentence: for every
  * declared stream, is the cycle turning, is it turning on time, and what is coming back.
  *
- * Why it is not one big table
- * ---------------------------
+ * Why the payload is not in the table
+ * -----------------------------------
  * A hundred endpoints are a hundred different JSON schemas. There is no set of columns that means
  * anything across "list every address object" and "show system info" — put them in one table and the
  * table is empty in every cell but the two both happen to have. So the payload is never tabulated
  * across streams. What IS shared by every stream is the SHAPE OF THE CALL — when, how long, how big,
- * did it answer — and that is what the grid shows, one row per stream, uniform and comparable. The
+ * did it answer — and that is what the table shows, one row per stream, uniform and comparable. The
  * payload is opened one sample at a time, in the drawer, where the page can adapt to whatever that
  * single API returns.
  *
  * The unit: a stream
  * ------------------
  * One connector's one endpoint, on its own interval. Its identity is (connector, endpoint), it
- * belongs to a device, and the device belongs to a site — which is what makes the site selector at
- * the top meaningful and matches how Infrastructure scopes itself.
+ * belongs to a device, and the device belongs to a site — which is what the Site and Device choices at
+ * the top of the page narrow by. One site is the site the sidebar names, shared with Infrastructure;
+ * "All sites" is this page's own, because only here can the whole estate be read as one list.
  *
  * Declared vs observed
  * --------------------
@@ -89,19 +90,18 @@
   const relAge = (s) => window.NMS.utils.relAge(s);
 
   const state = {
-    site: '',            // '' = Overview; otherwise the scope being listed
+    site: '',            // '' = none chosen; otherwise the sidebar's site
+    all: false,          // every site at once, whatever the sidebar names
+    device: '',          // one device's streams; '' = every device in scope
     booting: true,       // first load after a restored scope
     fetching: false,     // the ring owns the page until it finishes
     answered: false,     // the response is in; the ring may complete
-    health: 'all',       // chip filter
-    q: '',
     live: true,
     streams: [],
     sites: [],
     orphans: 0,
     windowHours: 24,
     error: '',
-    closed: {},          // group key → collapsed
     // Drawer
     sel: null,           // selected stream key
     tab: 'overview',
@@ -116,6 +116,24 @@
   // Come back where you left off. Restoring is NOT a scope change: no ring, because the operator did
   // not ask for anything — they returned to a page they were already on.
   state.site = window.NMS.utils.siteScope.get();
+
+  // Per browser tab, like a table's search and filters: part of what is being looked at right now.
+  const VIEW_KEY = 'pz.collection.view';
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(VIEW_KEY) || '{}');
+    state.all = saved.all === true;
+    state.device = typeof saved.device === 'string' ? saved.device : '';
+  } catch (_) { /* private mode — the page opens on the sidebar's site */ }
+  function saveView() {
+    try { sessionStorage.setItem(VIEW_KEY, JSON.stringify({ all: state.all, device: state.device })); }
+    catch (_) { /* private mode — the choice just does not survive a reload */ }
+  }
+
+  // What the request asks for: one site's oid, every site, or '' for the site list alone.
+  const ALL = 'all';
+  const scopeParam = () => (state.all ? ALL : state.site);
+  const shownStreams = () =>
+    (state.device ? state.streams.filter(s => s.device_oid === state.device) : state.streams);
 
   let timer = null;
   let ringTimer = null;
@@ -155,42 +173,7 @@
     return gaps[Math.floor(gaps.length / 2)];
   }
 
-  // ── Scope ───────────────────────────────────────────────────────────────────
-  // Two levels, deliberately. `scoped` is what the operator is looking at — a site, maybe a search;
-  // the summary tiles and the chip counts are measured over it. `visible` adds the health chip on
-  // top, and only the grid uses it: a count that changed when you clicked it would be no use for
-  // deciding what to click next.
-  function scoped() {
-    const q = state.q.trim().toLowerCase();
-    return state.streams.filter(s => {
-      if (state.site && (s.site_oid || '') !== state.site) return false;
-      if (!q) return true;
-      const hay = [s.connector_name, s.endpoint_name, s.endpoint_path, s.device_name,
-                   s.device_target, s.site_name].join(' ').toLowerCase();
-      return hay.indexOf(q) !== -1;
-    });
-  }
-
-  // A config error is a failure the operator has to act on, so it rides with `failing` rather than
-  // taking a chip of its own.
-  const bucketOf = (s) => { const h = healthOf(s); return h === 'error' ? 'failing' : h; };
-
-  function visible() {
-    const rows = scoped();
-    return state.health === 'all' ? rows : rows.filter(s => bucketOf(s) === state.health);
-  }
-
   const byKey = (key) => state.streams.find(s => s.key === key) || null;
-
-  // Every declared site, plus any site a stream's device names that config did not list. A site with
-  // no streams stays selectable — an empty grid under it is an answer, not a missing option.
-  function siteOptions() {
-    const seen = new Map(state.sites.map(s => [s.oid, s.name || s.oid]));
-    state.streams.forEach(s => {
-      if (s.site_oid && !seen.has(s.site_oid)) seen.set(s.site_oid, s.site_name || s.site_oid);
-    });
-    return [...seen.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1])));
-  }
 
   // ── Waiting ─────────────────────────────────────────────────────────────────
   // The same indicator Insight ▸ Infrastructure uses. The two pages fetch differently — that one
@@ -207,7 +190,7 @@
           </svg>
           <div class="col-ring-pct">0<small>%</small></div>
         </div>
-        <div class="col-fetch-t">Fetching this site&rsquo;s collection state</div>
+        <div class="col-fetch-t">Fetching collection state</div>
         <div class="col-fetch-stage">${esc(FETCH_STAGES[0])}</div>
       </div>`;
   }
@@ -254,58 +237,85 @@
     then();
   }
 
-  // The sidebar owns the scope control, so a change arrives here rather than from a select this
-  // page drew. Bound once: paintBar runs on every poll and subscribing there would accumulate.
+  // The streams on screen belong to the scope being left. Clearing them first is what makes the ring
+  // appear — otherwise they count as data already in hand.
+  function enterScope(all) {
+    state.all = all;
+    state.site = window.NMS.utils.siteScope.get();
+    state.device = '';
+    state.streams = [];
+    state.sel = null;
+    saveView();
+    if (scopeParam()) startFetching();
+    paint();
+    load();
+  }
+
+  // The site itself is shared with the sidebar, so a change made in either place arrives here. Bound
+  // once, or subscriptions would accumulate.
   let scopeBound = false;
   function bindScope() {
     if (scopeBound) return;
     scopeBound = true;
 
     window.NMS.utils.siteScope.subscribe((oid) => {
-      state.site = oid;
-      // The streams on screen belong to the site being left. Clearing them first is what makes the
-      // ring appear — otherwise they count as data already in hand.
-      state.streams = [];
-      state.sel = null;
-      if (state.site) startFetching();
-      paint();
-      load();
+      // The sidebar dropping a deleted site is not a request to leave "All sites".
+      if (state.all && !oid) state.site = '';
+      else enterScope(false);
     });
+  }
+
+  function chooseSite(value) {
+    // Writing the shared scope comes back through the subscription above; "All sites", and returning
+    // from it to the site the sidebar already names, change nothing there.
+    if (value === ALL || value === window.NMS.utils.siteScope.get()) enterScope(value === ALL);
+    else window.NMS.utils.siteScope.set(value);
   }
 
   // ── Load ────────────────────────────────────────────────────────────────────
   async function load() {
+    const asked = scopeParam();
     try {
       // The scope travels with the request; with none chosen mgmtd answers with the site list alone,
       // which is exactly what the page needs to ask the question.
       const d = await window.NMS.utils.fetchJSON(
-        '/api/collection/overview?window=' + state.windowHours + '&site=' + encodeURIComponent(state.site));
+        '/api/collection/overview?window=' + state.windowHours + '&site=' + encodeURIComponent(asked));
       if (!d) return;
-      state.streams = Array.isArray(d.streams) ? d.streams : [];
+      // An answer for the scope just left can still arrive after the switch; that switch has its own
+      // request on the way.
+      if (asked !== scopeParam()) return;
+      state.streams = (Array.isArray(d.streams) ? d.streams : [])
+        .sort((a, b) => (a.endpoint_name || '').localeCompare(b.endpoint_name || ''));
       state.sites = Array.isArray(d.sites) ? d.sites : [];
       // Feeds the sidebar switcher; this page already holds the list, so it costs nothing.
       window.NMS.utils.siteScope.publish(state.sites);
       state.orphans = d.orphan_streams || 0;
       state.windowHours = d.window_hours || state.windowHours;
       state.error = '';
+      // The chosen device can lose its connector between two polls, or belong to another site.
+      if (state.device && !state.streams.some(s => s.device_oid === state.device)) {
+        state.device = '';
+        saveView();
+      }
 
       // A remembered site can have been deleted between visits, and a first visit to a one-site
       // estate has exactly one sensible answer. Both settled here, on the first answer only.
       if (state.booting) {
         state.booting = false;
         const known = (state.sites || []).map(x => x.oid);
-        if (state.site && known.indexOf(state.site) === -1) {
+        if (!state.all && state.site && known.indexOf(state.site) === -1) {
           state.site = '';
           window.NMS.utils.siteScope.set('');
           return load();
         }
-        if (!state.site && known.length === 1 && !window.NMS.utils.siteScope.get()) {
+        if (!state.all && !state.site && known.length === 1 && !window.NMS.utils.siteScope.get()) {
           state.site = known[0];
           window.NMS.utils.siteScope.set(state.site);
           return load();
         }
       }
     } catch (e) {
+      if (asked !== scopeParam()) return;
       state.error = 'refresh failed';
       state.booting = false;
     }
@@ -317,7 +327,7 @@
   }
 
   // ── Shell ───────────────────────────────────────────────────────────────────
-  // Built once. Refreshes repaint the tiles, the grid and the stamps — never the whole page, so the
+  // Built once. Refreshes repaint the tiles and the table's rows — never the whole page, so the
   // search box keeps focus and the drawer keeps its scroll position through a poll.
   function mount() {
     bindScope();
@@ -325,17 +335,9 @@
     if (!root) return;
     root.className = 'content-body col-page';
     root.innerHTML =
-      `<div class="col-bar">
-         <div class="col-chips" id="colChips"></div>
-         <span class="col-bar-spacer"></span>
-         <input class="col-search" id="colQ" type="search" placeholder="Search stream, device, path…" />
-         <button class="col-toggle" id="colLive" type="button"
-                 title="Refreshes this page every ${REFRESH_LABEL} — the same refresh as the button in the title bar">
-           <span class="col-live-dot"></span>Live · ${REFRESH_LABEL}</button>
-         <span class="col-stamp" id="colStamp"></span>
-       </div>
+      `<div class="col-scope" id="colScope"></div>
        <div class="col-tiles" id="colTiles"></div>
-       <div class="col-groups" id="colGroups"></div>
+       <div class="col-main" id="colMain"></div>
        <div class="col-note" id="colNote"></div>
        <div class="col-drawer-overlay" id="colOverlay"></div>
        <aside class="col-drawer" id="colDrawer">
@@ -360,44 +362,13 @@
   }
 
   function wireShell() {
-    document.getElementById('colChips').addEventListener('click', (e) => {
-      const b = e.target.closest('button[data-h]');
-      if (!b) return;
-      state.health = b.dataset.h;
-      paint();
-    });
-
-    // The search narrows what the tiles and the chip counts are measured over too, so all three
-    // repaint. The drawer is left alone — it is a reading of one stream and does not belong to the
-    // search. Rebuilding the bar does not touch the input element itself, so focus survives.
-    let debounce = null;
-    document.getElementById('colQ').addEventListener('input', (e) => {
-      clearTimeout(debounce);
-      const v = e.target.value;
-      debounce = setTimeout(() => {
-        state.q = v;
-        paintBar();
-        paintTiles();
-        paintGroups();
-      }, 160);
-    });
-
-    document.getElementById('colLive').addEventListener('click', () => {
-      state.live = !state.live;
-      schedule();
-      paintBar();
-    });
-
-    document.getElementById('colGroups').addEventListener('click', (e) => {
-      const head = e.target.closest('.col-group-h');
-      if (head) {
-        const key = head.parentElement.dataset.key;
-        state.closed[key] = !state.closed[key];
-        paintGroups();
-        return;
+    document.getElementById('colScope').addEventListener('change', (e) => {
+      if (e.target.id === 'colSite') chooseSite(e.target.value);
+      if (e.target.id === 'colDevice') {
+        state.device = e.target.value === ALL ? '' : e.target.value;
+        saveView();
+        paint();
       }
-      const row = e.target.closest('.col-row');
-      if (row) openStream(row.dataset.key);
     });
 
     document.getElementById('colDrawerX').addEventListener('click', closeDrawer);
@@ -419,46 +390,41 @@
   // The whole page from current state. Called on load and on each poll, so the drawer is repainted
   // in `live` mode — see paintDrawer.
   function paint() {
-    paintBar();
+    paintScope();
     paintTiles();
-    paintGroups();
+    paintTable();
     paintDrawer(true);
   }
 
-  // Both Insight pages are per-site now. Here the scope decides which streams are enumerated at all
-  // — mgmtd returns one site's, not the estate's — so with none chosen there is nothing to draw and
-  // the page says so rather than showing an empty grid that looks like an empty estate.
-  const scopeChosen = () => !!state.site;
+  // The scope decides which streams mgmtd enumerates at all, so with none chosen there is nothing to
+  // draw and the page says so rather than showing an empty grid that looks like an empty estate.
+  const scopeChosen = () => !!scopeParam();
 
-  function paintBar() {
-    // The site control lives in the sidebar now (NMS.utils.siteScope); this bar carries only what
-    // is local to the page — the health chips, the search and the live stamp.
+  // Which site, then which of its devices. Above the tiles because it governs them as well as the
+  // table. Rebuilt only when it would read differently, so a refresh does not close an open list.
+  let scopeDrawn = '';
+  function paintScope() {
+    const el = document.getElementById('colScope');
+    if (!el) return;
 
-    const rows = scoped();
-    const n = { all: rows.length, live: 0, failing: 0, stale: 0, never: 0 };
-    rows.forEach(s => { const b = bucketOf(s); if (n[b] !== undefined) n[b]++; });
+    const sites = (state.sites || []).map(x => [x.oid, x.name || x.oid])
+      .sort((a, b) => a[1].localeCompare(b[1]));
+    const devices = [...new Map(state.streams.filter(s => s.device_oid)
+      .map(s => [s.device_oid, (state.all ? siteText(s) + ' / ' : '') + (s.device_name || s.device_target || 'Unknown device')]))]
+      .sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }));
 
-    const chips = [['all', 'All'], ['live', 'Live'], ['failing', 'Failing'], ['stale', 'Stale'], ['never', 'No data']];
-    const chipsEl = document.getElementById('colChips');
-    if (chipsEl) {
-      chipsEl.innerHTML = chips.map(([k, label]) =>
-        `<button class="col-chip ${state.health === k ? 'active' : ''}" data-h="${k}" type="button">${label}
-           <span class="col-chip-n">${n[k] || 0}</span></button>`).join('');
-    }
+    const pick = (id, label, value, opts) => `<div class="col-pick"><span>${label}</span>
+      <select id="${id}" aria-label="${label}">${opts.map(([v, t]) =>
+        `<option value="${esc(v)}"${v === value ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></div>`;
 
-    document.getElementById('colLive')?.classList.toggle('on', state.live);
-
-    // No scope-wide "last polled" summary. Streams run on per-endpoint intervals the operator sets,
-    // so the newest sample across a scope says nothing about the slowest one, and it is read through
-    // this page's own 1m refresh on top of that — the number looked wrong whenever it wasn't. Each
-    // row carries its own age and its own health dot, which is what the filter chips act on. The
-    // stamp is kept for one thing only: saying that a refresh failed and the screen is not current.
-    const stamp = document.getElementById('colStamp');
-    if (stamp) {
-      stamp.innerHTML = state.error
-        ? `<b style="color:var(--red)">refresh failed</b> — showing last known`
-        : '';
-    }
+    const html = !sites.length ? ''
+      : pick('colSite', 'Site', scopeParam(),
+             (scopeChosen() ? [] : [['', 'Select a site']]).concat([[ALL, 'All sites']], sites))
+        + (scopeChosen() ? pick('colDevice', 'Device', state.device || ALL, [[ALL, 'All devices']].concat(devices)) : '');
+    if (html === scopeDrawn) return;
+    scopeDrawn = html;
+    el.innerHTML = html;
+    window.NMS.utils.enhanceSelects(el);
   }
 
   function paintTiles() {
@@ -469,7 +435,7 @@
     // fetched — a row of dashes under a spinning ring is noise.
     if (!scopeChosen() || state.fetching) { el.innerHTML = ''; return; }
 
-    const rows = scoped();
+    const rows = shownStreams();
 
     let live = 0, attention = 0, total = 0, ok = 0, latencies = [];
     rows.forEach(s => {
@@ -503,160 +469,157 @@
            'across streams in scope');
   }
 
+  // ── The table ───────────────────────────────────────────────────────────────
   // Streams are grouped by the device they are collected from: a connector belongs to exactly one
-  // device, so this is the estate's own hierarchy (site → device → its APIs) rather than a view
-  // choice, and "is this box answering" is the question the grid is scanned for.
-  function groupsOf(rows) {
-    const map = new Map();
-    rows.forEach(s => {
-      const key = s.device_oid || 'unassigned';
-      let g = map.get(key);
-      if (!g) {
-        g = {
-          key,
-          streams: [],
-          title: s.device_name || s.device_target || 'Unknown device',
-          sub: [s.site_name || 'no site', s.device_target].filter(Boolean).join(' · '),
-          kind: s.device_type || '',
-        };
-        map.set(key, g);
-      }
-      g.streams.push(s);
-    });
+  // device, so this is the estate's own hierarchy (site → device → its APIs), and "is this box
+  // answering" is the question the table is scanned for. With every site listed the heading names the
+  // site too.
+  const siteText = (s) => s.site_name || 'No site';
+  const deviceText = (s) =>
+    (state.all ? siteText(s) + ' / ' : '')
+    + ([s.device_name, s.device_target].filter(Boolean).join(' · ') || 'Unknown device');
 
-    const out = [...map.values()];
-    // Groups holding something that needs attention float up; the rest are alphabetical.
-    const worst = (g) => g.streams.some(s => ['failing', 'error'].includes(healthOf(s))) ? 0
-                       : g.streams.some(s => healthOf(s) === 'stale') ? 1
-                       : g.streams.some(s => healthOf(s) === 'never') ? 2 : 3;
-    out.sort((a, b) => worst(a) - worst(b) || a.title.localeCompare(b.title));
-    out.forEach(g => g.streams.sort((a, b) =>
-      (a.endpoint_name || '').localeCompare(b.endpoint_name || '')));
-    return out;
+  // Worst first. The same order sorts the Status column and floats the devices that need attention.
+  const HEALTH_ORDER = ['error', 'failing', 'stale', 'never', 'live', 'disabled'];
+  const healthRank = (s) => HEALTH_ORDER.indexOf(healthOf(s));
+  const HEALTH_CLASS = {
+    live: 'st-ok', failing: 'st-fail', error: 'st-fail', stale: 'st-warn', never: 'st-never', disabled: 'st-never',
+  };
+
+  // Where each device's heading stands: its site's devices together, and within a site the ones that
+  // need looking at first.
+  let deviceRanks = new Map();
+  function rankDevices() {
+    const urgency = (s) => ({ error: 0, failing: 0, stale: 1, never: 2 }[healthOf(s)] ?? 3);
+    const groups = new Map();
+    shownStreams().forEach(s => {
+      const k = deviceText(s);
+      const g = groups.get(k) || { k, site: s.site_name || '', oid: s.site_oid || '', urgency: 3 };
+      g.urgency = Math.min(g.urgency, urgency(s));
+      groups.set(k, g);
+    });
+    const order = [...groups.values()].sort((a, b) =>
+      (!a.site - !b.site) || a.site.localeCompare(b.site) || a.oid.localeCompare(b.oid)
+      || (a.urgency - b.urgency) || a.k.localeCompare(b.k, undefined, { numeric: true }));
+    deviceRanks = new Map(order.map((g, i) => [g.k, i]));
   }
 
-  function paintGroups() {
-    const el = document.getElementById('colGroups');
+  function endpointCell(s) {
+    const w = s.window || {};
+    const total = Number(w.total) || 0;
+    const sub = [(s.api_type || '').toUpperCase(), total ? `${Number(w.ok) || 0}/${total} ok` : '']
+      .filter(Boolean).join(' · ');
+    return (s.endpoint_path
+      ? `<div class="cell-clip" title="${esc(s.endpoint_path)}">${esc(s.endpoint_path)}</div>`
+      : '<span class="muted">—</span>')
+      + (sub ? `<div class="cell-sub">${esc(sub)}</div>` : '');
+  }
+
+  function lastCell(s) {
+    const last = s.last;
+    if (!last) return '<span class="muted">never</span>';
+    const sub = last.ok ? (last.latency_ms != null ? last.latency_ms + ' ms' : 'ok')
+                        : 'HTTP ' + (last.http_status != null ? last.http_status : '—');
+    return `<div title="${esc(fmtTs(last.at))}">${esc(relAge(last.at))}</div>
+      <div class="cell-sub">${esc(sub)}</div>`;
+  }
+
+  function statusCell(s) {
+    const h = healthOf(s);
+    const why = s.config_error || (h === 'failing' && s.last.error) || '';
+    return `<span class="${HEALTH_CLASS[h]}"${why ? ` title="${esc(why)}"` : ''}>${esc(HEALTH_LABEL[h])}</span>`;
+  }
+
+  const table = window.NMS.table.create({
+    id: 'insight.collection',
+    searchPlaceholder: 'Search stream, device, path…',
+    empty: () => `<div class="cfg-empty"><b>Nothing is being collected yet</b>
+      <div>An API Connector binds a device, a credential and the endpoints to poll. Define one in
+        <a href="settings?tab=api-connector">Configuration ▸ API Connector</a> and its streams appear
+        here on the first cycle.</div></div>`,
+    rowClass: (s) => [state.sel === s.key ? 'is-selected' : '', s.enabled === false ? 'row-off' : '']
+      .filter(Boolean).join(' '),
+    onRows: (tbody) => tbody.querySelectorAll('[data-stream]').forEach(b =>
+      b.addEventListener('click', () => openStream(b.dataset.stream))),
+    tools: () => `<span class="tbl-note" id="colStamp"></span>
+      <button class="btn-sm col-live" id="colLive" type="button"
+              title="Refreshes this page every ${REFRESH_LABEL} — the same refresh as the button in the title bar">
+        <span class="col-live-dot"></span>Live · ${REFRESH_LABEL}</button>`,
+    onTools: (el) => el.querySelector('#colLive').addEventListener('click', () => {
+      state.live = !state.live;
+      schedule();
+      paintTools();
+    }),
+    group: { text: deviceText, rank: (s) => deviceRanks.get(deviceText(s)) },
+    columns: [
+      { key: 'name', label: 'Name', cls: 'col-name', width: 16, filter: 'text',
+        text: (s) => s.endpoint_name || 'Unnamed endpoint' },
+      { key: 'connector', label: 'Connector', cls: 'col-connector', width: 13, filter: 'enum',
+        text: (s) => s.connector_name },
+      { key: 'endpoint', label: 'Endpoint', cls: 'col-ep', width: 28, min: 160, filter: 'text',
+        text: (s) => s.endpoint_path, cell: endpointCell },
+      { key: 'spark', label: 'Recent Polls', cls: 'col-polls', width: 9, min: 140, cell: sparkHtml },
+      // Like Expiry: a filter on an age would stop being true while it is being read.
+      { key: 'last', label: 'Last Collected', cls: 'col-last', width: 9, min: 116, filter: false, search: false,
+        text: (s) => (s.last ? relAge(s.last.at) : ''),
+        sortValue: (s) => (s.last ? parseTs(s.last.at)?.getTime() : null), cell: lastCell },
+      { key: 'schedule', label: 'Schedule', cls: 'col-sched', width: 7, min: 92, filter: 'enum', search: false,
+        text: intervalLabel, sortValue: (s) => Number(s.interval_sec) || 0 },
+      { key: 'status', label: 'Status', cls: 'col-status', width: 6, min: 96, filter: 'enum',
+        text: (s) => HEALTH_LABEL[healthOf(s)], sortValue: healthRank, cell: statusCell },
+      { key: 'act', label: '', cls: 'col-act', fixed: 128, sort: false,
+        cell: (s) => `<button class="btn-sm" type="button" data-stream="${esc(s.key)}">View Details</button>` },
+    ],
+  });
+
+  // No "last polled" summary for the page: streams run on their own intervals, so the newest sample
+  // says nothing about the slowest one, and each row carries its own age. This says only that a
+  // refresh failed and the screen is not current.
+  function paintTools() {
+    const stamp = document.getElementById('colStamp');
+    if (stamp) stamp.textContent = state.error ? 'Refresh failed — showing last known' : '';
+    document.getElementById('colLive')?.classList.toggle('on', state.live);
+  }
+
+  function paintTable() {
+    const el = document.getElementById('colMain');
     const note = document.getElementById('colNote');
     if (!el) return;
 
-    if (note) note.innerHTML = '';
+    note.textContent = '';
 
     if (state.fetching) { el.innerHTML = ringHtml(); return; }
-    if (state.booting && state.site) { el.innerHTML = ''; return; }
+    if (state.booting && scopeChosen()) { el.innerHTML = ''; return; }
 
-    // Unavailable until a site is named: this page lists one site's streams, and the sidebar gates
-    // the link for that reason. This is the answer for anyone who arrived by URL anyway.
+    // The sidebar gates the link until a site is named. This is the answer for anyone who arrived by
+    // URL anyway.
     if (!scopeChosen()) {
       const sites = state.sites || [];
       el.innerHTML = `<div class="col-panel">
-          <div class="col-panel-t">${sites.length ? 'Choose a site' : 'No site configured'}</div>
-          <div class="col-panel-s">${sites.length
-            ? 'Pick one under Infra Service in the sidebar \u2014 this page shows what a single site\u2019s APIs are returning.'
-            : 'Add one in <a href="settings?tab=sites">Configuration \u25b8 Sites</a>.'}</div>
+          <div class="col-panel-t">${state.error ? 'Could not read the site list'
+            : sites.length ? 'Choose a site' : 'No site configured'}</div>
+          <div class="col-panel-s">${state.error ? 'The appliance did not answer. Refresh to try again.'
+            : sites.length
+              ? 'Pick one above, or All sites to see every device at once.'
+              : 'Add one in <a href="settings?tab=sites">Configuration ▸ Sites</a>.'}</div>
         </div>`;
       return;
     }
 
-    const rows = visible();
-    if (!rows.length) {
-      el.innerHTML = emptyHtml();
-      if (note) note.innerHTML = '';
-      return;
+    rankDevices();
+    // Mounted once and then only given new rows, so a refresh does not take the search box away from
+    // somebody typing in it.
+    if (document.getElementById('colTable')) table.setRows(shownStreams());
+    else {
+      el.innerHTML = '<div id="colTable"></div>';
+      table.mount(document.getElementById('colTable'), shownStreams());
     }
+    paintTools();
 
-    el.innerHTML = groupsOf(rows).map(g => {
-      const closed = !!state.closed[g.key];
-      const bad = g.streams.filter(s => ['failing', 'error'].includes(healthOf(s))).length;
-      const stale = g.streams.filter(s => healthOf(s) === 'stale').length;
-      return `<section class="col-group ${closed ? 'is-closed' : ''}" data-key="${esc(g.key)}">
-          <div class="col-group-h">
-            <svg class="col-group-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                 stroke-width="2.4"><polyline points="6 9 12 15 18 9"/></svg>
-            <div class="col-group-meta">
-              <span class="col-group-nm">${esc(g.title)}</span>
-              <span class="col-group-sub">${esc(g.sub)}</span>
-            </div>
-            <div class="col-group-tags">
-              ${g.kind ? `<span class="col-kind ${esc(g.kind)}">${esc(g.kind)}</span>` : ''}
-              ${bad ? `<span class="col-state failing">${bad} failing</span>` : ''}
-              ${stale ? `<span class="col-state stale">${stale} stalled</span>` : ''}
-              <span class="col-group-sub">${g.streams.length} stream${g.streams.length === 1 ? '' : 's'}</span>
-            </div>
-          </div>
-          <div class="col-group-body">${headHtml()}${g.streams.map(rowHtml).join('')}</div>
-        </section>`;
-    }).join('');
-
-    if (note) {
-      note.innerHTML = state.orphans
-        ? `${state.orphans} sample stream${state.orphans === 1 ? '' : 's'} in the database no longer
-           match a connector in the configuration — retained until the retention window drops them.`
-        : '';
+    if (state.orphans) {
+      note.textContent = `${state.orphans} sample stream${state.orphans === 1 ? '' : 's'} in the database no longer `
+        + 'match a connector in the configuration — retained until the retention window drops them.';
     }
-  }
-
-  function emptyHtml() {
-    if (!state.streams.length) {
-      return `<div class="col-empty"><b>Nothing is being collected yet</b>
-        An API Connector binds a device, a credential and the endpoints to poll. Define one in
-        <a href="settings?tab=api-connector">Configuration ▸ API Connector</a> and its streams appear
-        here on the first cycle.</div>`;
-    }
-    return `<div class="col-empty"><b>No stream matches this view</b>
-      ${state.q ? 'Try a different search term, or ' : ''}widen the site or status filter.</div>`;
-  }
-
-  // Column header, on the same grid as the rows. The spark in particular is not self-explanatory —
-  // it needs to be named before it can be read as a series of polls rather than as decoration.
-  function headHtml() {
-    return `<div class="col-head">
-        <span></span>
-        <span>Stream</span>
-        <span class="col-hide-md">Endpoint</span>
-        <span class="col-hide-sm">Recent polls →</span>
-        <span style="text-align:right">Last collected</span>
-        <span class="col-hide-md" style="text-align:right">Schedule</span>
-        <span class="col-cell-status">Status</span>
-      </div>`;
-  }
-
-  function rowHtml(s) {
-    const h = healthOf(s);
-    const last = s.last;
-    const w = s.window || {};
-    const okN = Number(w.ok) || 0;
-    const totalN = Number(w.total) || 0;
-
-    // Spans, not divs: the whole row is a <button>, and flow content inside phrasing content inside
-    // a button is where browsers start reparenting nodes.
-    const lastCell = last
-      ? `<span class="col-num">${esc(relAge(last.at))}</span>
-         <span class="col-sub" style="text-align:right">${
-           last.ok ? (last.latency_ms != null ? last.latency_ms + ' ms' : 'ok')
-                   : esc('HTTP ' + (last.http_status != null ? last.http_status : '—'))}</span>`
-      : `<span class="col-num muted">never</span>`;
-
-    return `<button class="col-row ${state.sel === s.key ? 'is-selected' : ''}" type="button"
-              data-key="${esc(s.key)}">
-        <span class="col-dot ${h}" title="${esc(HEALTH_LABEL[h])}"></span>
-        <span class="col-cell">
-          <span class="col-nm">${esc(s.endpoint_name || 'Unnamed endpoint')}</span>
-          <span class="col-sub">${esc(s.connector_name || 'connector')}${
-            s.site_name ? ' · ' + esc(s.site_name) : ''}</span>
-        </span>
-        <span class="col-cell col-hide-md">
-          <span class="col-path" title="${esc(s.endpoint_path)}">${esc(s.endpoint_path || '—')}</span>
-          <span class="col-sub">${esc((s.api_type || '').toUpperCase())}${
-            totalN ? ' · ' + okN + '/' + totalN + ' ok' : ''}</span>
-        </span>
-        <span class="col-cell col-hide-sm">${sparkHtml(s)}</span>
-        <span class="col-cell">${lastCell}</span>
-        <span class="col-cell col-hide-md">
-          <span class="col-num muted">${esc(intervalLabel(s))}</span>
-        </span>
-        <span class="col-cell col-cell-status"><span class="col-state ${h}">${esc(HEALTH_LABEL[h])}</span></span>
-      </button>`;
   }
 
   function intervalLabel(s) {
@@ -674,12 +637,13 @@
   // thirty as hairlines — the same rhythm drawn two unrelated ways — and floating the last bar
   // wherever the count happened to end would put "now" in a different place on every row. Anchored
   // right, the newest poll is always against the Last-collected column, and a short history simply
-  // leaves the track empty behind it, which is the honest picture.
+  // leaves the track empty behind it, which is the honest picture. A column dragged narrower crops the
+  // oldest bars ("slice", anchored right) instead of squeezing them all.
   const BAR_W = 4, BAR_GAP = 2;
 
   function sparkHtml(s) {
     const pts = s.spark || [];
-    if (!pts.length) return `<span class="col-spark-empty">no polls yet</span>`;
+    if (!pts.length) return '<span class="muted">no polls yet</span>';
 
     const W = 116, H = 26;
     const step = BAR_W + BAR_GAP;
@@ -700,7 +664,7 @@
 
     const title = `${pts.length} poll${pts.length === 1 ? '' : 's'} in the last ${state.windowHours}h`
       + ` · tallest bar = ${max} ms`;
-    return `<svg class="col-spark" viewBox="0 0 ${W} ${H}"><title>${esc(title)}</title>${bars}</svg>`;
+    return `<svg class="col-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMaxYMid slice"><title>${esc(title)}</title>${bars}</svg>`;
   }
 
   // ── Drawer ──────────────────────────────────────────────────────────────────
@@ -713,7 +677,7 @@
     state.sample = null;
     state.sampleErr = '';
     state.sampleOid = s.last ? String(s.last.oid) : '';
-    paintGroups();
+    table.paint();
     paintDrawer();
     if (state.sampleOid) loadSample(state.sampleOid);
   }
@@ -721,7 +685,7 @@
   function closeDrawer() {
     if (!state.sel) return;
     state.sel = null;
-    paintGroups();
+    table.paint();
     paintDrawer();
   }
 

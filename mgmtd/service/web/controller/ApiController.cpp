@@ -142,8 +142,6 @@ void ApiController::keygenTest(MgmtdServiceManager& sm, const pz::http::HttpRequ
     if (!parseBody(req, resp, input))
         return;
 
-        LOG_INFO("handle keygen test json dump : {}", input.dump());
-
     if (const auto err = connectorTestInputError(input, false); !err.empty())
     {
         LOG_DEBUG("keygen test rejected pre-flight (host={}, reason={})",

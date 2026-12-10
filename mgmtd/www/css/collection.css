@@ -6,49 +6,19 @@
    share no schema, so the only thing that can be shown across all of them is the rhythm of the
    calls. That wants a light, dense, scannable page, not a wall display.
 
-   The control strip is intentionally identical to topology's (same metrics, same select, same live
-   dot) so the two Insight pages feel like one section with two views. Everything below it is this
-   page's own vocabulary: stat tiles, group cards, stream rows with a spark, and a drawer.
+   The streams themselves are an NMS.table, styled in main.css with the Configuration tables. What is
+   here is this page's own: the stat tiles, the spark, the waiting states and the drawer.
    ============================================================ */
 
 .col-page {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 20px;   /* .cfg-page's */
   min-height: 0;
 }
 
-/* ── Control strip ──────────────────────────────────────────────────────────── */
-/* ── Site bar ────────────────────────────────────────────────────────────────
-   Paired with .topo-bar in topology.css — see the note there. Kept at the tighter padding the
-   topology canvas rework settled on, so the bar does not change height between the two pages. */
-.col-bar {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-  padding: 4px 12px;
-}
-.col-bar-group { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.col-bar-label {
-  font-size: 9px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase;
-  color: var(--text-muted); white-space: nowrap;
-}
-.col-bar-spacer { flex: 1 1 auto; }
-.col-select {
-  font-family: inherit; font-size: 11.5px; color: var(--text);
-  background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px;
-  padding: 4px 8px; max-width: 220px;
-}
-.col-search {
-  font-family: inherit; font-size: 11.5px; color: var(--text);
-  background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px;
-  padding: 4px 9px; width: 190px;
-}
-.col-search:focus { outline: none; border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
 .col-stamp { font-size: 10px; color: var(--text-muted); white-space: nowrap; }
 .col-stamp b { color: var(--text); font-weight: 600; }
-/* Empty unless a refresh failed — see .topo-stamp:empty for why this must not hold a flex gap. */
-.col-stamp:empty { display: none; }
-
 .col-chip {
   font: inherit; font-size: 10.5px; font-weight: 600; color: var(--text-muted);
   background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px;
@@ -57,27 +27,28 @@
 }
 .col-chip:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
 .col-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
-.col-chip .col-chip-n { opacity: .65; margin-left: 6px; font-variant-numeric: tabular-nums; }
-.col-chips { display: flex; gap: 6px; flex-wrap: wrap; }
-
-.col-toggle {
-  display: inline-flex; align-items: center; gap: 7px;
-  font-size: 10.5px; font-weight: 600; color: var(--text-muted); cursor: pointer;
-  background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 3px 9px;
-}
-.col-toggle.on { color: var(--text); border-color: color-mix(in srgb, var(--green) 45%, var(--border)); }
+.col-live { display: inline-flex; align-items: center; gap: 7px; }
 .col-live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
-.col-toggle.on .col-live-dot { background: var(--green); animation: colPulse 2s infinite; }
+.col-live.on .col-live-dot { background: var(--green); animation: colPulse 2s infinite; }
 @keyframes colPulse {
   0%   { box-shadow: 0 0 0 0 rgba(22,163,74,.55); }
   70%  { box-shadow: 0 0 0 7px rgba(22,163,74,0); }
   100% { box-shadow: 0 0 0 0 rgba(22,163,74,0); }
 }
 
+/* ── Site and device ────────────────────────────────────────────────────────── */
+.col-scope { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.col-scope:empty { display: none; }
+.col-pick { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-muted); }
+.col-pick .cs { width: 190px; }
+.col-pick + .col-pick .cs { width: 270px; }
+.col-pick .cs-trigger { height: 28px; padding: 0 10px; font-size: 11.5px; }
+
 /* ── Summary tiles ──────────────────────────────────────────────────────────── */
 .col-tiles {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(158px, 1fr)); gap: 9px;
 }
+.col-tiles:empty, .col-note:empty { display: none; }
 .col-tile {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 10px 13px; display: flex; flex-direction: column; gap: 3px; min-width: 0;
@@ -95,30 +66,7 @@
 .col-tile.is-alert .col-tile-v { color: var(--red); }
 .col-tile.is-warn  .col-tile-v { color: var(--orange); }
 
-/* ── Group cards ────────────────────────────────────────────────────────────── */
-.col-groups { display: flex; flex-direction: column; gap: 9px; }
-
-.col-group {
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-  overflow: hidden;
-}
-.col-group-h {
-  display: flex; align-items: center; gap: 10px; padding: 9px 13px; cursor: pointer;
-  border-bottom: 1px solid var(--border); background: var(--surface-2);
-}
-.col-group.is-closed .col-group-h { border-bottom-color: transparent; }
-.col-group-caret {
-  width: 12px; height: 12px; flex: 0 0 auto; color: var(--text-muted);
-  transition: transform var(--tr);
-}
-.col-group.is-closed .col-group-caret { transform: rotate(-90deg); }
-.col-group-nm { font-size: 12.5px; font-weight: 700; letter-spacing: -.01em; color: var(--text); }
-.col-group-sub { font-size: 10px; color: var(--text-muted); }
-.col-group-meta { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex-wrap: wrap; }
-.col-group-tags { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.col-group-body { display: flex; flex-direction: column; }
-.col-group.is-closed .col-group-body { display: none; }
-
+/* ── Shared by the table and the drawer ─────────────────────────────────────── */
 .col-kind {
   font-size: 9px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
   padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-muted);
@@ -126,67 +74,15 @@
 .col-kind.ngfw { color: var(--ink-violet); border-color: color-mix(in srgb, var(--ink-violet) 40%, var(--border)); }
 .col-kind.sase { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 40%, var(--border)); }
 
-/* ── Stream row ─────────────────────────────────────────────────────────────── */
-/* The header and the rows share one grid definition — two column lists that could drift apart is
-   exactly how a header ends up labelling the wrong column. */
-.col-row, .col-head {
-  display: grid;
-  grid-template-columns: 10px minmax(190px, 1.6fr) minmax(140px, 1.5fr) 116px 92px 78px 86px;
-  align-items: center; gap: 12px;
-  padding: 9px 13px; border-top: 1px solid var(--border);
-  text-align: left; width: 100%;
-}
-.col-row {
-  cursor: pointer;
-  background: none; border-left: 0; border-right: 0; border-bottom: 0; font: inherit;
-  transition: background var(--tr);
-}
-.col-head {
-  padding: 5px 13px 4px; border-top: 0;
-  font-size: 8.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase;
-  color: var(--text-muted); background: color-mix(in srgb, var(--surface-2) 55%, transparent);
-}
-.col-group-body > .col-row:first-child { border-top: 0; }
-
-/* Status is the last column and its words are short and uneven ("live", "no data", "config error"),
-   so left-aligning them leaves the value adrift under a longer header. Centring the header and the
-   value together keeps the pair reading as one column at every width. */
-.col-cell-status { text-align: center; }
-.col-row:hover { background: var(--surface-hover); }
-.col-row.is-selected { background: color-mix(in srgb, var(--accent) 9%, transparent); }
-
 .col-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-muted); flex: 0 0 auto; }
 .col-dot.live     { background: var(--green); }
 .col-dot.failing  { background: var(--red); }
-.col-dot.stale    { background: var(--orange); }
-.col-dot.never    { background: var(--text-muted); opacity: .5; }
-.col-dot.disabled { background: transparent; border: 1.5px solid var(--text-muted); opacity: .6; }
-.col-dot.error    { background: var(--red); box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 22%, transparent); }
-
-/* The row is a <button>, so every cell and every line inside it is a <span>. They have to be told
-   to be blocks, or the two-line cells collapse onto one line and the ellipsis never engages. */
-.col-cell { min-width: 0; }
-.col-nm {
-  display: block;
-  font-size: 12px; font-weight: 650; color: var(--text); letter-spacing: -.01em;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.col-sub {
-  display: block;
-  font-size: 9.5px; color: var(--text-muted); margin-top: 1px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.col-path {
-  display: block;
-  font-family: var(--font-mono); font-size: 10px; color: var(--text-secondary);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
 .col-num {
   display: block;
   font-size: 11px; color: var(--text); font-variant-numeric: tabular-nums; text-align: right;
 }
 .col-num small { color: var(--text-muted); font-size: 9.5px; }
-.col-num.muted { color: var(--text-muted); }
+
 
 .col-state {
   font-size: 10px; font-weight: 700; letter-spacing: .02em;
@@ -198,22 +94,14 @@
 .col-state.disabled { color: var(--text-muted); }
 .col-state.error    { color: var(--ink-red); }
 
-/* Spark — one bar per poll, height by latency, colour by outcome. Its width matches the grid column
-   exactly so the SVG never scales: bars are drawn at a fixed 4px and must stay 4px, or a stretched
-   viewBox would make the same rhythm look different from row to row. */
-.col-spark { display: block; width: 116px; height: 26px; }
+/* Spark — one bar per poll, height by latency, colour by outcome. Bars are drawn at a fixed 4px and
+   must stay 4px, or the same rhythm would look different from row to row; a narrower column crops the
+   oldest ones (see sparkHtml). */
+.col-spark { display: block; width: 100%; max-width: 116px; height: 26px; }
 .col-spark rect { fill: var(--green); }
 .col-spark rect.bad { fill: var(--red); }
-.col-spark-empty {
-  height: 26px; display: flex; align-items: center; font-size: 9.5px; color: var(--text-muted);
-}
 
-.col-empty {
-  background: var(--surface); border: 1px dashed var(--border); border-radius: var(--radius);
-  padding: 34px 20px; text-align: center; color: var(--text-muted); font-size: 12px;
-}
-.col-empty b { display: block; color: var(--text); font-size: 13.5px; margin-bottom: 6px; }
-.col-empty a { color: var(--accent); }
+.tbl-frame tr.is-selected td { background: color-mix(in srgb, var(--accent) 9%, transparent); }
 
 .col-note {
   font-size: 10.5px; color: var(--text-muted); padding: 2px 2px 0;
@@ -366,13 +254,7 @@ table.col-table tr:hover td { background: var(--surface-hover); }
 
 .col-loading { font-size: 11.5px; color: var(--text-muted); padding: 14px 2px; }
 
-@media (max-width: 1180px) {
-  .col-row, .col-head { grid-template-columns: 10px minmax(160px, 1.6fr) 116px 88px 78px; }
-  .col-row .col-hide-md, .col-head .col-hide-md { display: none; }
-}
 @media (max-width: 820px) {
-  .col-row, .col-head { grid-template-columns: 10px 1fr 88px 78px; }
-  .col-row .col-hide-sm, .col-head .col-hide-sm { display: none; }
   .col-kv { grid-template-columns: 1fr; gap: 1px 0; }
   .col-kv dd { margin-bottom: 7px; }
 }
@@ -390,11 +272,11 @@ table.col-table tr:hover td { background: var(--surface-hover); }
    component, each page's own palette, so moving between the two Insight pages does not feel like
    moving between two products.
 
-   Takes the space left below the control bar, so "centre" is the centre of what the operator sees
+   Takes the space left on the page, so "centre" is the centre of what the operator sees
    rather than of a fixed box near the top. `.content-body` already fills the viewport, so the
-   container only has to claim the remainder — and only while it holds one of these, leaving a normal
-   list of group cards alone. */
-.col-groups:has(.col-panel) { flex: 1 1 auto; }
+   container only has to claim the remainder — and only while it holds one of these, leaving the
+   table alone. */
+.col-main:has(.col-panel) { flex: 1 1 auto; }
 .col-panel {
   min-height: 460px; height: 100%;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -455,12 +337,3 @@ table.col-table tr:hover td { background: var(--surface-hover); }
   .col-ring .cr-fill { transition: none; }
   .col-ring-wrap::after { animation: none; opacity: 0; }
 }
-
-/* ── Overview ────────────────────────────────────────────────────────────────
-   The unscoped view: the estate totalled, then one row per site to enter through. Rows rather than a
-   card grid — a grid holding a single card reads as a layout that failed, whereas a list holding one
-   row reads as a list with one thing in it, and the same markup still works at forty. */
-
-
-
-

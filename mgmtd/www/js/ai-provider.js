@@ -455,13 +455,19 @@
         cell.addEventListener('mouseleave', schedulePopHide);
       });
     },
+    // The button stays live even with every vendor configured. It used to disable itself, and a
+    // dead button is a worse answer than an open panel: it says nothing about WHY, and the reason
+    // — these three are already here — is exactly what the panel shows by greying them out. The
+    // vendor list is short and fixed, so "all of them" is a state operators reach routinely.
+    tools: () => '<button class="btn-primary btn-sm" id="aiAdd">+ Add Provider</button>',
+    onTools: (el) => el.querySelector('#aiAdd').addEventListener('click', () => openEditor(null)),
     columns: [
-      { key: 'provider', label: 'Provider', cls: 'col-name', filter: 'enum',
+      { key: 'provider', label: 'Provider', cls: 'col-name', width: 24, filter: 'enum',
         text: (p) => vendorOf(p.id).label,
         searchText: (p) => `${vendorOf(p.id).label} ${p.id} ${vendorOf(p.id).family}`,
         cell: (p) => `<div class="cell-name">${esc(vendorOf(p.id).label)}<span
             class="ai-fam">${esc(vendorOf(p.id).family)}</span></div>` },
-      { key: 'key', label: 'API Key', cls: 'col-key', filter: 'enum',
+      { key: 'key', label: 'API Key', cls: 'col-key', width: 22, filter: 'enum',
         text: (p) => {
           if (pending.has(p.id)) return pending.get(p.id) === null ? 'Removing' : 'Staged';
           if (creds === null) return 'Unknown';
@@ -471,12 +477,12 @@
       // 2 — the count inline, the names on hover. Every id is long and they are near-identical
       // within a vendor, so a row that printed them all would be a row nobody can scan. Same
       // anchor-on-the-cell shape the connector's Endpoint Control column uses.
-      { key: 'models', label: 'Models', cls: 'col-models', filter: 'number',
+      { key: 'models', label: 'Models', cls: 'col-models', width: 46, filter: 'number',
         text: (p) => String(p.models.length),
         sortValue: (p) => p.models.length,
         searchText: (p) => p.models.map(m => `${m.id} ${m.label}`).join(' '),
         cell: (p, i) => `<div data-models="${i}">${modelsCell(p)}</div>` },
-      { key: 'act', label: '', cls: 'col-act', sort: false,
+      { key: 'act', label: '', cls: 'col-act', fixed: 96, sort: false,
         cell: (p, i) => `
           <button class="icon-btn" data-edit="${i}" title="Edit">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4z"/></svg>
@@ -491,17 +497,6 @@
     hideModelPop();
     const host = document.getElementById('aiTable');
     if (host) table.mount(host, state.list);
-    const meta = document.getElementById('aiMeta');
-    if (meta) {
-      const n = state.list.length;
-      const keys = Object.keys(pending.all()).length;
-      meta.textContent = `${n} provider${n === 1 ? '' : 's'}`
-        + (keys ? ` · ${keys} key change${keys > 1 ? 's' : ''} pending publish` : '');
-    }
-    // The button stays live even with every vendor configured. It used to disable itself, and a
-    // dead button is a worse answer than an open panel: it says nothing about WHY, and the reason
-    // — these three are already here — is exactly what the panel shows by greying them out. The
-    // vendor list is short and fixed, so "all of them" is a state operators reach routinely.
   };
 
   async function removeEntry(idx) {
@@ -903,14 +898,6 @@
 
     el.innerHTML = `
       <div class="cfg-page">
-        <div class="cfg-toolbar">
-          <div class="cfg-toolbar-meta">
-            <span class="cfg-h">AI Provider</span>
-            <span class="cfg-h-sub" id="aiMeta"></span>
-          </div>
-          <button class="btn-primary btn-sm" id="aiAdd">+ Add Provider</button>
-        </div>
-
         ${keyBanner ? `<div class="ai-banner${keyBanner.bad ? ' bad' : ''}">${esc(keyBanner.text)}</div>` : ''}
 
         <div id="aiTable"></div>
@@ -929,7 +916,6 @@
 
     paintTable();
 
-    document.getElementById('aiAdd').onclick = () => openEditor(null);
     document.getElementById('aiClose').onclick = closeEditor;
     document.getElementById('aiOverlay').onclick = closeEditor;
   }

@@ -7,7 +7,7 @@
  * behave identically rather than each growing its own half of the feature.
  *
  * A tab declares its columns and hands over the rows; everything below — the header sort affordance,
- * the per-column filter popover, the search box, the active-filter chips and the row count — is
+ * the per-column filter popover, the search box, the active-filter chips and how many rows are left — is
  * rendered and wired here.
  *
  *   NMS.table.create({
@@ -16,13 +16,25 @@
  *     empty:   '<div class=cfg-empty>…',  // shown when there are no rows at all
  *     onRows:  (tbody) => …,              // re-wire row buttons after every body paint
  *     rowClass:(row, i) => '',            // optional per-row class
+ *     tools:   () => HTML,                // the page's own buttons, at the right of the search line
+ *     onTools: (el) => …,                 // wire them; runs on every mount
+ *     group:   { text: (row, i) => '', none: 'Unassigned' },
+ *                                         // optional: a heading row over each run of equal text.
+ *                                         // Groups stay in name order, blank last; the operator's
+ *                                         // sort applies inside each. Searchable like a column.
+ *                                         // Add rank: (row, i) => number to put some groups first;
+ *                                         // every row of one group must give the same number.
  *   })
  *
  * COLUMN
  *   key      stable id — the persistence key for this column's sort/filter, so renaming it drops
  *            whatever the operator had set. Not the label.
  *   label    header text ('' for the actions column)
- *   cls      class put on both the th and the td, so the existing width rules keep working
+ *   cls      class put on both the th and the td
+ *   width    share of the table this column starts with, relative to the other columns (default 10)
+ *   min      px the starting layout will not go below (default 80)
+ *   fixed    px, for a column that holds controls: it neither stretches nor resizes. The number is
+ *            what it gets while there are no rows; with rows it is as wide as its widest controls.
  *   text     (row, i) => plain string. The value the column is searched, filtered and — unless
  *            sortValue says otherwise — sorted by. MUST return '' for "nothing here", which is what
  *            makes "is empty" and empties-sort-last correct.
@@ -41,7 +53,11 @@
  * Empty cells sort last in BOTH directions: a blank is missing information, not a small value, and
  * flipping the direction to get away from a block of blanks would be absurd.
  *
- * The view (search + sort + filters) is kept in sessionStorage per browser tab. Configuration
+ * The table always fills its frame exactly. Dragging a column boundary moves width from one side of
+ * it to the other, so no drag can push the table off the screen; widths are kept as shares, so they
+ * still hold after the window changes size. Only a frame too narrow for the minimums scrolls.
+ *
+ * The view (search + sort + filters + widths) is kept in sessionStorage per browser tab. Configuration
  * switches tabs client-side and re-renders on every save, so anything less would throw the
  * operator's narrowing away several times a minute.
  */
@@ -76,7 +92,7 @@
 
   // Narrower than this a column shows neither its label nor its content, and a drag that let one
   // reach zero would lose the grip that could bring it back.
-  const MIN_COL_PX = 56;
+  const MIN_COL_PX = 48;
 
   // ── View persistence ────────────────────────────────────────────────────────
   // Per browser tab, next to the staged drafts (js/commit.js): a narrowed table is part of what the
@@ -88,7 +104,7 @@
   }
   function saveView(id, view) {
     try {
-      const empty = !view.q && !view.sort.length && !Object.keys(view.filters).length;
+      const empty = !view.q && !view.sort.length && !Object.keys(view.filters).length && !view.shares;
       if (empty) sessionStorage.removeItem(storeKey(id));
       else sessionStorage.setItem(storeKey(id), JSON.stringify(view));
     } catch (_) { /* private mode — the view just does not survive a reload */ }
@@ -147,7 +163,10 @@
   function create(spec) {
     const id = spec.id;
     const columns = (spec.columns || []).filter(Boolean);
+    // The grouping value, shaped like a column so it shares the text cache and the search.
+    const groupCol = spec.group ? { key: '~group', text: spec.group.text } : null;
     const colOf = (key) => columns.find(c => c.key === key) || null;
+    const flexCols = columns.filter(c => !c.fixed);
 
     const canSort   = (c) => !!c && c.sort !== false && typeof c.text === 'function';
     const canFilter = (c) => !!c && !!c.filter && typeof c.text === 'function';
@@ -155,7 +174,7 @@
 
     // View state, restored from the store but validated against the columns as they are NOW: a
     // column that was renamed or dropped must not leave an invisible filter narrowing the table.
-    const view = { q: '', sort: [], filters: {}, widths: {} };
+    const view = { q: '', sort: [], filters: {}, shares: null };
 
     // A tab may declare the order its rows are worth reading in: `defaultSort: { key, dir }`.
     //
@@ -177,14 +196,11 @@
           .filter(s => s && canSort(colOf(s.key)))
           .map(s => ({ key: s.key, dir: s.dir === 'desc' ? 'desc' : 'asc' }));
       }
-      // Widths are px, keyed by column. Validated against the columns as they are now for the same
-      // reason the filters are: a width left behind by a column that no longer exists would be
-      // applied to whichever column happens to hold that key next.
-      if (saved.widths && typeof saved.widths === 'object') {
-        Object.keys(saved.widths).forEach(k => {
-          const w = Number(saved.widths[k]);
-          if (colOf(k) && w >= MIN_COL_PX) view.widths[k] = Math.round(w);
-        });
+      // All or nothing: shares only mean something relative to each other, so a set that does not
+      // cover today's columns is dropped rather than mixed with the defaults.
+      if (saved.shares && flexCols.every(c => Number(saved.shares[c.key]) > 0)) {
+        view.shares = {};
+        flexCols.forEach(c => { view.shares[c.key] = Number(saved.shares[c.key]); });
       }
       if (saved.filters && typeof saved.filters === 'object') {
         Object.keys(saved.filters).forEach(k => {
@@ -199,6 +215,10 @@
 
     let entries = [];    // [{ row, i, t }] in the order the tab supplied them
     let host = null;     // the element the table is mounted in
+    let drag = null;     // { key, x0, start, px } while a column boundary is being dragged
+    let resizeWatch = null;
+    let listeners = null;
+    let fixedPx = {};    // measured widths of the `fixed` columns, since the last mount
 
     // Column text is asked for repeatedly in one paint (search, every filter, the sort, the cell) and
     // often resolves a cross-module reference to do it, so it is computed once per row per paint.
@@ -271,7 +291,7 @@
     function matchSearch(e) {
       const terms = view.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
       if (!terms.length) return true;
-      const hay = columns.filter(canSearch).map(c => searchTextOf(c, e)).join('  ').toLowerCase();
+      const hay = columns.filter(canSearch).concat(groupCol || []).map(c => searchTextOf(c, e)).join('  ').toLowerCase();
       return terms.every(t => hay.indexOf(t) !== -1);
     }
 
@@ -284,8 +304,10 @@
 
     function computeVisible() {
       const out = entries.filter(e => passes(e, null));
-      if (view.sort.length) {
+      if (groupCol || view.sort.length) {
         const keys = view.sort.map(s => ({ col: colOf(s.key), dir: s.dir })).filter(s => s.col);
+        if (groupCol) keys.unshift({ col: groupCol, dir: 'asc' });
+        if (groupCol && spec.group.rank) keys.unshift({ col: { key: '~rank', sortValue: spec.group.rank }, dir: 'asc' });
         out.sort((a, b) => {
           for (const s of keys) {
             const r = cmpDir(sortOf(s.col, a), sortOf(s.col, b), s.dir);
@@ -385,13 +407,13 @@
         ].filter(Boolean).join(' ');
         const aria = s ? (s.dir === 'asc' ? 'ascending' : 'descending') : (sortable ? 'none' : '');
 
-        // Every column takes a width when one has been set, whether or not it can be sorted — the
-        // action column is the one an operator most often wants narrower.
-        const w = view.widths[c.key] ? ` style="width:${view.widths[c.key]}px"` : '';
-        const grip = `<span class="th-grip" data-grip="${esc(c.key)}" aria-hidden="true"></span>`;
+        // A grip is a boundary between two columns that can trade width, so the last one has none.
+        const grip = (!c.fixed && c !== flexCols[flexCols.length - 1])
+          ? `<span class="th-grip" data-grip="${esc(c.key)}" title="Drag to resize, double-click to reset"></span>`
+          : '';
 
         if (!sortable && !filterable)
-          return `<th class="${esc(cls)}" data-k="${esc(c.key)}"${w}>${esc(c.label || '')}${grip}</th>`;
+          return `<th class="${esc(cls)}" data-k="${esc(c.key)}">${esc(c.label || '')}${grip}</th>`;
 
         const arrow = sortable
           ? `<span class="th-arrow" aria-hidden="true"></span>${
@@ -403,7 +425,7 @@
                      title="Filter by ${esc(c.label || c.key)}">${SVG_FUNNEL}</button>`
           : '';
 
-        return `<th class="${esc(cls)}" data-k="${esc(c.key)}"${w}
+        return `<th class="${esc(cls)}" data-k="${esc(c.key)}"
                     ${sortable ? 'tabindex="0" role="columnheader"' : ''}
                     ${aria ? `aria-sort="${aria}"` : ''}
                     ${sortable ? `title="Sort by ${esc(c.label || c.key)} — shift-click to add a second key"` : ''}>
@@ -424,7 +446,14 @@
               <button type="button" class="tbl-link" data-reset>Clear them</button></div>
           </td></tr>`;
       }
+      let group = null;
       return visible.map(e => {
+        let heading = '';
+        if (groupCol && textOf(groupCol, e) !== group) {
+          group = textOf(groupCol, e);
+          heading = `<tr class="tbl-group-row"><td colspan="${columns.length}">${
+            group ? esc(group) : `<span class="muted">${esc(spec.group.none || '—')}</span>`}</td></tr>`;
+        }
         const extra = spec.rowClass ? (spec.rowClass(e.row, e.i) || '') : '';
         const tds = columns.map(c => {
           let inner;
@@ -435,7 +464,7 @@
           }
           return `<td class="${esc(c.cls || '')}">${inner}</td>`;
         }).join('');
-        return `<tr${extra ? ` class="${esc(extra)}"` : ''}>${tds}</tr>`;
+        return `${heading}<tr${extra ? ` class="${esc(extra)}"` : ''}>${tds}</tr>`;
       }).join('');
     }
 
@@ -450,6 +479,7 @@
           <span class="tbl-spacer"></span>
           <span class="tbl-count"></span>
           <button type="button" class="tbl-reset" data-reset>Clear</button>
+          ${spec.tools ? `<div class="tbl-tools">${spec.tools()}</div>` : ''}
         </div>`;
     }
 
@@ -490,21 +520,11 @@
       if (thead) thead.innerHTML = headHtml();
       if (tbody) tbody.innerHTML = bodyHtml(visible);
 
-      // headHtml writes the widths back onto the new cells; this puts the table into fixed layout
-      // so they are obeyed rather than treated as a suggestion the content can outvote.
-      const tbl = host.querySelector('table');
-      if (tbl) tbl.classList.toggle('is-sized', Object.keys(view.widths).length > 0);
-
       const chips = host.querySelector('.tbl-chips');
       if (chips) chips.innerHTML = chipsHtml();
 
       const count = host.querySelector('.tbl-count');
-      if (count) {
-        count.textContent = !entries.length ? ''
-          : narrowed ? `${visible.length} of ${entries.length}`
-                     : `${entries.length} row${entries.length === 1 ? '' : 's'}`;
-        count.classList.toggle('is-narrowed', narrowed);
-      }
+      if (count) count.textContent = narrowed ? `${visible.length} of ${entries.length}` : '';
 
       const dirty = !!(view.q || view.sort.length || activeFilterKeys().length);
       host.querySelector('.tbl-bar')?.classList.toggle('is-active', dirty);
@@ -513,6 +533,84 @@
 
       // The tab owns its row buttons; they are inside a body this module just replaced.
       if (tbody && typeof spec.onRows === 'function') spec.onRows(tbody);
+      if (!drag) layout();
+    }
+
+    // ── Column widths ─────────────────────────────────────────────────────────
+    const minOf = (c) => (view.shares ? MIN_COL_PX : (c.min || 80));
+    const shareOf = (c) => (view.shares ? view.shares[c.key] : (c.width || 10));
+
+    // Shares the room out, holding any column that would fall under its minimum at the minimum and
+    // sharing again among the rest.
+    function solveWidths(room) {
+      const out = {};
+      let open = flexCols.slice();
+      let left = room;
+      for (;;) {
+        const total = open.reduce((n, c) => n + shareOf(c), 0);
+        const short = open.filter(c => left * shareOf(c) / total < minOf(c));
+        if (!short.length) {
+          open.forEach(c => { out[c.key] = left * shareOf(c) / total; });
+          return out;
+        }
+        short.forEach(c => { out[c.key] = minOf(c); left -= minOf(c); });
+        open = open.filter(c => !short.includes(c));
+        if (!open.length) return out;
+      }
+    }
+
+    // Only ever grows between mounts: filtering down to rows with fewer buttons should not make the
+    // rest of the table shift.
+    function measureFixed() {
+      columns.forEach((c, n) => {
+        if (!c.fixed) return;
+        host.querySelectorAll(`tbody td:nth-child(${n + 1})`).forEach(td => {
+          const range = document.createRange();
+          range.selectNodeContents(td);
+          const pad = getComputedStyle(td);
+          const w = Math.ceil(range.getBoundingClientRect().width + parseFloat(pad.paddingLeft) + parseFloat(pad.paddingRight));
+          fixedPx[c.key] = Math.max(fixedPx[c.key] || 0, w);
+        });
+      });
+    }
+    const fixedOf = (c) => fixedPx[c.key] || c.fixed;
+
+    function applyWidths(px) {
+      const table = host.querySelector('table');
+      let sum = 0;
+      columns.forEach((c, n) => {
+        const w = c.fixed ? fixedOf(c) : px[c.key];
+        sum += w;
+        table.querySelector('colgroup').children[n].style.width = w + 'px';
+      });
+      table.style.width = sum + 'px';
+    }
+
+    function layout() {
+      const frame = host && host.querySelector('.tbl-frame');
+      if (!frame || !frame.clientWidth) return;
+      measureFixed();
+      const fixed = columns.reduce((n, c) => n + (c.fixed ? fixedOf(c) : 0), 0);
+      // Rounded down: clientWidth rounds to nearest, and half a pixel over is a scrollbar.
+      const room = Math.floor(frame.getBoundingClientRect().width) - (frame.offsetWidth - frame.clientWidth);
+      applyWidths(solveWidths(room - fixed));
+    }
+
+    // Moves the boundary after `key` by dx. The columns on the side it moves into give up the room,
+    // nearest first, each down to the minimum; the total never changes.
+    function moveBoundary(start, key, dx) {
+      const px = Object.assign({}, start);
+      const at = flexCols.findIndex(c => c.key === key);
+      const givers = dx > 0 ? flexCols.slice(at + 1) : flexCols.slice(0, at + 1).reverse();
+      const taker = dx > 0 ? flexCols[at] : flexCols[at + 1];
+      let want = Math.abs(dx);
+      givers.forEach(c => {
+        const give = Math.min(want, Math.max(0, px[c.key] - MIN_COL_PX));
+        px[c.key] -= give;
+        px[taker.key] += give;
+        want -= give;
+      });
+      return px;
     }
 
     function clearAll() {
@@ -724,72 +822,63 @@
       host = container;
       if (!host) return;
       setRows(rows, true);
+      fixedPx = {};
 
       host.className = 'tbl-host ' + (spec.hostClass || '');
       host.innerHTML = barHtml() +
-        `<table class="cfg-table tbl ${esc(spec.tableClass || '')}">
+        `<div class="tbl-frame"><table class="cfg-table tbl ${esc(spec.tableClass || '')}">
+           <colgroup>${columns.map(() => '<col>').join('')}</colgroup>
            <thead></thead><tbody></tbody>
-         </table>`;
+         </table></div>`;
+
+      if (resizeWatch) resizeWatch.disconnect();
+      resizeWatch = new ResizeObserver(() => { if (!drag) layout(); });
+      resizeWatch.observe(host.querySelector('.tbl-frame'));
+
+      // A page may mount again into the same element, and these sit on the element itself: without
+      // dropping the last mount's, one click on a header would sort twice.
+      if (listeners) listeners.abort();
+      listeners = new AbortController();
+      const on = (type, fn) => host.addEventListener(type, fn, { signal: listeners.signal });
 
       // ── Column resize ───────────────────────────────────────────────────────
-      //
       // Delegated from the host because thead is rewritten on every paint — sort, filter, search and
       // every refresh — so a listener on the grip itself would last until the next keystroke.
-      //
-      // The first drag pins EVERY column at the width it currently has and switches the table to
-      // fixed layout. Without that, dragging one column makes the browser re-solve the auto layout
-      // for all of them, so the others visibly jump while the pointer is still down.
-      const table = host.querySelector('table');
-      let drag = null;
-
-      host.addEventListener('pointerdown', (e) => {
+      drag = null;
+      on('pointerdown', (e) => {
         const grip = e.target.closest('.th-grip');
-        if (!grip || !table) return;
-
+        if (!grip) return;
         e.preventDefault();
-        e.stopPropagation();          // not a sort click
 
-        if (!table.classList.contains('is-sized')) {
-          table.querySelectorAll('thead th[data-k]').forEach((th) => {
-            const k = th.dataset.k;
-            if (!view.widths[k]) view.widths[k] = Math.round(th.getBoundingClientRect().width);
-            th.style.width = view.widths[k] + 'px';
-          });
-          table.classList.add('is-sized');
-        }
-
-        const th = grip.closest('th');
-        drag = { key: grip.dataset.grip, th, x0: e.clientX, w0: th.getBoundingClientRect().width };
+        const start = {};
+        flexCols.forEach(c => {
+          start[c.key] = host.querySelector(`th[data-k="${c.key}"]`).getBoundingClientRect().width;
+        });
+        drag = { key: grip.dataset.grip, x0: e.clientX, start, px: null };
         grip.setPointerCapture(e.pointerId);
         document.body.classList.add('is-col-resizing');
       });
 
-      host.addEventListener('pointermove', (e) => {
-        if (!drag) return;
-        const w = Math.max(MIN_COL_PX, Math.round(drag.w0 + (e.clientX - drag.x0)));
-        drag.th.style.width = w + 'px';
-        view.widths[drag.key] = w;
+      on('pointermove', (e) => {
+        if (!drag || e.clientX === drag.x0 && !drag.px) return;
+        drag.px = moveBoundary(drag.start, drag.key, e.clientX - drag.x0);
+        applyWidths(drag.px);
       });
 
       const endDrag = () => {
         if (!drag) return;
+        if (drag.px) { view.shares = drag.px; persist(); }
         drag = null;
         document.body.classList.remove('is-col-resizing');
-        persist();                    // written once, at the end, not on every pointermove
       };
-      host.addEventListener('pointerup', endDrag);
-      host.addEventListener('pointercancel', endDrag);
+      on('pointerup', endDrag);
+      on('pointercancel', endDrag);
 
-      // A double-click on the grip gives the column back to the layout.
-      host.addEventListener('dblclick', (e) => {
+      on('dblclick', (e) => {
         if (!e.target.closest('.th-grip')) return;
-        view.widths = {};
-        if (table) {
-          table.classList.remove('is-sized');
-          table.querySelectorAll('thead th').forEach(th => { th.style.width = ''; });
-        }
+        view.shares = null;
         persist();
-        paint();
+        layout();
       });
 
       const q = host.querySelector('.tbl-q');
@@ -800,7 +889,8 @@
         if (e.key === 'Escape' && q.value) { e.preventDefault(); q.value = ''; view.q = ''; persist(); paint(); }
       });
 
-      host.addEventListener('click', (e) => {
+      on('click', (e) => {
+        if (e.target.closest('.th-grip')) return;   // the end of a drag is not a request to sort
         if (e.target.closest('[data-reset]')) { clearAll(); return; }
 
         const funnel = e.target.closest('.th-filter');
@@ -819,7 +909,7 @@
         if (th) toggleSort(th.dataset.k, e.shiftKey);
       });
 
-      host.addEventListener('keydown', (e) => {
+      on('keydown', (e) => {
         if (e.key !== 'Enter' && e.key !== ' ') return;
         const chip = e.target.closest('[data-unsort],[data-unfilter]');
         if (chip) { e.preventDefault(); chip.click(); return; }
@@ -827,7 +917,13 @@
         if (th && e.target === th) { e.preventDefault(); toggleSort(th.dataset.k, e.shiftKey); }
       });
 
+      const tools = host.querySelector('.tbl-tools');
+      if (tools && spec.onTools) spec.onTools(tools);
+
       paint();
+      // Measured in the fallback face until the real one arrives.
+      if (document.fonts && document.fonts.status === 'loading')
+        document.fonts.ready.then(() => { fixedPx = {}; if (!drag) layout(); });
     }
 
     function setRows(rows, quiet) {

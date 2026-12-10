@@ -15,11 +15,6 @@
 }
 
 /* ── Control strip ──────────────────────────────────────────────────────────── */
-/* ── Site bar ────────────────────────────────────────────────────────────────
-   The same bar as API Collection's (.col-bar). The two Insight pages sit next to each other in the
-   nav and an operator switches between them constantly, so a bar that changes height on the way is
-   the kind of thing that reads as the page being slightly broken. Every measurement below is paired
-   with one in collection.css; change them together. */
 .topo-bar {
   display: flex;
   align-items: center;
@@ -107,6 +102,7 @@
   --tc-lb:       #22d3ee;
   --tc-ok:       #34d399;
   --tc-warn:     #fb923c;
+  --tc-bad:      #f87171;
   --tc-pending:  #94a3b8;   /* dormant, not broken — see the hatch below */
   --tc-rn:        #f472b6;   /* branch IPsec — its own lane, like GP and the proxy */
   --tc-sc:        #2dd4bf;   /* Service Connection — the site's trunk into the fabric */
@@ -145,6 +141,7 @@
   --tc-lb:       #0891b2;
   --tc-ok:       #059669;
   --tc-warn:     #ea580c;
+  --tc-bad:      #dc2626;
   --tc-pending:  #94a3b8;
   --tc-rn:        #db2777;
   --tc-sc:        #0d9488;
@@ -471,6 +468,8 @@
 .topo-link.kind-egress   { stroke: var(--tc-ok);    stroke-width: 1.6; opacity: .5; }
 /* The L4→L7 hop a full-tunnel browser session takes inside the fabric. */
 .topo-link.kind-chain    { stroke: var(--tc-chain); stroke-width: 1.5; opacity: .65; stroke-dasharray: 7 3; }
+.topo-link.kind-peer     { stroke: var(--tc-swg);    stroke-width: 1.6; opacity: .55; }
+.topo-link.kind-down     { stroke: var(--tc-bad);    stroke-width: 1.5; opacity: .75; stroke-dasharray: 3 5; }
 .topo-link.kind-pending  { stroke: var(--tc-pending); stroke-width: 1.4; opacity: .75; stroke-dasharray: 3 6; }
 
 .topo-link.is-dimmed     { opacity: .08; }
@@ -492,6 +491,7 @@
 .topo-dot.kind-rn       { fill: var(--tc-rn); }
 .topo-dot.kind-sc       { fill: var(--tc-sc); }
 .topo-dot.kind-internal { fill: var(--tc-lb); r: 1.9; }
+.topo-dot.kind-peer     { fill: var(--tc-swg); }
 .topo-dot.kind-egress   { fill: var(--tc-ok); }
 .topo-dot.kind-chain    { fill: var(--tc-chain); }
 .topo-dot.is-dimmed     { opacity: .08; }
@@ -510,7 +510,13 @@
 
 /* ── Detail drawer ──────────────────────────────────────────────────────────── */
 .topo-drawer {
-  position: fixed; top: 0; right: 0; bottom: 0; width: 340px; z-index: 400;
+  /* The panel stands outside the canvas, where the drawing's own colours are declared. Without
+     these, every dot and tag in it had no colour at all. */
+  --tc-ink: var(--text); --tc-dim: var(--text-muted); --tc-faint: var(--text-muted);
+  --tc-line: var(--border); --tc-well: var(--surface-2); --tc-bg: var(--surface);
+  --tc-ok: var(--green); --tc-warn: var(--orange); --tc-bad: var(--red);
+  --tc-gw: #0ea5e9; --tc-sc: #0d9488; --tc-rn: #db2777; --tc-portal: #b45309;
+  position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); z-index: 400;
   background: var(--surface); border-left: 1px solid var(--border);
   box-shadow: -12px 0 34px -18px rgba(15,23,42,.5);
   transform: translateX(102%); transition: transform var(--tr);
@@ -1034,43 +1040,21 @@
    like changing floors in one building rather than opening a different page. */
 .topo-deck-h {
   position: relative; z-index: 1;
-  display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 8px;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;
 }
 .topo-deck-t {
-  font-size: 12px; font-weight: 800; letter-spacing: .04em; color: var(--tc-ink);
+  font-size: 13px; font-weight: 700; color: var(--tc-ink); margin-right: 4px;
 }
-.topo-deck-sum { font-size: 10px; color: var(--tc-dim); font-variant-numeric: tabular-nums; }
+.topo-deck-sum { font-size: 11px; color: var(--tc-dim); font-variant-numeric: tabular-nums; }
 .topo-deck-sum b { color: var(--tc-ink); }
-.topo-deck-sum .ok { color: var(--tc-ok); }
-.topo-deck-sum .bad { color: var(--tc-warn); }
-.topo-deck-sum .muted { color: var(--tc-faint); }
 
-/* device · credential · API, in the order they depend on each other. */
-.topo-lyr { width: 7px; height: 7px; border-radius: 50%; background: var(--tc-faint); }
-.topo-lyr.ok { background: var(--tc-ok); }
-.topo-lyr.fail { background: var(--tc-warn); }
-
-.topo-deck-note { position: relative; z-index: 1; font-size: 8.5px; color: var(--tc-faint);
-                  margin-top: 12px; line-height: 1.5; }
-.topo-deck-note .k-wan { color: var(--tc-rn); }
-.topo-deck-note .k-edge { color: var(--tc-portal); }
-.topo-deck-note .k-lan { color: var(--tc-ok); }
-
-/* ── The shape line ──────────────────────────────────────────────────────────
-   One sentence naming which end is the hub. It is derived from where the fan-out is, so it earns a
-   place at the top of the deck: it is the claim the rest of the picture is evidence for. */
-.topo-shape {
-  position: relative; z-index: 1;
-  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
-  border: 1px solid var(--tc-line); border-left: 2px solid var(--tc-dim);
-  border-radius: 8px; padding: 5px 10px; margin-bottom: 12px;
-  background: var(--tc-zone);
+.topo-search {
+  font: inherit; font-size: 11px; color: var(--tc-ink); width: 170px;
+  background: var(--tc-card); border: 1px solid var(--tc-line); border-radius: 999px; padding: 4px 11px;
 }
-.topo-shape b { font-size: 10.5px; font-weight: 700; color: var(--tc-ink); }
-.topo-shape span { font-size: 9px; color: var(--tc-faint); }
-.topo-shape.shape-sase_hub { border-left-color: var(--tc-sc); }
-.topo-shape.shape-ngfw_hub { border-left-color: var(--tc-gw); }
-.topo-shape.shape-flat     { border-left-color: var(--tc-faint); }
+.topo-search::placeholder { color: var(--tc-faint); }
+.topo-search:focus { outline: none; border-color: var(--accent); }
+.topo-deck-h .topo-toggle { font: inherit; font-size: 10.5px; font-weight: 600; }
 
 /* ── Columns ─────────────────────────────────────────────────────────────────
    The middle column is the one that grows, so it takes the slack; the outer two are sized to their
@@ -1078,123 +1062,122 @@
    put the link anchors in places that mean nothing. */
 .topo-ncols {
   position: relative; z-index: 1;
-  display: grid; grid-template-columns: minmax(150px, .8fr) minmax(0, 1.5fr) minmax(170px, 1fr);
-  gap: 34px; align-items: start;
+  display: grid; grid-template-columns: minmax(150px, 190px) minmax(0, 1fr) minmax(200px, 260px);
+  gap: 56px; align-items: start;
 }
 .topo-ncol { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.topo-ncol.is-fw { gap: 6px; }
+/* A long list of firewalls scrolls past cards that stay, so a line never runs off the screen to find
+   the card it ends at. */
+.topo-ncol.is-access, .topo-ncol.is-dest { position: sticky; top: 8px; }
 .topo-ncol-none {
-  font-size: 9px; color: var(--tc-faint); line-height: 1.55;
+  font-size: 11px; color: var(--tc-dim); line-height: 1.5;
   border: 1px dashed var(--tc-line); border-radius: 8px; padding: 8px 10px;
 }
-.topo-ncol-none code {
-  font-family: var(--font-mono); font-size: 8.5px; color: var(--tc-dim);
-}
+.topo-ncol-none a, .topo-fwr-i a { color: var(--accent); }
 
-/* ── The firewall box ────────────────────────────────────────────────────────
-   The box is literally a box: a frame with its ports on the outside edges, LAN to the left and WAN
-   to the right, which is the way every network drawing in the world is read. */
+/* ── The firewall row ────────────────────────────────────────────────────────
+   The figures sit in fixed columns shared with the header above the list, so ten boxes are read down
+   a column rather than one at a time. The state is on the left edge and in the dot; what is wrong is
+   written underneath. */
 .topo-fwb {
   position: relative;
-  border: 1px solid var(--tc-line); border-left: 2px solid var(--tc-other);
-  border-radius: 10px; padding: 8px 10px 9px;
-  background: var(--tc-well); color: var(--tc-ink);
-  display: flex; flex-direction: column; gap: 7px;
-  transition: border-color var(--tr), background var(--tr), transform var(--tr);
+  border: 1px solid var(--tc-line); border-left: 3px solid var(--tc-other);
+  border-radius: 9px; background: var(--tc-well); color: var(--tc-ink);
+  transition: border-color var(--tr), background var(--tr);
 }
-.topo-fwb.ok  { border-left-color: var(--tc-ok); }
-.topo-fwb.bad { border-left-color: var(--tc-warn); }
+.topo-fwb:hover { background: var(--tc-card-hi); }
+.topo-fwb.ok   { border-left-color: var(--tc-ok); }
+.topo-fwb.warn { border-left-color: var(--tc-warn); }
+.topo-fwb.bad  { border-left-color: var(--tc-bad); }
+.topo-fwb > .topo-det { top: 11px; right: 9px; }
 
-.topo-fwb.is-row {
-  font: inherit; text-align: left; cursor: pointer; width: 100%;
-  gap: 4px; padding: 6px 10px;
+.topo-fwr {
+  font: inherit; color: inherit; text-align: left; width: 100%;
+  display: grid; grid-template-columns: minmax(0, 1fr) repeat(4, 60px); align-items: center; gap: 6px;
+  min-height: 42px; padding: 5px 38px 5px 10px;
+  background: none; border: 0; border-radius: 9px; cursor: pointer;
 }
-.topo-fwb.is-row:hover { background: var(--tc-card-hi); transform: translateY(-1px); }
+.topo-fwr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.topo-fwr-head {
+  min-height: 0; padding-top: 0; padding-bottom: 0; cursor: default;
+  border-left: 3px solid transparent;
+  font-size: 10px; font-weight: 600; color: var(--tc-dim);
+}
+.topo-fwr-head span:not(:first-child) { text-align: right; }
 
-.topo-fwb-h { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.topo-fwb[data-fwbox] .topo-fwb-h[data-fwrow] { cursor: pointer; }
+.topo-fwr-id { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.topo-fwr-x { min-width: 0; }
+.topo-fwr-n { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .topo-fwb-nm {
-  font-size: 11px; font-weight: 700; min-width: 0;
+  font-size: 12px; font-weight: 700; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.topo-fwb-t { font-size: 9px; color: var(--tc-dim); }
-.topo-fwb-l { display: flex; gap: 4px; margin-left: auto; }
+.topo-fwr-s {
+  display: block; font-size: 10px; color: var(--tc-dim); margin-top: 1px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.topo-fwr-m { font-size: 11.5px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.topo-fwr-m.is-warn { color: var(--tc-warn); }
 
+.topo-fwb .topo-fw-dot { width: 8px; height: 8px; }
+.topo-fwb .topo-fw-dot.warn { background: var(--tc-warn); }
+.topo-fwb .topo-fw-dot.bad { background: var(--tc-bad); }
+
+.topo-fwr-i {
+  display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 0 12px 7px 28px;
+  font-size: 10.5px; color: var(--tc-dim);
+}
+.topo-fwr-i .is-bad, .topo-dissues .is-bad { color: var(--tc-bad); }
+.topo-fwr-i .is-warn, .topo-dissues .is-warn { color: var(--tc-warn); }
+
+.topo-ha-tag { font-size: 10px; font-weight: 500; color: var(--tc-dim); flex: 0 0 auto; text-transform: capitalize; }
 .topo-hub-tag {
-  font-size: 8px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase;
-  color: var(--tc-bg); background: var(--tc-sc);
-  border-radius: 999px; padding: 1px 6px; flex: 0 0 auto;
+  font-size: 9px; font-weight: 700; color: var(--tc-bg); background: var(--tc-sc);
+  border-radius: 999px; padding: 1px 7px; flex: 0 0 auto;
 }
 
-/* The census under the box. Same numbers in both densities, so collapsing a box never hides the
-   thing an operator was scanning for. */
-.topo-fwb-sum {
-  display: flex; flex-wrap: wrap; gap: 10px;
-  font-size: 8.5px; color: var(--tc-faint); font-variant-numeric: tabular-nums;
+/* Two boxes that are one firewall as far as traffic goes. */
+.topo-hap {
+  display: flex; flex-direction: column; gap: 4px;
+  border: 1px solid var(--tc-line); border-radius: 12px; padding: 4px; margin: 0 -5px;
 }
-.topo-fwb-sum b { font-size: 10px; color: var(--tc-ink); font-weight: 700; }
-.topo-fwb-sum .topo-sum-wan b { color: var(--tc-rn); }
-.topo-fwb-sum .topo-sum-lan b { color: var(--tc-ok); }
-.topo-fwb-sum .topo-sum-fab b { color: var(--tc-sc); }
-.topo-fwb-sum .topo-sum-gp { color: var(--tc-gw); }
-.topo-fwb-sum .topo-sum-none { color: var(--tc-warn); }
+.topo-hap-t { font-size: 10px; font-weight: 600; color: var(--tc-dim); padding: 1px 8px 0; }
+/* The standby member, and a box that stopped answering: its figures are not traffic now. */
+.topo-fwb.is-quiet .topo-fwr-m { opacity: .5; }
 
-/* ── Ports ───────────────────────────────────────────────────────────────────
-   Two stacks either side of a spine. The spine is not decoration: it is what makes the two stacks
-   read as two sides of one device rather than as two lists. */
+/* ── Interfaces ──────────────────────────────────────────────────────────────
+   The box's two sides, one to a column. */
 .topo-fwb-ports {
-  display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: stretch;
+  display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 2px 12px 11px 28px;
 }
 .topo-fwb-side { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.topo-fwb-side-t {
-  font-size: 7.5px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase;
-  color: var(--tc-faint); margin-bottom: 1px;
-}
-.topo-fwb-side.is-wan { text-align: right; }
-.topo-fwb-side.is-wan .topo-port { flex-direction: row-reverse; }
-
-.topo-fwb-core {
-  display: flex; align-items: center; justify-content: center;
-  writing-mode: vertical-rl; text-orientation: mixed;
-  border: 1px solid var(--tc-line); border-radius: 6px;
-  background: var(--tc-zone); padding: 4px 2px;
-  font-size: 8px; font-weight: 700; letter-spacing: .06em; color: var(--tc-dim);
-  max-height: 140px; overflow: hidden;
-}
-.topo-fwb-core span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topo-fwb-side-t { font-size: 10px; font-weight: 600; color: var(--tc-dim); margin-bottom: 1px; }
+.topo-fwb > .topo-ncol-none { margin: 0 12px 10px 28px; }
 
 .topo-port {
-  display: flex; align-items: center; gap: 5px; min-width: 0;
-  border: 1px solid var(--tc-line); border-radius: 5px; padding: 2px 6px;
-  background: var(--tc-card); font-size: 9px;
-  border-left: 2px solid var(--tc-faint);
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+  border: 1px solid var(--tc-line); border-left: 2px solid var(--tc-faint); border-radius: 5px;
+  padding: 3px 7px; background: var(--tc-card); font-size: 10.5px;
 }
-.topo-fwb-side.is-wan .topo-port { border-left: 1px solid var(--tc-line); border-right: 2px solid var(--tc-faint); }
-.topo-port-n { font-weight: 700; color: var(--tc-ink); white-space: nowrap; }
+.topo-port-n { font-weight: 600; color: var(--tc-ink); white-space: nowrap; }
+.topo-port-z { color: var(--tc-dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topo-port-ip {
-  font-size: 8.5px; color: var(--tc-dim); min-width: 0;
+  font-size: 10px; color: var(--tc-dim); margin-left: auto; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .topo-port.role-wan      { border-left-color: var(--tc-rn); }
 .topo-port.role-edge     { border-left-color: var(--tc-portal); }
 .topo-port.role-lan      { border-left-color: var(--tc-ok); }
 .topo-port.role-loopback { border-left-color: var(--tc-swg); }
-.topo-port.role-tunnel   { border-left-color: var(--tc-sc); }
-.topo-fwb-side.is-wan .topo-port.role-wan  { border-right-color: var(--tc-rn); }
-.topo-fwb-side.is-wan .topo-port.role-edge { border-right-color: var(--tc-portal); }
-.topo-port.is-down { opacity: .5; }
-.topo-port.is-down .topo-port-n { text-decoration: line-through; }
-.topo-port.is-empty { color: var(--tc-faint); font-style: italic; border-style: dashed; }
+.topo-port.is-down { opacity: .55; }
+.topo-port.is-empty { color: var(--tc-faint); border-style: dashed; }
 
-/* Why an interface was called an edge. A public address is an inference; a VPN or GlobalProtect
-   terminating on it is the configuration saying so, and the badge is the difference. */
-.topo-port-b {
-  font-size: 7px; font-weight: 800; letter-spacing: .05em;
-  border-radius: 3px; padding: 0 3px; flex: 0 0 auto;
-}
+.topo-port-b { font-size: 9px; font-weight: 700; border-radius: 3px; padding: 0 4px; flex: 0 0 auto; }
 .topo-port-b.b-vpn { color: var(--tc-bg); background: var(--tc-sc); }
 .topo-port-b.b-gp  { color: var(--tc-bg); background: var(--tc-gw); }
 
-
+.topo-more-n { font-size: 10px; color: var(--tc-dim); padding: 1px 2px; }
 
 /* ── Access edge and destinations ────────────────────────────────────────────
    The two outer columns share a shape on purpose: both are "somewhere the traffic is", and the
@@ -1204,44 +1187,38 @@
   background: var(--tc-well);
 }
 .topo-acc-h, .topo-dest-h {
-  display: flex; align-items: center; gap: 7px; padding: 7px 9px;
-  background: var(--tc-zone); border-bottom: 1px solid var(--tc-line);
+  display: flex; align-items: center; gap: 8px; padding: 8px 36px 8px 10px; min-height: 36px;
+  border-bottom: 1px solid var(--tc-line);
 }
 .topo-acc-ic, .topo-dest-ic { display: flex; flex: 0 0 auto; }
 .topo-acc-ic svg, .topo-dest-ic svg {
   width: 15px; height: 15px; fill: none; stroke: var(--tc-dim);
   stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
 }
-.topo-acc-t, .topo-dest-t { display: block; font-size: 10px; font-weight: 700; color: var(--tc-ink); }
-.topo-acc-sub, .topo-dest-sub { display: block; font-size: 8px; color: var(--tc-faint); }
-.topo-dest-sub code { font-family: var(--font-mono); font-size: 7.5px; }
-
-.topo-acc-b, .topo-dest-b { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; }
-.topo-acc-f, .topo-dest-f {
-  font-size: 8px; color: var(--tc-faint); padding: 4px 9px 6px; border-top: 1px solid var(--tc-line);
-}
-
-.topo-acc-r, .topo-dest-r { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 9px; }
-.topo-acc-k, .topo-dest-k {
-  font-size: 7px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase;
-  border: 1px solid var(--tc-line); border-radius: 3px; padding: 0 3px;
-  color: var(--tc-dim); flex: 0 0 auto;
-}
-.topo-acc-k.k-gw { color: var(--tc-gw); border-color: var(--tc-gw); }
-.topo-dest-r.kind-sc  .topo-dest-k { color: var(--tc-sc); border-color: var(--tc-sc); }
-.topo-dest-r.kind-rn  .topo-dest-k { color: var(--tc-rn); border-color: var(--tc-rn); }
-.topo-dest-r.kind-ext .topo-dest-k { color: var(--tc-faint); }
-.topo-acc-nm, .topo-dest-nm {
-  font-weight: 600; color: var(--tc-ink); min-width: 0;
+.topo-dest-x { min-width: 0; }
+.topo-acc-t, .topo-dest-t { display: block; font-size: 11.5px; font-weight: 700; color: var(--tc-ink); }
+.topo-dest-sub {
+  display: block; font-size: 10px; color: var(--tc-dim);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.topo-acc-x, .topo-dest-rg { font-size: 8px; color: var(--tc-faint); margin-left: auto; flex: 0 0 auto; }
+
+.topo-acc-b, .topo-dest-b { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; }
+.topo-acc-f, .topo-dest-f { font-size: 10px; color: var(--tc-dim); padding: 5px 10px 7px; border-top: 1px solid var(--tc-line); }
+
+.topo-acc-r, .topo-dest-r { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 10.5px; }
+.topo-dest-k { font-size: 9.5px; font-weight: 700; color: var(--tc-dim); flex: 0 0 auto; }
+.topo-dest-r.kind-sc .topo-dest-k { color: var(--tc-sc); }
+.topo-dest-r.kind-rn .topo-dest-k { color: var(--tc-rn); }
+.topo-acc-nm, .topo-dest-nm {
+  color: var(--tc-ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.topo-acc-x, .topo-dest-rg { font-size: 10px; color: var(--tc-dim); margin-left: auto; flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.topo-dest-r .topo-dot { width: 6px; height: 6px; margin-left: auto; }
+.topo-dest-rg + .topo-dot { margin-left: 0; }
 
 /* The tenant every firewall attaches to. Promoting it is the star: the picture says "this is the
    centre" before any line is followed. */
 .topo-dest.is-hub { border-color: var(--tc-sc); box-shadow: 0 0 0 1px color-mix(in srgb, var(--tc-sc) 25%, transparent); }
-.topo-dest.is-hub .topo-dest-h { background: color-mix(in srgb, var(--tc-sc) 10%, var(--tc-zone)); }
-.topo-dest.is-ext .topo-dest-h { background: var(--tc-well); }
 
 /* ── Drawer additions ────────────────────────────────────────────────────────
    The peer column the tunnel table could never fill before the IKE gateways were collected. */
@@ -1275,10 +1252,17 @@
   .topo-deck.is-entering .topo-acc { animation: none; }
 }
 
+/* A laptop with the sidebar open: the room comes out of the gaps and the cards, not the figures. */
+@media (max-width: 1400px) {
+  .topo-ncols { grid-template-columns: 160px minmax(0, 1fr) 210px; gap: 40px; }
+}
+
 /* Below this the three columns stop being three columns. The middle one keeps the width — it holds
    the devices — and the outer two stack above and below it, which preserves the reading order. */
 @media (max-width: 1000px) {
   .topo-ncols { grid-template-columns: 1fr; gap: 14px; }
+  .topo-ncol.is-fw { order: -1; }
+  .topo-ncol.is-access, .topo-ncol.is-dest { position: static; }
   .topo-stage-ngfw .topo-links { display: none; }
 }
 
@@ -1288,26 +1272,28 @@
 
 .topo-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tc-dim); flex: 0 0 auto; }
 .topo-dot.ok  { background: var(--tc-ok); }
-/* The palette has --tc-warn but no dedicated bad; warn is the alarm colour in this drawing. */
-.topo-dot.bad { background: var(--tc-warn); }
+.topo-dot.bad { background: var(--tc-bad); }
+.topo-dot.warn { background: var(--tc-warn); }
 .topo-dot.off { background: transparent; border: 1.5px solid var(--tc-faint); }
 
 /* ── Drawer tables (interfaces, tunnels) ─────────────────────────────────── */
 .topo-dsec {
   display: flex; align-items: baseline; gap: 8px;
-  font-size: 9px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase;
-  color: var(--text-muted); margin: 15px 0 6px;
+  font-size: 12px; font-weight: 700; color: var(--text); margin: 18px 0 6px;
 }
-.topo-dsec-age { margin-left: auto; font-size: 9px; font-weight: 500; letter-spacing: 0; text-transform: none; }
-.topo-dtable { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+.topo-dsec b { font-weight: 500; color: var(--text-muted); }
+.topo-dissues { display: flex; flex-direction: column; gap: 3px; font-size: 12px; margin-bottom: 12px; }
+.topo-dsec-age { margin-left: auto; font-size: 10.5px; font-weight: 400; color: var(--text-muted); }
+.topo-dtable { width: 100%; border-collapse: collapse; font-size: 11.5px; }
 .topo-dtable th {
-  text-align: left; font-size: 8.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
-  color: var(--text-muted); padding: 3px 8px 3px 0; border-bottom: 1px solid var(--border);
+  text-align: left; font-size: 10.5px; font-weight: 600; color: var(--text-muted); padding: 3px 8px 3px 0; border-bottom: 1px solid var(--border);
 }
 .topo-dtable td { padding: 4px 8px 4px 0; border-bottom: 1px solid var(--border); color: var(--text); }
 .topo-dtable td:first-child { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .topo-dtable tr:last-child td { border-bottom: 0; }
-.topo-dtable .mono { font-family: var(--font-mono); font-size: 10px; }
+.topo-dtable td { overflow-wrap: anywhere; vertical-align: top; }
+.topo-dtable td:first-child .topo-dot { margin-top: 1px; }
+.topo-dtable .mono { font-family: var(--font-mono); font-size: 10.5px; }
 .topo-dtable .topo-sub { color: var(--text-muted); font-size: 9.5px; }
 .topo-none { color: var(--text-muted); opacity: .65; }
 .topo-none-block {

@@ -233,8 +233,7 @@
     const marks = [];
     if (isSelf(u)) marks.push('<span class="usr-tag">you</span>');
     if (staged && pending.get(u.oid) !== null) marks.push('<span class="usr-tag is-staged">password staged</span>');
-    return `<div class="cell-name">${esc(u.username)}${marks.join('')}${
-      u.description ? `<span class="ai-fam">${esc(u.description)}</span>` : ''}</div>`;
+    return `<div class="cell-name">${esc(u.username)}${marks.join('')}</div>`;
   }
 
   const table = window.NMS.table.create({
@@ -248,12 +247,13 @@
       tbody.querySelectorAll('[data-del]').forEach(b =>
         b.addEventListener('click', () => removeEntry(+b.dataset.del)));
     },
+    tools: () => (iAmAdmin() ? '<button class="btn-primary btn-sm" id="usrAdd">+ Add Account</button>' : ''),
+    onTools: (el) => el.querySelector('#usrAdd')?.addEventListener('click', () => openEditor(null)),
     columns: [
-      { key: 'username', label: 'Username', cls: 'col-name', filter: 'enum',
+      { key: 'username', label: 'Username', cls: 'col-name', width: 28, filter: 'enum',
         text: (u) => u.username,
-        searchText: (u) => `${u.username} ${u.description}`,
         cell: nameCell },
-      { key: 'password', label: 'Password', cls: 'col-pw', sort: false,
+      { key: 'password', label: 'Password', cls: 'col-pw', width: 18, sort: false,
         text: (u) => (pwEffective(u.oid) ? 'set' : 'not set'),
         cell: (u) => {
           if (creds === null) return '<span class="muted">—</span>';
@@ -261,10 +261,11 @@
           if (!pwEffective(u.oid)) return '<span class="usr-tag is-drop">not set</span>';
           return `<span class="usr-pw mono-val">${'•'.repeat(12)}</span>`;
         } },
-      { key: 'role', label: 'Role', cls: 'col-role', filter: 'enum',
-        text: (u) => roleOf(u.role).label,
-        cell: (u) => `<span class="usr-role is-${esc(u.role)}">${esc(roleOf(u.role).label)}</span>` },
-      { key: 'act', label: '', cls: 'col-act', sort: false,
+      { key: 'role', label: 'Role', cls: 'col-role', width: 16, filter: 'enum',
+        text: (u) => roleOf(u.role).label },
+      { key: 'description', label: 'Description', cls: 'col-desc', width: 38, filter: 'text',
+        text: (u) => u.description },
+      { key: 'act', label: '', cls: 'col-act', fixed: 96, sort: false,
         cell: (u, i) => {
           if (!iAmAdmin()) return '';
           const lastAdmin = u.role === 'admin'
@@ -288,13 +289,6 @@
   const paintTable = () => {
     const host = document.getElementById('usrTable');
     if (host) table.mount(host, state.list);
-    const meta = document.getElementById('usrMeta');
-    if (meta) {
-      const n = state.list.length;
-      const p = Object.keys(pending.all()).length;
-      meta.textContent = `${n} account${n === 1 ? '' : 's'}`
-        + (p ? ` · ${p} change${p > 1 ? 's' : ''} pending publish` : '');
-    }
   };
 
   async function removeEntry(idx) {
@@ -471,14 +465,6 @@
 
     el.innerHTML = `
       <div class="cfg-page">
-        <div class="cfg-toolbar">
-          <div class="cfg-toolbar-meta">
-            <span class="cfg-h">User Management</span>
-            <span class="cfg-h-sub" id="usrMeta"></span>
-          </div>
-          ${iAmAdmin() ? '<button class="btn-primary btn-sm" id="usrAdd">+ Add Account</button>' : ''}
-        </div>
-
         ${banner ? `<div class="ai-banner${banner.bad ? ' bad' : ''}">${esc(banner.text)}</div>` : ''}
 
         <div id="usrTable"></div>
@@ -496,8 +482,6 @@
 
     paintTable();
 
-    const add = document.getElementById('usrAdd');
-    if (add) add.onclick = () => openEditor(null);
     document.getElementById('usrClose').onclick = closeEditor;
     document.getElementById('usrOverlay').onclick = closeEditor;
   }

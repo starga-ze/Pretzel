@@ -1,7 +1,9 @@
 #include "service/topology/TopologyService.h"
 
 #include "service/TopologydServiceManager.h"
+#include "service/topology/NgfwEstate.h"
 #include "service/topology/NgfwModel.h"
+#include "service/topology/NgfwOps.h"
 #include "router/TopologydTxRouter.h"
 
 #include "config/Config.h"
@@ -11,6 +13,8 @@
 #include "util/Logger.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -74,10 +78,10 @@ bool contains(const std::string& hay, const char* needle)
 Role roleOf(const json& ep)
 {
     const std::string deviceType = ep.value("device_type", std::string("ngfw"));
-    const std::string path = ep.value("path", std::string());
 
     if (deviceType == "sase")
     {
+        const std::string path = ep.value("path", std::string());
         // Order matters: "connector-groups" also contains "connector", and "service-connections" is
         // a different product's noun that reads like both. Most specific first, as below.
         if (contains(path, "service-connections"))
@@ -97,6 +101,9 @@ Role roleOf(const json& ep)
             return Role::ZtnaConnectors;
         return Role::None;
     }
+
+    // Over the XML API the resource is in the xpath; from here on the two are the same question.
+    const std::string path = pz::topologyd::ngfw::resourcePath(ep);
 
     // Order matters throughout: "IKEGatewayNetworkProfiles" contains "gateway", and
     // "TunnelInterfaces" contains both "tunnel" and "interface". The most specific token wins, and
@@ -139,7 +146,7 @@ namespace
 {
 // Defined below, next to the other collection helpers; declared here so compose() can read the
 // samples once before handing them to both halves.
-SampleMap latestSamples();
+Collected collect(const std::string& siteOid);
 }
 
 void TopologyService::handleEvent(TopologydServiceManager& serviceManager, const TopologyEvent& event)
@@ -217,11 +224,20 @@ nlohmann::json TopologyService::compose(const std::string& siteOid)
     }
 
     // Read once, used by both halves.
-    const SampleMap samples = latestSamples();
-    out["sase"] = composeSase(siteOid, samples, sources);
-    out["ngfw"] = composeNgfw(siteOid, samples, sources);
+    const Collected collected = collect(siteOid);
+    out["sase"] = composeSase(siteOid, collected, sources);
+    out["ngfw"] = composeNgfw(siteOid, collected, sources);
     linkServiceConnections(out, sources);
+
+    // What only shows with every firewall and both estates side by side.
+    namespace nm = pz::topologyd::ngfw;
+    nm::resolvePeers(out);
+    nm::pairHa(out["ngfw"]["devices"]);
+    out["ngfw"]["shape"] = nm::shapeOf(out["ngfw"]);
+    sources["ngfw_links"] = out["ngfw"]["links"].size();
     out["sources"] = std::move(sources);
+
+    nm::fitWithin(out, pz::ipc::IPC_MAX_FRAME_SIZE - 4096);
 
     LOG_TRACE("topology composed (site={}, tenants={}, firewalls={})", siteOid.empty() ? "all" : siteOid,
               out["sase"]["tenants"].size(), out["ngfw"]["devices"].size());
@@ -246,30 +262,110 @@ std::unordered_map<std::string, std::string> siteNames()
     return out;
 }
 
-// The newest sample body for every (connector, endpoint) stream, plus when it was collected. One
-// query for the whole page: the alternative is a query per device, which on a large estate is the
-// difference between one round trip and a hundred.
-SampleMap latestSamples()
+bool isOurs(const json& endpoint)
 {
-    SampleMap out;
+    return roleOf(endpoint) != Role::None || pz::topologyd::ngfw::opOf(endpoint) != pz::topologyd::ngfw::Op::None;
+}
+
+// The enabled streams of every device in scope whose endpoint feeds the picture. The rest of what a
+// firewall collects (its policies, for one) is by far the larger part, and none of it is drawn.
+std::unordered_map<std::string, std::vector<Stream>> streamsInScope(const std::string& siteOid)
+{
+    std::unordered_map<std::string, std::vector<Stream>> out;
+    const auto& site = pz::config::Config::section(pz::config::scope::kPretzel, "site");
+    for (const char* kind : {"ngfw_devices", "sase_devices"})
+        for (const auto& d : site.value(kind, json::array()))
+            if (d.is_object() && (siteOid.empty() || d.value("site", std::string()) == siteOid))
+                out[d.value("oid", std::string())];
+
+    const auto& api = pz::config::Config::section(pz::config::scope::kPretzel, "connector");
+    std::unordered_map<std::string, json> endpoints;
+    for (const auto& e : api.value("endpoints", json::array()))
+        if (e.is_object() && isOurs(e))
+            endpoints[e.value("oid", std::string())] = e;
+
+    for (const auto& c : api.value("connectors", json::array()))
+    {
+        if (!c.is_object())
+            continue;
+        const auto device = out.find(c.value("object", std::string()));
+        if (device == out.end())
+            continue;
+        const std::string connectorOid = c.value("oid", c.value("uuid", std::string()));
+        for (const auto& i : c.value("items", json::array()))
+        {
+            if (!i.is_object() || i.value("enabled", true) == false)
+                continue;
+            const auto ep = endpoints.find(i.value("endpoint", std::string()));
+            if (ep != endpoints.end())
+                device->second.push_back({connectorOid, ep->first, ep->second, i.value("poll_interval_sec", 0L)});
+        }
+    }
+    return out;
+}
+
+std::string arrayLiteral(const std::vector<std::string>& values)
+{
+    std::string out = "{";
+    for (const auto& v : values)
+    {
+        out += out.size() > 1 ? ",\"" : "\"";
+        for (const char c : v)
+        {
+            if (c == '"' || c == '\\')
+                out += '\\';
+            out += c;
+        }
+        out += '"';
+    }
+    return out + "}";
+}
+
+// One query for the whole page. Each stream answers with its newest good body, so one failed poll
+// does not blank a lane that was drawn a minute ago, and with how its newest attempt went.
+Collected collect(const std::string& siteOid)
+{
+    Collected out;
+    out.streams = streamsInScope(siteOid);
+
+    std::vector<std::string> connectors, endpoints;
+    for (const auto& entry : out.streams)
+        for (const auto& s : entry.second)
+        {
+            connectors.push_back(s.connectorOid);
+            endpoints.push_back(s.endpointOid);
+        }
+    if (connectors.empty())
+        return out;
+
     try
     {
         const auto rows = pz::db::Database::instance().queryRows(
-            std::string("SELECT DISTINCT ON (connector_oid, endpoint_oid) connector_oid, endpoint_oid, "
-                        "to_char(collected_at, '")
-            + kTs
-            + "'), ok::int, COALESCE(body,'') FROM api_collection "
-              "ORDER BY connector_oid, endpoint_oid, collected_at DESC");
+            std::string("SELECT s.c, s.e, COALESCE(to_char(g.collected_at, '") + kTs +
+                "'), ''), COALESCE(g.body, ''), COALESCE(EXTRACT(EPOCH FROM now() - g.collected_at)::bigint, -1), "
+                "n.ok::int, COALESCE(n.error, ''), COALESCE(g.truncated, false)::int "
+                "FROM unnest($1::text[], $2::text[]) AS s(c, e) "
+                "JOIN LATERAL (SELECT ok, error FROM api_collection "
+                "  WHERE connector_oid = s.c AND endpoint_oid = s.e "
+                "  ORDER BY collected_at DESC LIMIT 1) n ON true "
+                "LEFT JOIN LATERAL (SELECT collected_at, body, truncated FROM api_collection "
+                "  WHERE connector_oid = s.c AND endpoint_oid = s.e AND ok AND body IS NOT NULL "
+                "  ORDER BY collected_at DESC LIMIT 1) g ON true",
+            {arrayLiteral(connectors), arrayLiteral(endpoints)});
 
         for (const auto& r : rows)
         {
-            if (r.size() < 5)
+            if (r.size() < 8)
                 continue;
             CollectedSample s;
             s.at = r[2];
-            s.ok = (r[3] == "1");
-            s.body = r[4];
-            out[r[0] + '\x1f' + r[1]] = std::move(s);
+            s.body = r[3];
+            s.ageSec = std::strtol(r[4].c_str(), nullptr, 10);
+            s.ok = !s.body.empty();
+            s.lastOk = (r[5] == "1");
+            s.error = r[6];
+            s.truncated = (r[7] == "1");
+            out.samples[r[0] + '\x1f' + r[1]] = std::move(s);
         }
     }
     catch (const std::exception& e)
@@ -279,52 +375,26 @@ SampleMap latestSamples()
     return out;
 }
 
-// Every connector that collects from `deviceOid`, as (connector oid, endpoint oid, endpoint json).
-struct Stream
+// Three missed polls, and never less than ten minutes: one slow round is not an outage.
+bool isStale(const Stream& stream, const CollectedSample& sample)
 {
-    std::string connectorOid;
-    std::string endpointOid;
-    json endpoint;
-};
+    return stream.intervalSec > 0 && sample.ageSec > std::max(stream.intervalSec * 3, 600L);
+}
 
-std::vector<Stream> streamsForDevice(const std::string& deviceOid)
+const std::vector<Stream>& streamsOf(const Collected& collected, const std::string& deviceOid)
 {
-    std::vector<Stream> out;
-    const auto& api = pz::config::Config::section(pz::config::scope::kPretzel, "connector");
-
-    std::unordered_map<std::string, json> endpoints;
-    for (const auto& e : api.value("endpoints", json::array()))
-    {
-        if (!e.is_object())
-            continue;
-        const std::string oid = e.value("oid", std::string());
-        if (!oid.empty())
-            endpoints[oid] = e;
-    }
-
-    for (const auto& c : api.value("connectors", json::array()))
-    {
-        if (!c.is_object() || c.value("object", std::string()) != deviceOid)
-            continue;
-        const std::string connectorOid = c.value("oid", c.value("uuid", std::string()));
-        for (const auto& i : c.value("items", json::array()))
-        {
-            if (!i.is_object() || i.value("enabled", true) == false)
-                continue;
-            const std::string endpointOid = i.value("endpoint", std::string());
-            const auto ep = endpoints.find(endpointOid);
-            if (endpointOid.empty() || ep == endpoints.end())
-                continue;
-            out.push_back(Stream{connectorOid, endpointOid, ep->second});
-        }
-    }
-    return out;
+    static const std::vector<Stream> kNone;
+    const auto it = collected.streams.find(deviceOid);
+    return it == collected.streams.end() ? kNone : it->second;
 }
 
 json parseBody(const CollectedSample& s)
 {
     if (!s.ok || s.body.empty())
         return json::object();
+    // Only the PAN-OS XML API answers in XML.
+    if (s.body.front() == '<')
+        return pz::topologyd::ngfw::fromConfigXml(s.body);
     try
     {
         return json::parse(s.body);
@@ -344,7 +414,7 @@ json parseBody(const CollectedSample& s)
 //            is still being worked out and the page is the part that reloads without a rebuild.
 //   ztna     the connector inventory, from collected samples. This is the private-application side
 //            of the same tenant — the connectors that carry traffic on to the customer's own network.
-nlohmann::json TopologyService::composeSase(const std::string& siteOid, const SampleMap& samples,
+nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Collected& collected,
                                             nlohmann::json& sources)
 {
     json out;
@@ -433,15 +503,15 @@ nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Sa
         json scmTunnels = json::array();
         json scmGateways = json::array();
 
-        for (const auto& s : streamsForDevice(oid))
+        for (const auto& s : streamsOf(collected, oid))
         {
             const Role role = roleOf(s.endpoint);
             if (role != Role::ZtnaGroups && role != Role::ZtnaConnectors &&
                 role != Role::SaseServiceConns && role != Role::SaseIpsec && role != Role::SaseIke)
                 continue;
 
-            const auto it = samples.find(s.connectorOid + '\x1f' + s.endpointOid);
-            if (it == samples.end())
+            const auto it = collected.samples.find(s.connectorOid + '\x1f' + s.endpointOid);
+            if (it == collected.samples.end())
                 continue;
 
             const json rows = dataOf(parseBody(it->second));
@@ -577,18 +647,21 @@ nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Sa
 // gateway, which was not collected. With the gateway document in hand, every off-box relationship
 // the firewall has becomes readable, and that is what turns a grid of cards into a topology.
 //
-// Three things are produced:
+// Two things are produced:
 //
 //   devices   what each firewall IS — interfaces with a role (which side is the internet), the
-//             tunnels, the IKE gateways, the GlobalProtect portals and gateways.
+//             tunnels, the IKE gateways, the GlobalProtect portals and gateways — and how it is
+//             running: load, sessions, HA, and how well its collection is doing.
 //   links     one edge per IKE gateway that has a peer. This is the traffic-bearing relationship:
 //             firewall, out of this interface, to that Service Connection / Remote Network / peer.
-//   shape     whether the fabric or a firewall is the hub — derived, not configured. See below.
+//
+// What takes more than one firewall to say (who a peer is, HA pairs, which end is the hub) is added
+// by compose() from NgfwEstate.
 //
 // What is deliberately NOT correlated: a ZTNA connector is not an NGFW peer. Connectors sit on VMs
 // behind the firewall and tunnel to Prisma directly, so matching a tunnel's peer against a
 // connector's address would invent a link that does not exist.
-nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const SampleMap& samples,
+nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Collected& collected,
                                             nlohmann::json& sources)
 {
     namespace nm = pz::topologyd::ngfw;
@@ -653,54 +726,85 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Sa
         // that may arrive from a different stream. So the documents are gathered first and the
         // model is built afterwards, rather than built as the streams are walked.
         json ifDoc, tunDoc, ikeDoc, tunIfDoc, portalDoc, gwDoc;
+        std::map<nm::Op, json> ops;
+        int streams = 0;
+        json failing = json::array();
+        json stale = json::array();
 
-        for (const auto& s : streamsForDevice(oid))
+        for (const auto& s : streamsOf(collected, oid))
         {
             const Role role = roleOf(s.endpoint);
-            if (role == Role::None || role == Role::ZtnaGroups || role == Role::ZtnaConnectors)
-                continue;
+            const std::string endpointName = nm::str(s.endpoint, "name");
+            ++streams;
 
-            const auto it = samples.find(s.connectorOid + '\x1f' + s.endpointOid);
-            if (it == samples.end())
+            const auto it = collected.samples.find(s.connectorOid + '\x1f' + s.endpointOid);
+            if (it == collected.samples.end())
+                continue;   // declared, not polled yet
+
+            if (!it->second.lastOk)
+                failing.push_back({{"name", endpointName}, {"error", it->second.error.substr(0, 200)}});
+            else if (it->second.truncated)
+                failing.push_back({{"name", endpointName}, {"error", "the response is larger than the stored limit"}});
+            else if (isStale(s, it->second))
+                stale.push_back({{"name", endpointName}, {"collected_at", it->second.at}});
+
+            if (const nm::Op op = nm::opOf(s.endpoint); op != nm::Op::None)
+            {
+                json facts = it->second.ok ? nm::readOp(op, it->second.body) : json::object();
+                if (!facts.empty())
+                {
+                    facts["collected_at"] = it->second.at;
+                    ops[op] = std::move(facts);
+                }
                 continue;
+            }
 
             const json doc = parseBody(it->second);
             const std::string at = it->second.at;
 
+            // One resource can be collected twice, over REST and over the XML API. A read that gave
+            // nothing must not displace one that did.
+            const auto take = [&doc](json& slot)
+            {
+                if (doc.empty() && !slot.empty())
+                    return false;
+                slot = doc;
+                return true;
+            };
+
             switch (role)
             {
             case Role::NgfwInterfaces:
-                ifDoc = doc;
                 ++ifStreams;
                 interfaces["collected"] = true;
-                interfaces["collected_at"] = at;
+                if (take(ifDoc))
+                    interfaces["collected_at"] = at;
                 break;
             case Role::NgfwTunnels:
-                tunDoc = doc;
                 ++tunStreams;
                 tunnels["collected"] = true;
-                tunnels["collected_at"] = at;
+                if (take(tunDoc))
+                    tunnels["collected_at"] = at;
                 break;
             case Role::NgfwIke:
-                ikeDoc = doc;
                 ++ikeStreams;
                 ike["collected"] = true;
-                ike["collected_at"] = at;
+                if (take(ikeDoc))
+                    ike["collected_at"] = at;
                 break;
             case Role::NgfwTunnelIfs:
-                tunIfDoc = doc;
+                take(tunIfDoc);
                 break;
             case Role::NgfwGpPortals:
-                portalDoc = doc;
                 ++gpStreams;
                 gp["collected"] = true;
-                gp["collected_at"] = at;
+                if (take(portalDoc))
+                    gp["collected_at"] = at;
                 break;
             case Role::NgfwGpGateways:
-                gwDoc = doc;
                 ++gpStreams;
                 gp["collected"] = true;
-                if (gp["collected_at"].get<std::string>().empty())
+                if (take(gwDoc) && gp["collected_at"].get<std::string>().empty())
                     gp["collected_at"] = at;
                 break;
             default:
@@ -721,6 +825,10 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Sa
         for (const auto& g : ikeGws)
             if (!g.interfaceName.empty())
                 ++vpnOn[g.interfaceName];
+        if (const auto flow = ops.find(nm::Op::VpnFlow); ikeGws.empty() && flow != ops.end())
+            for (const auto& f : flow->second["list"])
+                if (const std::string outer = nm::str(f, "outer"); !outer.empty())
+                    ++vpnOn[outer];
         for (const auto& p : portals)
             if (!p.interfaceName.empty())
                 ++gpOn[p.interfaceName];
@@ -729,101 +837,109 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Sa
                 ++gpOn[g.interfaceName];
 
         // ── Interfaces ────────────────────────────────────────────────────────────────────────
+        // Two documents describe them. The configuration says what was set on a port (mode,
+        // comment, admin state); the running list says what the box has (zone, router, the address
+        // DHCP gave, link state) and includes the subinterfaces, loopbacks and tunnels the ethernet
+        // configuration leaves out. Joined by name, either one is enough on its own.
         {
-            int up = 0, down = 0, withIp = 0, wan = 0, edge = 0, lan = 0;
-            for (const auto& e : nm::entriesOf(ifDoc))
+            struct Row
             {
-                if (!e.is_object())
-                    continue;
+                std::string name, mode, comment, admin;
+                std::vector<std::string> addresses;
+                json running = json::object();
+            };
+            std::vector<Row> rows;
+            std::unordered_map<std::string, std::size_t> at;
+            const auto rowFor = [&rows, &at](const std::string& name) -> Row&
+            {
+                const auto [it, isNew] = at.emplace(name, rows.size());
+                if (isNew)
+                    rows.push_back({name, {}, {}, "up", {}, json::object()});
+                return rows[it->second];
+            };
 
-                const std::string name = nm::str(e, "@name");
-                const auto addrs = nm::interfaceAddresses(e);
-                const std::string state = nm::adminState(e);
-                state == "down" ? ++down : ++up;
-                if (!addrs.empty())
+            const auto running = ops.find(nm::Op::Interfaces);
+            if (running != ops.end())
+            {
+                interfaces["collected"] = true;
+                interfaces["collected_at"] = running->second["collected_at"];
+                for (const auto& r : running->second["list"])
+                {
+                    Row& row = rowFor(nm::str(r, "name"));
+                    row.running = r;
+                    const std::string ip = nm::str(r, "ip");
+                    if (!ip.empty())
+                        row.addresses = {ip};
+                }
+            }
+            for (const json* configured : {&ifDoc, &tunIfDoc})
+                for (const auto& e : nm::entriesOf(*configured))
+                {
+                    if (!e.is_object())
+                        continue;
+                    Row& row = rowFor(nm::str(e, "@name"));
+                    row.mode = configured == &tunIfDoc ? "tunnel" : nm::interfaceMode(e);
+                    row.comment = nm::str(e, "comment");
+                    row.admin = nm::adminState(e);
+                    const auto addresses = nm::interfaceAddresses(e);
+                    // A configured list can hold several where the running one names the first; it
+                    // can also hold an address object's name, which only the running one resolves.
+                    if (row.addresses.empty() || addresses.size() > 1)
+                        row.addresses = addresses;
+                }
+
+            int up = 0, down = 0, withIp = 0;
+            std::unordered_map<std::string, int> roles;
+            for (const Row& row : rows)
+            {
+                row.admin == "down" ? ++down : ++up;
+                if (!row.addresses.empty())
                     ++withIp;
 
                 // The role. A public address is the internet edge outright; a private one that
                 // nonetheless terminates a VPN or GlobalProtect is `edge` — see IfRole. An
                 // interface with no address at all is left unknown rather than filed as inside,
                 // because a spare port and a LAN port are not the same finding.
-                const bool terminates = vpnOn.count(name) || gpOn.count(name);
+                const bool terminates = vpnOn.count(row.name) || gpOn.count(row.name);
                 nm::IfRole role = nm::IfRole::Unknown;
-                if (name.rfind("loopback", 0) == 0)
+                if (row.name.rfind("loopback", 0) == 0)
                     role = nm::IfRole::Loopback;
-                else if (name.rfind("tunnel", 0) == 0)
+                else if (row.name.rfind("tunnel", 0) == 0)
                     role = nm::IfRole::Tunnel;
-                else if (!addrs.empty())
-                {
-                    bool anyPublic = false;
-                    for (const auto& a : addrs)
-                        if (!nm::isPrivateV4(a))
-                            anyPublic = true;
-                    role = anyPublic ? nm::IfRole::Wan
-                                     : (terminates ? nm::IfRole::Edge : nm::IfRole::Lan);
-                }
+                else if (std::any_of(row.addresses.begin(), row.addresses.end(),
+                                     [](const std::string& a) { return !nm::isPrivateV4(a); }))
+                    role = nm::IfRole::Wan;
                 else if (terminates)
-                {
-                    // Services bound to an interface the document gives no address for. It is
-                    // still where the outside arrives, which is the whole point of the role.
                     role = nm::IfRole::Edge;
-                }
-
-                if (role == nm::IfRole::Wan)
-                    ++wan;
-                else if (role == nm::IfRole::Edge)
-                    ++edge;
-                else if (role == nm::IfRole::Lan)
-                    ++lan;
+                else if (!row.addresses.empty())
+                    role = nm::IfRole::Lan;
+                ++roles[nm::ifRoleName(role)];
 
                 std::string joined;
-                for (const auto& a : addrs)
+                for (const auto& a : row.addresses)
                     joined += (joined.empty() ? "" : ", ") + a;
 
-                interfaces["list"].push_back({{"name", name},
+                interfaces["list"].push_back({{"name", row.name},
                                               {"ip", joined},
-                                              {"addresses", addrs},
-                                              {"mode", nm::interfaceMode(e)},
-                                              {"comment", nm::str(e, "comment")},
+                                              {"addresses", row.addresses},
+                                              {"mode", row.mode},
+                                              {"comment", row.comment},
                                               {"role", nm::ifRoleName(role)},
-                                              {"vpn_count", vpnOn.count(name) ? vpnOn.at(name) : 0},
-                                              {"gp_count", gpOn.count(name) ? gpOn.at(name) : 0},
-                                              {"admin_state", state}});
+                                              {"zone", nm::str(row.running, "zone")},
+                                              {"router", nm::str(row.running, "router")},
+                                              {"link", nm::str(row.running, "link")},
+                                              {"speed", nm::str(row.running, "speed")},
+                                              {"vpn_count", vpnOn.count(row.name) ? vpnOn.at(row.name) : 0},
+                                              {"gp_count", gpOn.count(row.name) ? gpOn.at(row.name) : 0},
+                                              {"admin_state", row.admin}});
             }
             interfaces["total"] = interfaces["list"].size();
             interfaces["up"] = up;
             interfaces["down"] = down;
             interfaces["with_ip"] = withIp;
-            interfaces["wan"] = wan;
-            interfaces["edge"] = edge;
-            interfaces["lan"] = lan;
-        }
-
-        // ── Tunnel interfaces ─────────────────────────────────────────────────────────────────
-        // Appended to the same list with role=tunnel. They are interfaces on the box and belong in
-        // the box's picture; PAN-OS just serves them from a different resource. When the vsys scope
-        // hides them this document is empty, and the IPSec tunnels below still name them — so the
-        // drawing degrades to "the tunnel exists, its interface was not readable" rather than to a
-        // blank.
-        for (const auto& e : nm::entriesOf(tunIfDoc))
-        {
-            if (!e.is_object())
-                continue;
-            const auto addrs = nm::interfaceAddresses(e);
-            std::string joined;
-            for (const auto& a : addrs)
-                joined += (joined.empty() ? "" : ", ") + a;
-
-            interfaces["list"].push_back({{"name", nm::str(e, "@name")},
-                                          {"ip", joined},
-                                          {"addresses", addrs},
-                                          {"mode", "tunnel"},
-                                          {"comment", nm::str(e, "comment")},
-                                          {"role", "tunnel"},
-                                          {"vpn_count", 0},
-                                          {"gp_count", 0},
-                                          {"admin_state", nm::adminState(e)}});
-            interfaces["total"] = interfaces["list"].size();
+            interfaces["wan"] = roles["wan"];
+            interfaces["edge"] = roles["edge"];
+            interfaces["lan"] = roles["lan"];
         }
 
         // ── IPSec tunnels, now joined to their gateway's peer ─────────────────────────────────
@@ -833,9 +949,11 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Sa
 
         // Which tunnel rides which gateway, so a link can name the tunnel that carries it.
         std::unordered_map<std::string, std::string> tunnelOfGateway;
+        std::unordered_map<std::string, std::string> stateOfTunnel;
 
         {
-            int enabled = 0, disabled = 0;
+            int enabled = 0, disabled = 0, tunnelsUp = 0;
+            const auto flow = ops.find(nm::Op::VpnFlow);
             for (const auto& e : nm::entriesOf(tunDoc))
             {
                 if (!e.is_object())
@@ -882,7 +1000,50 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Sa
                             {"region", g->second->peer.region},
                             {"tenant", g->second->peer.tenant}};
 
+                // The tunnel as it runs. One with proxy IDs is listed once per ID, "name:id".
+                std::string state;
+                json running = nullptr;
+                if (flow != ops.end() && !off)
+                {
+                    int total = 0, live = 0;
+                    for (const auto& f : flow->second["list"])
+                    {
+                        const std::string n = nm::str(f, "name");
+                        if (n != tunName && n.rfind(tunName + ":", 0) != 0)
+                            continue;
+                        ++total;
+                        live += f["up"].get<bool>() ? 1 : 0;
+                        running = f;
+                    }
+                    state = total == 0 ? "" : live == 0 ? "down" : live == total ? "up" : "partial";
+                    tunnelsUp += live > 0 ? 1 : 0;
+                }
+
+                // Without the gateway document the running tunnel still says who it talks to.
+                const std::string runningPeer = nm::str(running, "peer");
+                if (peer.is_null() && !runningPeer.empty() && runningPeer != "0.0.0.0")
+                {
+                    const nm::Peer p = nm::classifyPeer(runningPeer);
+                    peer = {{"kind", nm::peerKindName(p.kind)}, {"addr", p.addr}, {"label", p.label},
+                            {"region", p.region},               {"tenant", p.tenant}};
+                    out["links"].push_back({{"device", oid},
+                                            {"device_name", fw["name"]},
+                                            {"site", devSite},
+                                            {"interface", nm::str(running, "outer")},
+                                            {"local_ip", nm::str(running, "local")},
+                                            {"gateway", gateway},
+                                            {"tunnel", tunName},
+                                            {"state", state},
+                                            {"kind", nm::peerKindName(p.kind)},
+                                            {"peer", p.addr},
+                                            {"label", p.label},
+                                            {"region", p.region},
+                                            {"tenant", p.tenant}});
+                }
+                stateOfTunnel[tunName] = state;
+
                 tunnels["list"].push_back({{"name", tunName},
+                                           {"state", state},
                                            {"interface", nm::str(e, "tunnel-interface")},
                                            {"gateway", gateway},
                                            {"crypto", crypto},
@@ -891,6 +1052,8 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Sa
                                            {"enabled", !off}});
             }
             tunnels["total"] = tunnels["list"].size();
+            tunnels["live"] = flow != ops.end();
+            tunnels["up"] = tunnelsUp;
             tunnels["enabled"] = enabled;
             tunnels["disabled"] = disabled;
         }
@@ -920,6 +1083,7 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Sa
                                     {"local_ip", g.localIp},
                                     {"gateway", g.name},
                                     {"tunnel", tun == tunnelOfGateway.end() ? std::string() : tun->second},
+                                    {"state", tun == tunnelOfGateway.end() ? std::string() : stateOfTunnel[tun->second]},
                                     {"kind", nm::peerKindName(g.peer.kind)},
                                     {"peer", g.peer.addr},
                                     {"label", g.peer.label},
@@ -941,6 +1105,25 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Sa
                                       {"tunnel_mode", g.tunnelMode},
                                       {"pools", g.pools}});
 
+        // ── How it is running ─────────────────────────────────────────────────────────────────
+        json health = json::object();
+        for (const nm::Op op : {nm::Op::Resources, nm::Op::Dataplane, nm::Op::Session, nm::Op::GpStats})
+        {
+            const auto facts = ops.find(op);
+            if (facts == ops.end())
+                continue;
+            // As old as its oldest reading.
+            const std::string before = health.value("collected_at", std::string());
+            health.update(facts->second);
+            if (!before.empty() && before < nm::str(health, "collected_at"))
+                health["collected_at"] = before;
+        }
+        fw["health"] = std::move(health);
+        fw["system"] = ops.count(nm::Op::System) ? ops[nm::Op::System] : json::object();
+        fw["ha"] = ops.count(nm::Op::Ha) ? ops[nm::Op::Ha] : json::object();
+        fw["license"] = ops.count(nm::Op::License) ? ops[nm::Op::License] : json::object();
+        fw["collection"] = {{"streams", streams}, {"failing", std::move(failing)}, {"stale", std::move(stale)}};
+
         fw["interfaces"] = std::move(interfaces);
         fw["tunnels"] = std::move(tunnels);
         fw["ike"] = std::move(ike);
@@ -948,78 +1131,11 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Sa
         out["devices"].push_back(std::move(fw));
     }
 
-    // ── Shape ─────────────────────────────────────────────────────────────────────────────────
-    //
-    // Which end is the hub, decided from the links rather than declared by an operator. Two real
-    // deployments have to be told apart and they are mirror images:
-    //
-    //   sase_hub   every firewall has its own Service Connection to the same tenant. The fabric is
-    //              the centre and the firewalls are spokes around it — the common Prisma design.
-    //   ngfw_hub   one firewall holds the connections and the others reach the fabric through it.
-    //              That firewall is the centre; it is a classic hub-and-spoke with an on-prem core.
-    //
-    // The test is where the fan-out is. Count firewalls per tenant, and connections per firewall: a
-    // tenant reached by several firewalls is a hub tenant; a firewall holding several tenants'
-    // connections while its siblings hold none is a hub firewall. Neither, and it is flat.
-    {
-        std::unordered_map<std::string, std::vector<std::string>> devicesPerTenant;
-        std::unordered_map<std::string, int> fabricLinksPerDevice;
-
-        for (const auto& l : out["links"])
-        {
-            const std::string kind = l.value("kind", std::string());
-            if (kind != "service_connection" && kind != "remote_network")
-                continue;
-
-            const std::string tenant = l.value("tenant", std::string());
-            const std::string dev = l.value("device", std::string());
-            ++fabricLinksPerDevice[dev];
-
-            auto& v = devicesPerTenant[tenant];
-            if (std::find(v.begin(), v.end(), dev) == v.end())
-                v.push_back(dev);
-        }
-
-        std::size_t widestTenant = 0;
-        for (const auto& [tenant, devs] : devicesPerTenant)
-        {
-            (void)tenant;
-            widestTenant = std::max(widestTenant, devs.size());
-        }
-
-        int busiestDevice = 0;
-        int devicesWithFabric = 0;
-        for (const auto& [dev, n] : fabricLinksPerDevice)
-        {
-            (void)dev;
-            busiestDevice = std::max(busiestDevice, n);
-            ++devicesWithFabric;
-        }
-
-        std::string shape = "flat";
-        if (widestTenant >= 2)
-            shape = "sase_hub";
-        else if (devicesWithFabric == 1 && busiestDevice >= 2 && out["devices"].size() > 1)
-            shape = "ngfw_hub";
-        else if (devicesWithFabric >= 1)
-            shape = "edge";
-
-        json tenants = json::object();
-        for (const auto& [tenant, devs] : devicesPerTenant)
-            tenants[tenant.empty() ? "unknown" : tenant] = devs;
-
-        out["shape"] = {{"kind", shape},
-                        {"tenants", std::move(tenants)},
-                        {"fabric_devices", devicesWithFabric},
-                        {"max_links_per_device", busiestDevice}};
-    }
-
     sources["ngfw_devices"] = out["devices"].size();
     sources["interface_streams"] = ifStreams;
     sources["tunnel_streams"] = tunStreams;
     sources["ike_streams"] = ikeStreams;
     sources["gp_streams"] = gpStreams;
-    sources["ngfw_links"] = out["links"].size();
     return out;
 }
 
@@ -1051,36 +1167,7 @@ void TopologyService::linkServiceConnections(nlohmann::json& out, nlohmann::json
     if (!out.contains("sase") || !out.contains("ngfw"))
         return;
 
-    // Every address configured on every firewall in scope, without its prefix length: the config
-    // says "1.214.192.59/28" and the far side names the host, not the subnet.
-    struct Owner { std::string oid, name, iface; };
-    std::unordered_map<std::string, Owner> owners;
-    for (const auto& d : out["ngfw"]["devices"])
-    {
-        if (!d.is_object() || !d.contains("interfaces") || !d["interfaces"].is_object())
-            continue;
-        for (const auto& i : d["interfaces"].value("list", json::array()))
-        {
-            if (!i.is_object())
-                continue;
-            for (const auto& a : i.value("addresses", json::array()))
-            {
-                if (!a.is_string())
-                    continue;
-                std::string ip = a.get<std::string>();
-                const auto slash = ip.find('/');
-                if (slash != std::string::npos)
-                    ip.resize(slash);
-                if (ip.empty())
-                    continue;
-                // First interface to claim an address keeps it. A duplicate across two firewalls is
-                // a misconfiguration in the estate, not something to resolve by picking the later one.
-                owners.emplace(ip, Owner{d.value("oid", std::string()),
-                                         d.value("name", std::string()),
-                                         i.value("name", std::string())});
-            }
-        }
-    }
+    const auto owners = pz::topologyd::ngfw::addressOwners(out["ngfw"]["devices"]);
 
     int linked = 0, total = 0;
     for (auto& t : out["sase"]["tenants"])

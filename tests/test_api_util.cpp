@@ -335,6 +335,13 @@ TEST(ApiUtilXml, ErrorMessageFallsBackWhenTheDeviceSaysNothingUseful)
     EXPECT_EQ("device rejected the request", xmlErrorMessage("<response><msg></msg></response>"));
 }
 
+TEST(ApiUtilXml, ErrorMessageKeepsTheWordsAndDropsTheLineElements)
+{
+    EXPECT_EQ("show -> bogus is unexpected second",
+              xmlErrorMessage("<response status=\"error\"><msg><line>show -> bogus is unexpected</line>"
+                              "<line>second</line></msg></response>"));
+}
+
 // ── buildKeygenRequest ──────────────────────────────────────────────────────────────────────────
 
 TEST(ApiUtilKeygenRequest, UsesThePanOsDefaultPathWhenNoneIsConfigured)

@@ -136,7 +136,7 @@ DROP TABLE IF EXISTS inventory;
 DROP TABLE IF EXISTS devices;   -- legacy mixed table, replaced by the two below
 --   oid    : object identity — a UUID string, immutable
 --   site   : oid of the site the device belongs to ('' = unassigned)
---   target : mgmt IP / FQDN, reached directly; fingerprint pins its TLS cert (from the API Key test)
+--   target : mgmt IP / FQDN with an optional :port (default 443), reached directly; fingerprint pins its TLS cert (from the API Key test)
 CREATE TABLE IF NOT EXISTS ngfw_device (
     oid         TEXT PRIMARY KEY,
     site        TEXT,
@@ -395,6 +395,9 @@ CREATE TABLE IF NOT EXISTS api_collection (
 -- Time-series read paths: latest samples for a connector, and one endpoint's history.
 CREATE INDEX IF NOT EXISTS api_collection_conn_time ON api_collection (connector_oid, collected_at DESC);
 CREATE INDEX IF NOT EXISTS api_collection_endpoint_time ON api_collection (endpoint_oid, collected_at DESC);
+-- One stream's newest sample. The topology asks this for every stream of a site on each composition,
+-- and neither index above can answer it without walking the connector's (or endpoint's) other streams.
+CREATE INDEX IF NOT EXISTS api_collection_stream_time ON api_collection (connector_oid, endpoint_oid, collected_at DESC);
 
 -- System logs: a structured, queryable copy of each daemon's spdlog file. engined tails the rotating
 -- log files from a checkpoint (system_log_offset) and batch-inserts parsed rows here — the files stay

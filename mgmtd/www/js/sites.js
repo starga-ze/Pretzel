@@ -129,17 +129,19 @@
     empty: `<div class="cfg-empty">No sites yet — click <b>Add Site</b> to define one.
               Devices are then placed into a site.</div>`,
     onRows: wireRows,
+    tools: () => '<button class="btn-primary btn-sm" id="stAdd">+ Add Site</button>',
+    onTools: (el) => el.querySelector('#stAdd').addEventListener('click', () => openEditor(null)),
     columns: [
-      { key: 'name', label: 'Name', cls: 'col-name', filter: 'text',
+      { key: 'name', label: 'Name', cls: 'col-name', width: 24, filter: 'text',
         text: (s) => s.name,
         cell: (s) => `<div class="cell-name">${esc(s.name) || '<span class="muted">unnamed</span>'}</div>` },
-      { key: 'description', label: 'Description', cls: 'col-desc', filter: 'text',
-        text: (s) => s.description },
-      { key: 'devices', label: 'Devices', cls: 'col-devices', filter: 'number',
+      { key: 'devices', label: 'Devices', cls: 'col-devices', width: 22, filter: 'number',
         text: (s) => deviceText(s.oid),
         sortValue: (s) => deviceCounts(s.oid).total,
         cell: (s) => deviceMix(s.oid) },
-      { key: 'act', label: '', cls: 'col-act', sort: false,
+      { key: 'description', label: 'Description', cls: 'col-desc', width: 46, filter: 'text',
+        text: (s) => s.description },
+      { key: 'act', label: '', cls: 'col-act', fixed: 96, sort: false,
         cell: (s, i) => rowActions(i) },
     ],
   });
@@ -150,14 +152,6 @@
 
     el.innerHTML = `
       <div class="cfg-page">
-        <div class="cfg-toolbar">
-          <div class="cfg-toolbar-meta">
-            <span class="cfg-h">Sites</span>
-            <span class="cfg-h-sub">${state.sites.length} site${state.sites.length === 1 ? '' : 's'}</span>
-          </div>
-          <button class="btn-primary btn-sm" id="stAdd">+ Add Site</button>
-        </div>
-
         <div id="stTable"></div>
       </div>
 
@@ -270,7 +264,6 @@
   }
 
   function wire() {
-    document.getElementById('stAdd')?.addEventListener('click', () => openEditor(null));
     table.mount(document.getElementById('stTable'), state.sites);
   }
 

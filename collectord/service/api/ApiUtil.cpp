@@ -214,8 +214,38 @@ std::string extractXmlTag(const std::string& xml, const std::string& tag)
 
 std::string xmlErrorMessage(const std::string& xml)
 {
-    const auto msg = extractXmlTag(xml, "msg");
+    // The message is either text or a list of <line> elements; only the words are wanted.
+    std::string msg;
+    bool inTag = false;
+    for (const char c : extractXmlTag(xml, "msg"))
+    {
+        if (c == '<')
+        {
+            inTag = true;
+            if (!msg.empty() && msg.back() != ' ')
+                msg += ' ';
+        }
+        else if (inTag && c == '>')
+            inTag = false;
+        else if (!inTag)
+            msg += c;
+    }
+    while (!msg.empty() && msg.back() == ' ')
+        msg.pop_back();
     return msg.empty() ? "device rejected the request" : msg;
+}
+
+bool xmlRejected(const std::string& body)
+{
+    const auto open = body.find("<response");
+    // Only as the document's own root, so a payload that happens to quote one is not misread.
+    if (open == std::string::npos || (open != 0 && body.compare(0, 5, "<?xml") != 0))
+        return false;
+
+    const std::string root = body.substr(open, body.find('>', open) - open);
+    if (root.find("status=\"error\"") == std::string::npos && root.find("status='error'") == std::string::npos)
+        return false;
+    return xmlErrorMessage(body) != "No such node";
 }
 
 pz::http::ClientRequest buildKeygenRequest(const TestTarget& t)
@@ -350,7 +380,8 @@ void rejectTest(const std::shared_ptr<ConnectorTest>& ctx, const std::string& me
 json buildCollectionSample(const std::string& connectorOid, const std::string& endpointOid,
                            const pz::http::ClientResponse& res, long long latencyMs, std::size_t maxBody)
 {
-    const bool ok = res.tlsOk && res.requestSent && res.status == 200;
+    const bool rejected = res.status == 200 && xmlRejected(res.body);
+    const bool ok = res.tlsOk && res.requestSent && res.status == 200 && !rejected;
 
     json sample;
     sample["connector_oid"] = connectorOid;
@@ -374,6 +405,8 @@ json buildCollectionSample(const std::string& connectorOid, const std::string& e
             error = res.error.empty() ? "TLS handshake failed" : res.error;
         else if (!res.requestSent)
             error = res.error.empty() ? "certificate not trusted — pin the device first" : res.error;
+        else if (rejected)
+            error = xmlErrorMessage(res.body);
         else
             error = "HTTP " + std::to_string(res.status);
         sample["error"] = error;

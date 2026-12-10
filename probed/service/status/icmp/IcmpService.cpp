@@ -66,6 +66,15 @@ std::vector<std::string> probeExcludedIps()
     return result;
 }
 
+// A device target is host[:port]; the port belongs to its HTTPS API and ICMP has none.
+std::string pingAddress(const std::string& target)
+{
+    const auto colon = target.find(':');
+    if (colon == std::string::npos || colon != target.rfind(':'))
+        return target;
+    return target.substr(0, colon);
+}
+
 // Explicit per-object targets (Inventory). Only `direct` (IP-based) objects are ICMP-probed —
 // `tenant` objects have no IP and are health-checked elsewhere. Disabled objects are skipped.
 std::vector<std::string> probeExplicitTargets()
@@ -260,13 +269,13 @@ void IcmpService::beginProbeSession()
 {
     m_identifier = static_cast<std::uint16_t>(::getpid() & 0xffff);
 
-    const auto explicitIps = probeExplicitTargets();
+    const auto explicitTargets = probeExplicitTargets();
 
     m_targets.clear();
     m_targetIndexByIp.clear();
     m_nextSendIndex = 0;
 
-    if (explicitIps.empty())
+    if (explicitTargets.empty())
     {
         m_lastAliveCount = 0;
         m_state = State::Idle;
@@ -275,24 +284,26 @@ void IcmpService::beginProbeSession()
     }
 
     // Explicit per-object targets only (scan_cidr sweep removed). Skip excluded/local IPs.
-    std::unordered_map<std::string, bool> seen;
-    for (const auto& ip : explicitIps)
+    for (const auto& configured : explicitTargets)
     {
+        const std::string ip = pingAddress(configured);
         if (m_localIps.find(ip) != m_localIps.end())
             continue;
-        if (seen.emplace(ip, true).second)
+
+        const auto [it, isNew] = m_targetIndexByIp.emplace(ip, m_targets.size());
+        if (isNew)
         {
             ProbeTarget t;
             t.ip = ip;
             m_targets.push_back(std::move(t));
         }
+        m_targets[it->second].configured.push_back(configured);
     }
 
     for (std::size_t i = 0; i < m_targets.size(); ++i)
     {
         m_targets[i].sequence = static_cast<std::uint16_t>(i + 1);
         m_targets[i].alive = false;
-        m_targetIndexByIp.emplace(m_targets[i].ip, i);
     }
 
     m_nextSendIndex = 0;
@@ -470,8 +481,11 @@ void IcmpService::sendProbeResult(ProbedServiceManager& serviceManager)
     nlohmann::json ips = nlohmann::json::array();
     for (const auto& t : m_targets)
     {
-        if (t.alive)
-            ips.push_back(t.ip);
+        if (!t.alive)
+            continue;
+        // engined matches these against ngfw_device.target, so report them as configured.
+        for (const auto& configured : t.configured)
+            ips.push_back(configured);
     }
     payload["ips"] = std::move(ips);
 

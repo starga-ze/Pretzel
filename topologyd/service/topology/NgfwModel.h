@@ -90,6 +90,17 @@ Peer classifyPeer(const std::string& addr);
 
 // ── Document readers ──────────────────────────────────────────────────────────────────────────
 
+// Which PAN-OS resource a declared endpoint reads, as a path. A REST endpoint's path already names
+// it; an XML API endpoint's is always /api/ and the resource is in its xpath, so the xpath is
+// answered with the REST path of the same configuration. Empty when the XML call is not a whole-
+// resource configuration read (an operational command, one entry, a list of names).
+std::string resourcePath(const nlohmann::json& endpoint);
+
+// An XML API configuration answer in the shape REST serves the same configuration in, so every
+// reader below has one shape to know: {"result":{"entry":[…]}}, attributes as "@name", repeated
+// elements as lists. An empty object when the body is not a successful XML API answer.
+nlohmann::json fromConfigXml(const std::string& body);
+
 // PAN-OS REST wraps everything as {"result":{"entry":[…]}} and collapses a one-element list to an
 // object. Normalised to a list once so no caller has to remember which shape it got.
 nlohmann::json entriesOf(const nlohmann::json& doc);

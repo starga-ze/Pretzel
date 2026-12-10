@@ -130,8 +130,7 @@
   }
 
   // ── table ────────────────────────────────────────────────────────────────────
-  const typeCell = (r) => `<span class="ur-badge ur-t-${esc(slug(r.type))}">${esc(r.type || '—')}</span>`;
-  const statusCell = (r) => `<span class="ur-badge ur-s-${esc(slug(r.status))}">${esc(r.status || '—')}</span>`;
+  const statusCell = (r) => `<span class="ur-s-${esc(slug(r.status))}">${esc(r.status || '—')}</span>`;
 
   const table = window.NMS.table.create({
     id: 'site.user-requests',
@@ -150,37 +149,39 @@
     // arrive that way, but nothing on screen said so and the first thing anyone did was click a
     // header to find out. The operator's own sort, once they set one, is remembered and wins.
     defaultSort: { key: 'created', dir: 'desc' },
+    tools: toolsHtml,
+    onTools: (el) => el.querySelector('#urCollectNow').addEventListener('click', refreshNow),
     columns: [
       // Read left to right as the request's own story: when it was asked, what kind, by whom,
       // against what, why — and only then what was decided. Status sits beside Responded because
       // they are one fact in two halves, and a verdict belongs after the thing it is a verdict on.
-      { key: 'created', label: 'Requested', cls: 'col-ur-time', filter: false,
+      { key: 'created', label: 'Requested', cls: 'col-ur-time', width: 11, min: 124, filter: false,
         text: (r) => r.created_at || '', sortValue: (r) => r.created_at || '',
         cell: (r) => r.created_at
           ? `<div class="cell-name">${esc(when(r.created_at))}</div>
              <div class="cell-sub">${esc(ago(r.created_at))}</div>`
           : '<span class="muted">—</span>' },
-      { key: 'type', label: 'Type', cls: 'col-ur-type', filter: 'enum',
-        text: (r) => r.type || '', cell: typeCell },
-      { key: 'user', label: 'User', cls: 'col-ur-user', filter: 'text',
+      { key: 'type', label: 'Type', cls: 'col-ur-type', width: 9, filter: 'enum',
+        text: (r) => r.type || '' },
+      { key: 'user', label: 'User', cls: 'col-ur-user', width: 9, filter: 'text',
         // The list endpoint carries ids, not names — resolving them is a second endpoint and a
         // second collection. Shown short, with the whole id on hover so it can still be copied.
         text: (r) => field(r, 'userId') || '',
         cell: (r) => `<span class="ur-mono" title="${esc(field(r, 'userId') || '')}">${
           esc(shortId(field(r, 'userId')))}</span>` },
-      { key: 'url', label: 'URL', cls: 'col-ur-url', filter: 'text',
+      { key: 'url', label: 'URL', cls: 'col-ur-url', width: 24, min: 140, filter: 'text',
         text: (r) => field(r, 'url') || '',
         cell: (r) => field(r, 'url')
           ? `<span class="ur-url" title="${esc(field(r, 'url'))}">${esc(field(r, 'url'))}</span>`
           : '<span class="muted">—</span>' },
-      { key: 'reason', label: 'Reason', cls: 'col-ur-reason', filter: 'text',
+      { key: 'reason', label: 'Reason', cls: 'col-ur-reason', width: 22, min: 120, filter: 'text',
         text: (r) => field(r, 'reason') || '',
         cell: (r) => field(r, 'reason')
           ? `<span class="ur-reason" title="${esc(field(r, 'reason'))}">${esc(field(r, 'reason'))}</span>`
           : '<span class="muted">—</span>' },
-      { key: 'status', label: 'Status', cls: 'col-ur-status', filter: 'enum',
+      { key: 'status', label: 'Status', cls: 'col-ur-status', width: 8, filter: 'enum',
         text: (r) => r.status || '', cell: statusCell },
-      { key: 'responded', label: 'Responded', cls: 'col-ur-time', filter: false,
+      { key: 'responded', label: 'Responded', cls: 'col-ur-time', width: 11, min: 124, filter: false,
         // Absent while Pending — the vendor omits the field rather than sending null, which is why
         // this reads it defensively instead of formatting undefined.
         //
@@ -204,7 +205,7 @@
       // Labelled rather than an icon: the three glyph buttons elsewhere in the console mean edit,
       // delete and test — all of which act. This one only opens, and a fourth glyph would be a
       // guess at which.
-      { key: 'act', label: '', cls: 'col-act', sort: false, filter: false, search: false,
+      { key: 'act', label: '', cls: 'col-act', fixed: 128, sort: false, filter: false, search: false,
         cell: (r) => `<button class="btn-sm" data-ur-detail="${esc(r.id || '')}"
           title="Every field this request was collected with">View Details</button>` },
     ],
@@ -380,42 +381,24 @@
   }
 
   // ── render ───────────────────────────────────────────────────────────────────
-  // The house page header: a bold name and one muted line under it, exactly as every Configuration
-  // tab writes its own.
-  //
-  // The name is the product's, not the endpoint's. It used to be whatever the operator had called
-  // the endpoint — "sase-list-user-requests" — which is a detail of how the queue is fetched
-  // showing where the queue itself should be named. The endpoint and connector are provenance, and
-  // provenance belongs in the line underneath.
-  //
-  // That line leads with freshness because it is the only part an operator acts on: this page is a
-  // snapshot taken on the connector's interval, and the question is always "is this current". The
-  // exact instant is on hover rather than on screen — a timestamp wide enough to read precisely is
-  // wide enough to bury the word that matters.
-  function headerHtml() {
+  // This page is a snapshot taken on the connector's interval, so the question is always "is this
+  // current". The answer sits beside the button that acts on it; the exact instant, the interval and
+  // where the queue is read from are on hover.
+  function toolsHtml() {
     const s = state.stream;
     const last = s && s.last;
 
-    const sub = [
-      last ? `updated ${ago(last.at)}` : 'never collected',
-      s.interval_sec ? `polled every ${s.interval_sec}s` : '',
-      s.connector_name || '',
-    ].filter(Boolean).join(' · ');
-
-    const exact = [
-      s.endpoint_name ? `Endpoint: ${s.endpoint_name}` : '',
+    const detail = [
       last ? `Last collected ${when(last.at)}` : '',
+      s.interval_sec ? `Polled every ${s.interval_sec}s` : '',
+      s.connector_name ? `Connector: ${s.connector_name}` : '',
+      s.endpoint_name ? `Endpoint: ${s.endpoint_name}` : '',
     ].filter(Boolean).join('\n');
 
-    return `<div class="cfg-toolbar">
-        <div class="cfg-toolbar-meta">
-          <span class="cfg-h">Prisma Browser User Requests</span>
-          <span class="cfg-h-sub" title="${esc(exact)}">${esc(sub)}</span>
-        </div>
+    return `<span class="tbl-note" title="${esc(detail)}">${last ? `updated ${esc(ago(last.at))}` : 'never collected'}</span>
         <button class="btn-sm" id="urCollectNow" ${state.refreshing ? 'disabled' : ''}
                 title="Poll the tenant now instead of waiting for the connector's next interval">
-          ${state.refreshing ? 'Updating…' : 'Update Now'}</button>
-      </div>`;
+          ${state.refreshing ? 'Updating…' : 'Update Now'}</button>`;
   }
 
   function warningsHtml() {
@@ -447,7 +430,7 @@
       // this collection yet. Say what to declare and where, since both pages are two clicks away.
       body.innerHTML = `<div class="cfg-empty">
         <b>No Prisma Browser collection on this site.</b>
-        <div>Define a <b>Prisma Browser</b> endpoint under
+        <div>Define a <b>Prisma Browser API</b> endpoint under
           <a href="settings?tab=api-endpoint">Configuration ▸ API Endpoint</a>, then add it to the
           site's SASE device in <a href="settings?tab=api-connector">Configuration ▸ API Connector</a>
           with the interval you want. Its requests appear here once the first collection lands.</div>
@@ -455,7 +438,7 @@
       return;
     }
 
-    body.innerHTML = `<div class="cfg-page">${headerHtml()}${warningsHtml()}
+    body.innerHTML = `<div class="cfg-page">${warningsHtml()}
         <div id="urTable"></div>
       </div>
 
@@ -472,7 +455,6 @@
     table.mount(document.getElementById('urTable'), state.rows || []);
     document.getElementById('urDetailClose').addEventListener('click', closeDetail);
     document.getElementById('urOverlay').addEventListener('click', closeDetail);
-    document.getElementById('urCollectNow')?.addEventListener('click', refreshNow);
     renderDetail();
   }
 

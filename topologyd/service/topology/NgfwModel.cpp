@@ -1,8 +1,13 @@
 #include "service/topology/NgfwModel.h"
 
+#include <boost/property_tree/ptree.hpp>
+#include <boost/property_tree/xml_parser.hpp>
+
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <sstream>
+#include <utility>
 
 namespace pz::topologyd::ngfw
 {
@@ -204,6 +209,108 @@ Peer classifyPeer(const std::string& addr)
     return p;
 }
 
+namespace
+{
+
+using boost::property_tree::ptree;
+
+json elementToJson(const ptree& node)
+{
+    json out = json::object();
+    for (const auto& [tag, child] : node)
+    {
+        if (tag == "<xmlattr>")
+        {
+            // `name` is the identity REST carries as "@name". The others an XML read can add (who
+            // changed a candidate value, and when) have no counterpart there.
+            if (const auto name = child.get_optional<std::string>("name"))
+                out["@name"] = *name;
+            continue;
+        }
+        if (tag == "<xmlcomment>")
+            continue;
+
+        json value = elementToJson(child);
+        // REST lists these two even when there is only one.
+        if (tag == "entry" || tag == "member")
+            out[tag].push_back(std::move(value));
+        else if (!out.contains(tag))
+            out[tag] = std::move(value);
+        else
+        {
+            if (!out[tag].is_array())
+                out[tag] = json::array({out[tag]});
+            out[tag].push_back(std::move(value));
+        }
+    }
+    return out.empty() ? json(node.data()) : out;
+}
+
+}
+
+std::string resourcePath(const json& endpoint)
+{
+    const std::string path = str(endpoint, "path");
+    const auto params = endpoint.find("params");
+    if (path.rfind("/api", 0) != 0 || params == endpoint.end() || !params->is_array())
+        return path;
+
+    std::string xpath;
+    for (const auto& p : *params)
+        if (str(p, "name") == "xpath")
+            xpath = str(p, "value");
+
+    static constexpr std::pair<const char*, const char*> kResources[] = {
+        {"/network/interface/ethernet", "/Network/EthernetInterfaces"},
+        {"/network/interface/tunnel/units", "/Network/TunnelInterfaces"},
+        {"/network/tunnel/ipsec", "/Network/IPSecTunnels"},
+        {"/network/ike/gateway", "/Network/IKEGatewayNetworkProfiles"},
+        {"/global-protect/global-protect-portal", "/Network/GlobalProtectPortals"},
+        {"/global-protect/global-protect-gateway", "/Network/GlobalProtectGateways"},
+    };
+    for (const auto& [suffix, resource] : kResources)
+    {
+        const std::string tail = suffix;
+        // The container itself, or every entry in it.
+        for (const std::string& end : {tail, tail + "/entry"})
+            if (xpath.size() >= end.size() && xpath.compare(xpath.size() - end.size(), end.size(), end) == 0)
+                return resource;
+    }
+    return {};
+}
+
+json fromConfigXml(const std::string& body)
+{
+    ptree doc;
+    try
+    {
+        std::istringstream in(body);
+        boost::property_tree::read_xml(in, doc, boost::property_tree::xml_parser::trim_whitespace);
+    }
+    catch (const boost::property_tree::xml_parser_error&)
+    {
+        return json::object();
+    }
+
+    if (doc.get<std::string>("response.<xmlattr>.status", "") != "success")
+        return json::object();
+
+    // An xpath that ends at the container answers <result><ethernet><entry/>…, one that ends at the
+    // entries answers <result><entry/>…. A container repeats when the xpath spans several vsys.
+    json entries = json::array();
+    if (const auto result = doc.get_child_optional("response.result"))
+        for (const auto& [tag, child] : *result)
+        {
+            if (tag == "entry")
+                entries.push_back(elementToJson(child));
+            else if (tag != "<xmlattr>")
+                for (const auto& [innerTag, inner] : child)
+                    if (innerTag == "entry")
+                        entries.push_back(elementToJson(inner));
+        }
+    return json{{"result", {{"entry", std::move(entries)}}}};
+}
+
 json entriesOf(const json& doc)
 {
     if (!doc.is_object())
@@ -362,7 +469,7 @@ std::vector<GpPortal> readGpPortals(const json& doc)
         GpPortal p;
         p.name = str(e, "@name");
 
-        if (e.contains("portal-config") && e["portal-config"].is_object())
+        if (e.contains("portal-config") && e["portal-config"].contains("local-address"))
             readLocalAddress(e["portal-config"]["local-address"], p.interfaceName, p.localIp);
 
         // The gateway list a client is handed. Nested three deep because a portal serves several

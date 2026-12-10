@@ -447,8 +447,10 @@
       tbody.querySelectorAll('[data-del]').forEach(b =>
         b.addEventListener('click', () => removeEntry(+b.dataset.del)));
     },
+    tools: () => '<button class="btn-primary btn-sm" id="grAdd">+ Add Route</button>',
+    onTools: (el) => el.querySelector('#grAdd').addEventListener('click', () => openEditor(null)),
     columns: [
-      { key: 'service', label: 'Service', cls: 'col-name', filter: 'enum',
+      { key: 'service', label: 'Service', cls: 'col-name', width: 18, filter: 'enum',
         text: (e) => serviceOf(e.service).label,
         searchText: (e) => `${serviceOf(e.service).label} ${e.service}`,
         cell: (e) => {
@@ -457,7 +459,7 @@
             ? '<span class="gr-tag" title="' + esc(s.unsupported) + '">not served yet</span>' : ''}
             <span class="ai-fam">${esc(s.note)}</span></div>`;
         } },
-      { key: 'transport', label: 'Transport', cls: 'col-transport', filter: 'enum',
+      { key: 'transport', label: 'Transport', cls: 'col-transport', width: 13, filter: 'enum',
         text: (e) => transportOf(e.transport).label,
         searchText: (e) => `${transportOf(e.transport).label} ${e.transport}`,
         // The name and nothing else. The endpoint used to hang here as a second line, and it is a
@@ -465,14 +467,14 @@
         // cost the column its width: `table-layout: fixed` cannot wrap an unbroken URL, so it
         // spilled over the neighbouring cell. It is shown, read-only, in the editor instead.
         cell: (e) => `<div class="cell-name">${esc(transportOf(e.transport).label)}</div>` },
-      { key: 'guardrail', label: 'Inspection', cls: 'col-guard', filter: 'enum',
+      { key: 'guardrail', label: 'Inspection', cls: 'col-guard', width: 16, filter: 'enum',
         text: (e) => guardOf(e.guardrail).label,
         searchText: (e) => `${guardOf(e.guardrail).label} ${e.guardrail}`,
         cell: (e) => `<div class="cell-name">${esc(guardOf(e.guardrail).label)}</div>` },
-      { key: 'points', label: 'Checkpoints', cls: 'col-points', sort: false,
+      { key: 'points', label: 'Checkpoints', cls: 'col-points', width: 33, min: 170, sort: false,
         searchText: (e) => POINTS.filter(p => e.checkpoints[p.id]).map(p => p.label).join(' '),
         cell: checkpointsCell },
-      { key: 'key', label: 'API Key', cls: 'col-key', filter: 'enum',
+      { key: 'key', label: 'API Key', cls: 'col-key', width: 18, filter: 'enum',
         text: (e) => {
           const ids = keysFor(e);
           if (!ids.length) return 'Not needed';
@@ -489,7 +491,7 @@
           return 'Sealed';
         },
         cell: keyCell },
-      { key: 'act', label: '', cls: 'col-act', sort: false,
+      { key: 'act', label: '', cls: 'col-act', fixed: 96, sort: false,
         cell: (e, i) => `
           <button class="icon-btn" data-edit="${i}" title="Edit">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4z"/></svg>
@@ -503,13 +505,6 @@
   const paintTable = () => {
     const host = document.getElementById('grTable');
     if (host) table.mount(host, state.list);
-    const meta = document.getElementById('grMeta');
-    if (meta) {
-      const n = state.list.length;
-      const keys = Object.keys(pending.all()).length;
-      meta.textContent = `${n} service${n === 1 ? '' : 's'} configured`
-        + (keys ? ` · ${keys} key change${keys > 1 ? 's' : ''} pending publish` : '');
-    }
   };
 
   async function removeEntry(idx) {
@@ -856,14 +851,6 @@
 
     el.innerHTML = `
       <div class="cfg-page">
-        <div class="cfg-toolbar">
-          <div class="cfg-toolbar-meta">
-            <span class="cfg-h">AI Route</span>
-            <span class="cfg-h-sub" id="grMeta"></span>
-          </div>
-          <button class="btn-primary btn-sm" id="grAdd">+ Add Route</button>
-        </div>
-
         ${banner ? `<div class="ai-banner${banner.bad ? ' bad' : ''}">${esc(banner.text)}</div>` : ''}
 
         <div id="grTable"></div>
@@ -882,7 +869,6 @@
 
     paintTable();
 
-    document.getElementById('grAdd').onclick = () => openEditor(null);
     document.getElementById('grClose').onclick = closeEditor;
     document.getElementById('grOverlay').onclick = closeEditor;
   }

@@ -30,13 +30,21 @@ void onEndpointResponse(std::shared_ptr<ConnectorTest> ctx, pz::http::ClientResp
     const std::uint32_t seqNo = ctx->seqNo;
     json& out = ctx->out;
 
-    if (!res.tlsOk || !res.requestSent)
+    // Recorded from this call, not only from a keygen: with a stored key this is the only exchange.
+    if (!recordTlsStep(res, !ctx->target.fingerprint.empty(), out))
     {
-        LOG_WARN("endpoint test could not send (seq={}, error={})", seqNo,
-                 res.error.empty() ? "request was not sent" : res.error);
-        out["steps"]["endpoint"] = stepJson(false, res.error.empty() ? "request was not sent" : res.error);
+        LOG_WARN("endpoint test stopped at TLS (seq={}, error={})", seqNo, out.value("message", std::string()));
         out["ok"] = false;
-        out["message"] = res.error;
+        return sendTestResponse(*ctx->sm, seqNo, out);
+    }
+
+    if (res.status == 0)
+    {
+        const std::string error = res.error.empty() ? "no response from the device" : res.error;
+        LOG_WARN("endpoint test got no response (seq={}, error={})", seqNo, error);
+        out["steps"]["endpoint"] = stepJson(false, error);
+        out["ok"] = false;
+        out["message"] = error;
         return sendTestResponse(*ctx->sm, seqNo, out);
     }
 
@@ -44,7 +52,8 @@ void onEndpointResponse(std::shared_ptr<ConnectorTest> ctx, pz::http::ClientResp
     // collect, not merely that it returned 200. Capped at the same size collection keeps, so what
     // the test panel shows is what a poll would store.
     const bool truncated = res.body.size() > kMaxSampleBody;
-    const bool ok = (res.status == 200);
+    const bool rejected = (res.status == 200) && xmlRejected(res.body);
+    const bool ok = (res.status == 200) && !rejected;
 
     if (ok)
         LOG_INFO("endpoint test result (seq={}, status={}, bytes={})", seqNo, res.status, res.body.size());
@@ -59,7 +68,9 @@ void onEndpointResponse(std::shared_ptr<ConnectorTest> ctx, pz::http::ClientResp
                        {"body", res.body.substr(0, kMaxSampleBody)},
                        {"bytes", res.body.size()},
                        {"truncated", truncated}};
-    out["message"] = ok ? "endpoint responded" : "endpoint returned HTTP " + std::to_string(res.status);
+    out["message"] = ok         ? "endpoint responded"
+                     : rejected ? "the device refused the command: " + xmlErrorMessage(res.body)
+                                : "endpoint returned HTTP " + std::to_string(res.status);
 
     sendTestResponse(*ctx->sm, seqNo, out);
 }

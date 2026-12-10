@@ -180,8 +180,11 @@
     view: 'fabric',     // which deck is on screen: 'fabric' | 'ngfw'
     links: [],          // NGFW → fabric/peer edges, composed by topologyd
     shape: {},          // which end is the hub — {kind, tenants, ...}, also from topologyd
-    fwOpen: {},         // firewall oid → its port strip is expanded
-    ngfwDense: null,    // null = decide from the device count; true/false = the operator decided
+    fwOpen: {},         // firewall oid → its interfaces are shown, where it differs from the rest
+    ngfwOpenAll: null,  // null = decide from the device count; true/false = the operator decided
+    fwQuery: '',        // the NGFW deck's search, and its All / Attention filter
+    fwFilter: 'all',
+    detail: null,       // { kind, key } of the panel on screen, so a refresh can put it back
     layers: {},         // device oid → { reachable, credential, api } from /api/status/devices
     selected: null,     // node key currently open in the drawer
     generatedAt: '',
@@ -959,420 +962,534 @@
 
   // ── Deck 2: on-premise infrastructure ───────────────────────────────────────
   // The fabric deck draws the service someone else runs; this one draws the boxes in the customer's
-  // own racks and — the part that makes it a topology rather than an inventory — where each of them
-  // reaches. It reads left to right the same way the fabric deck does, so moving between the two
-  // does not mean relearning the picture:
+  // own racks and where each of them reaches. It reads left to right the same way:
   //
-  //   access edge          firewalls              destinations
-  //   GP portals/gateways  the box, with its      SASE tenants (Service Connections and Remote
-  //   the remote users     interfaces as ports    Networks, grouped by tenant) and external peers
+  //   remote users         firewalls              destinations
+  //   GlobalProtect        one row per box        Prisma tenants, other firewalls, external peers
   //
-  // Every edge on this deck comes from an IKE gateway's peer address. That is a fact the firewall
-  // states about itself, so a line here means "this box is configured to reach that" — not "these
-  // two things look related", which is what a picture assembled from addresses alone would mean.
-  const LAYER_WORD = { ok: 'active', fail: 'inactive', unknown: 'not configured' };
+  // Built for a site with ten or more firewalls: a box is one row whose figures line up with the
+  // rows above and below it, the outer cards are summaries that stop growing at a few lines, and
+  // whatever is wrong is written on the row itself. The lists are in the drawer.
 
-  // Above this many firewalls the ports stop being readable at a glance and the deck switches to one
-  // row per box, expandable. It is a default rather than a rule: the toggle in the deck header
-  // overrides it in both directions, because "20 firewalls but I want to see all the ports" is a
-  // legitimate thing to want and the layout can do it.
-  const DENSE_ABOVE = 4;
+  // Up to this many, every box starts opened; past it they start as rows.
+  const OPEN_UP_TO = 3;
+  // How many lines an outer card shows, and how many ports one side of an open box shows.
+  const CARD_ROWS = 8;
+  const SIDE_PORTS = 10;
+  // Past this many links, one packet each: the movement says "connected", not "how much".
+  const BUSY_LINKS = 16;
 
-  const isDense = () => {
-    if (state.ngfwDense !== null) return state.ngfwDense;
-    return ngfwForSite().length > DENSE_ABOVE;
-  };
-
-  function layerDots(oid) {
-    const l = state.layers[oid] || {};
-    const names = [['reachable', 'Device — ICMP reachability'], ['credential', 'Credential — API key'],
-                   ['api', 'API — collection call']];
-    return names.map(([k, title]) => {
-      const v = l[k] || 'unknown';
-      return `<span class="topo-lyr ${v}" title="${esc(title + ': ' + (LAYER_WORD[v] || v))}"></span>`;
-    }).join('');
-  }
-
-  // Links belonging to one firewall, and the ones that reach the fabric specifically. A firewall
-  // with fabric links is doing something the picture cares about; one with only external peers is a
-  // perfectly normal edge firewall and is drawn as one.
   const linksOf = (oid) => (state.links || []).filter(l => l.device === oid);
   const isFabric = (l) => l.kind === 'service_connection' || l.kind === 'remote_network';
+  const fwName = (d) => d.name || d.target || 'unnamed';
+  const fwByOid = (oid) => state.ngfw.find(x => x.oid === oid);
 
-  // ── Destinations ────────────────────────────────────────────────────────────
-  // Grouped by tenant, because that is the unit that means something: two Service Connections to the
-  // same tenant are two paths into one fabric, and to different tenants are two fabrics. The tenant
-  // token is the only thing in the collected data that can tell those apart — see topologyd's
-  // classifyPeer — so it is what the grouping is keyed on rather than the region or the name.
-  function destGroups() {
-    const tenants = new Map();
-    const external = [];
+  // The standby half of an HA pair carries the same tunnels and addresses as the active one, with
+  // its links down by design. It is drawn, and left out of every count, line and alarm about traffic.
+  const isStandby = (d) => !!(d.ha && d.ha.enabled && d.ha.state === 'passive');
+  const carrying = () => ngfwForSite().filter(d => !isStandby(d));
+  const liveLinks = () => {
+    const on = new Set(carrying().map(d => d.oid));
+    return (state.links || []).filter(l => on.has(l.device));
+  };
 
-    (state.links || []).forEach((l) => {
-      if (!isFabric(l)) { external.push(l); return; }
-      const key = l.tenant || 'unknown';
-      if (!tenants.has(key)) tenants.set(key, { key, sc: [], rn: [], devices: new Set() });
-      const g = tenants.get(key);
-      (l.kind === 'service_connection' ? g.sc : g.rn).push(l);
-      g.devices.add(l.device);
-    });
+  const known = (v) => v !== undefined && v !== null && v !== '';
+  const num = (n) => !known(n) ? '—'
+    : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M'
+    : n >= 1e4 ? Math.round(n / 1e3) + 'k'
+    : Number(n).toLocaleString('en-US');
+  const rate = (kbps) => kbps >= 1e6 ? (kbps / 1e6).toFixed(1) + ' Gbps'
+    : kbps >= 1e3 ? Math.round(kbps / 1e3) + ' Mbps' : kbps + ' kbps';
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-    return { tenants: [...tenants.values()].sort((a, b) => b.devices.size - a.devices.size), external };
-  }
+  const unreachable = (d) => (state.layers[d.oid] || {}).reachable === 'fail' || d.status === 'down';
 
-  function destCard(g, hub) {
-    const row = (l, kind) => `<span class="topo-dest-r kind-${kind}">
-        <span class="topo-dest-k">${kind === 'sc' ? 'SC' : 'RN'}</span>
-        <span class="topo-dest-nm" title="${esc(l.peer)}">${esc(l.label || l.peer)}</span>
-        ${l.region ? `<span class="topo-dest-rg">${esc(l.region)}</span>` : ''}
-      </span>`;
-
-    // Deduplicated by the endpoint's own name: several firewalls reaching the same Service
-    // Connection is one destination reached twice, not two destinations.
-    const uniq = (arr) => {
-      const seenNm = new Set();
-      return arr.filter(l => !seenNm.has(l.label || l.peer) && seenNm.add(l.label || l.peer));
-    };
-
-    return `<div class="topo-dest ${hub ? 'is-hub' : ''}" id="ndest-${esc(g.key)}">
-        ${detailBtn('dest', g.key, g.key === 'unknown' ? 'Prisma Access tenant' : g.key)}
-        <div class="topo-dest-h">
-          <span class="topo-dest-ic"><svg viewBox="0 0 24 24">${ICONS.cloud}</svg></span>
-          <span>
-            <span class="topo-dest-t">Prisma Access</span>
-            <span class="topo-dest-sub">tenant <code>${esc(g.key)}</code></span>
-          </span>
-          ${hub ? '<span class="topo-hub-tag">hub</span>' : ''}
-        </div>
-        <div class="topo-dest-b">
-          ${uniq(g.sc).map(l => row(l, 'sc')).join('')}
-          ${uniq(g.rn).map(l => row(l, 'rn')).join('')}
-        </div>
-        <div class="topo-dest-f">${g.devices.size} firewall${g.devices.size === 1 ? '' : 's'} attached</div>
-      </div>`;
-  }
-
-  function externalCard(list) {
-    if (!list.length) return '';
-    // One row per distinct peer. A partner reached by three firewalls is one partner.
-    const byPeer = new Map();
-    list.forEach(l => { if (!byPeer.has(l.peer)) byPeer.set(l.peer, l); });
-
-    return `<div class="topo-dest is-ext" id="ndest-external">
-        ${detailBtn('ext', '', 'External peers')}
-        <div class="topo-dest-h">
-          <span class="topo-dest-ic"><svg viewBox="0 0 24 24">${ICONS.globe}</svg></span>
-          <span>
-            <span class="topo-dest-t">External peers</span>
-            <span class="topo-dest-sub">not Prisma Access</span>
-          </span>
-        </div>
-        <div class="topo-dest-b">
-          ${[...byPeer.values()].map(l => `<span class="topo-dest-r kind-ext">
-              <span class="topo-dest-k">VPN</span>
-              <span class="topo-dest-nm mono" title="${esc(l.gateway)}">${esc(l.label || l.peer)}</span>
-            </span>`).join('')}
-        </div>
-        <div class="topo-dest-f">${byPeer.size} peer${byPeer.size === 1 ? '' : 's'}</div>
-      </div>`;
-  }
-
-  // ── The firewall box ────────────────────────────────────────────────────────
-  // A port carries the two things an operator looks for first: which side of the box it is on, and
-  // what address is on it. The role is topologyd's, and the badges say WHY it was called an edge —
-  // an interface is WAN because a VPN or GlobalProtect terminates on it, or because its address is
-  // public, and those are different confidences worth distinguishing.
-  function portChip(i) {
-    const badges =
-      (i.vpn_count ? `<span class="topo-port-b b-vpn" title="${i.vpn_count} IKE gateway${
-        i.vpn_count === 1 ? '' : 's'} terminate here">VPN</span>` : '') +
-      (i.gp_count ? `<span class="topo-port-b b-gp" title="GlobalProtect listens here">GP</span>` : '');
-
-    return `<span class="topo-port role-${esc(i.role || 'unknown')}${
-        i.admin_state === 'down' ? ' is-down' : ''}"
-        title="${esc(i.name + (i.mode ? ' · ' + i.mode : '') + (i.comment ? ' — ' + i.comment : ''))}">
-        <span class="topo-port-n">${esc(i.name)}</span>
-        <span class="topo-port-ip mono">${esc(i.ip || 'no address')}</span>
-        ${badges}
-      </span>`;
-  }
-
-  function fwBox(d, dense) {
-    const ifc = d.interfaces || {};
-    const tun = d.tunnels || {};
-    const gp = d.gp || {};
-    const list = ifc.list || [];
-    const my = linksOf(d.oid);
-    const fabricN = my.filter(isFabric).length;
-
-    // `edge` sits on the WAN side: whatever its address says, that is where the outside arrives.
-    // Its own colour keeps it from being read as a plain internet edge.
-    const wan = list.filter(i => i.role === 'wan' || i.role === 'edge');
-    const lan = list.filter(i => i.role === 'lan');
-    const rest = list.filter(i => ['wan', 'edge', 'lan', 'tunnel'].indexOf(i.role) < 0);
-
+  // What is wrong with one firewall, worst first, in words. Everything on the deck that says a box
+  // needs a look (its dot, its line, the count in the header, the filter) comes from this list.
+  function fwIssues(d) {
+    const out = [];
+    const bad = (text) => out.push({ sev: 'bad', text });
+    const warn = (text) => out.push({ sev: 'warn', text });
     const l = state.layers[d.oid] || {};
-    const st = (l.reachable === 'ok' && l.credential === 'ok') ? 'ok'
-             : (l.reachable === 'fail' || l.credential === 'fail') ? 'bad' : '';
-    const hub = state.shape && state.shape.kind === 'ngfw_hub' && fabricN >= 2;
-    const open = !dense || state.fwOpen[d.oid];
+    const h = d.health || {};
+    const ha = d.ha || {};
+    const tun = d.tunnels || {};
+    const col = d.collection || {};
+    const failing = col.failing || [];
 
-    // An expanded box needs a way back — a box you can open and not close is a trap. Only when it
-    // IS expanded, though: on a collapsed row the row itself already carries the toggle, and a
-    // second target inside it is the one closest() would find, leaving the click swapping out the
-    // header instead of the row.
-    const head = `<div class="topo-fwb-h"${dense && open ? ` data-fwrow="${esc(d.oid)}"` : ''}>
-        <span class="topo-fw-dot ${d.status === 'active' ? 'ok' : d.status === 'down' ? 'bad' : ''}"></span>
-        <span class="topo-fwb-nm">${esc(d.name || d.target || 'unnamed')}</span>
-        <span class="topo-fwb-t mono">${esc(d.target || '')}</span>
-        ${hub ? '<span class="topo-hub-tag">hub</span>' : ''}
-        <span class="topo-fwb-l">${layerDots(d.oid)}</span>
-      </div>`;
+    if (unreachable(d)) {
+      bad('Unreachable');   // everything after this one follows from it
+      return out;
+    }
+    if (l.credential === 'fail') bad('API key rejected');
 
-    // The one-line summary. In dense mode it IS the row; expanded, it sits under the ports as the
-    // count line. Either way it answers "how big is this box and how much of it faces outward".
-    const sum = `<div class="topo-fwb-sum">
-        ${ifc.collected
-          ? `<span><b>${ifc.total || 0}</b> interfaces</span>
-             <span class="topo-sum-wan"><b>${(ifc.wan || 0) + (ifc.edge || 0)}</b> WAN</span>
-             <span class="topo-sum-lan"><b>${ifc.lan || 0}</b> LAN</span>`
-          : '<span class="topo-sum-none">interfaces not collected</span>'}
-        ${tun.collected ? `<span><b>${tun.total || 0}</b> tunnels</span>` : ''}
-        ${fabricN ? `<span class="topo-sum-fab"><b>${fabricN}</b> to fabric</span>` : ''}
-        ${(gp.portals || []).length || (gp.gateways || []).length
-          ? `<span class="topo-sum-gp">GlobalProtect</span>` : ''}
-      </div>`;
-
-    if (!open) {
-      return `<button class="topo-fwb is-row ${st}" type="button" data-fwrow="${esc(d.oid)}"
-                      id="nfw-${esc(d.oid)}">${head}${sum}</button>`;
+    if (ha.enabled) {
+      if (ha.state && !/^(active|passive)/.test(ha.state)) bad('HA state ' + ha.state);
+      if (ha.peer_link && ha.peer_link !== 'up') bad('HA peer disconnected');
+      if (ha.sync && ha.sync !== 'synchronized') warn('HA configuration not synchronized');
     }
 
-    const side = (title, arr, cls) => `<div class="topo-fwb-side ${cls}">
-        <div class="topo-fwb-side-t">${title}</div>
-        ${arr.length ? arr.map(portChip).join('')
-                     : `<span class="topo-port is-empty">none</span>`}
-      </div>`;
+    if (!isStandby(d)) {
+      const down = (tun.list || []).filter(t => t.state === 'down').map(t => t.name);
+      if (down.length) warn(down.length === 1 ? `Tunnel ${down[0]} down` : `${down.length} tunnels down`);
+      // A subinterface repeats its port, so the port speaks for both.
+      const dark = ((d.interfaces || {}).list || []).filter(i =>
+        i.link === 'down' && i.admin_state !== 'down' && i.ip && i.name.indexOf('.') < 0).map(i => i.name);
+      if (dark.length) warn(dark.length === 1 ? `${dark[0]} link down` : `${dark.length} interface links down`);
+    }
 
-    return `<div class="topo-fwb ${st}" id="nfw-${esc(d.oid)}" data-fwbox="${esc(d.oid)}">
-        ${head}
-        ${ifc.collected
-          ? `<div class="topo-fwb-ports">
-               ${side('LAN — inside', lan.concat(rest), 'is-lan')}
-               <div class="topo-fwb-core"><span>${esc(d.name || 'firewall')}</span></div>
-               ${side('WAN — edge', wan, 'is-wan')}
-             </div>`
-          : `<div class="topo-none-block">Interfaces have not been collected for this firewall.
-               Add the ethernet-interfaces endpoint to its
-               <a href="settings?tab=api-connector">API Connector</a>.</div>`}
-        ${sum}
-        ${detailBtn('fw', d.oid, d.name || d.target || 'firewall')}
+    if (h.dp_cpu >= 80) warn(`Data plane CPU ${h.dp_cpu}%`);
+    if (h.sessions_max && h.sessions / h.sessions_max >= .8)
+      warn(`Sessions at ${Math.round(h.sessions / h.sessions_max * 100)}% of capacity`);
+
+    if (failing.length) warn(`${failing.length} of ${col.streams} collections failing`);
+    else if (l.api === 'fail') warn('API collection failing');
+    if ((col.stale || []).length) warn(`Data from ${relStamp(col.stale[0].collected_at)}`);
+    return out;
+  }
+
+  const fwTone = (d, issues) => issues.some(i => i.sev === 'bad') ? 'bad'
+    : issues.length ? 'warn'
+    : (d.status === 'active' || (d.collection || {}).streams) ? 'ok' : '';
+
+  // ── Destinations ────────────────────────────────────────────────────────────
+  // Prisma by tenant, because two Service Connections into one tenant are two paths into one fabric.
+  function destGroups() {
+    const tenants = new Map();
+    const managed = new Map();
+    const external = new Map();
+
+    liveLinks().forEach((l) => {
+      if (isFabric(l)) {
+        const key = l.tenant || 'unknown';
+        if (!tenants.has(key)) tenants.set(key, { key, sc: [], rn: [], devices: new Set() });
+        const g = tenants.get(key);
+        (l.kind === 'service_connection' ? g.sc : g.rn).push(l);
+        g.devices.add(l.device);
+        return;
+      }
+      // A tunnel between two firewalls here is reported by both of them, and is one tunnel.
+      const into = l.kind === 'managed' ? managed : external;
+      const key = l.kind === 'managed' ? [l.device, l.peer_device].sort().join('|') : l.peer;
+      if (!into.has(key)) into.set(key, []);
+      into.get(key).push(l);
+    });
+
+    return { tenants: [...tenants.values()].sort((a, b) => b.devices.size - a.devices.size),
+             managed: [...managed.values()], external: [...external.values()] };
+  }
+
+  // Tunnel state over several links: up if any is, down only when every one says so.
+  const stateOf = (links) => links.some(l => l.state === 'up' || l.state === 'partial') ? 'ok'
+    : links.length && links.every(l => l.state === 'down') ? 'bad' : '';
+  const stateDot = (s) => s
+    ? `<span class="topo-dot ${s}" title="${s === 'ok' ? 'tunnel up' : 'tunnel down'}"></span>` : '';
+
+  const capped = (rows, limit) => rows.slice(0, limit).join('') +
+    (rows.length > limit ? `<span class="topo-more-n">+${rows.length - limit} more</span>` : '');
+
+  function destShell(id, cls, icon, title, sub, rows, foot, det, key, tag) {
+    return `<div class="topo-dest ${cls}" id="${esc(id)}">
+        ${detailBtn(det, key, title)}
+        <div class="topo-dest-h">
+          <span class="topo-dest-ic"><svg viewBox="0 0 24 24">${icon}</svg></span>
+          <span class="topo-dest-x">
+            <span class="topo-dest-t">${esc(title)}</span>
+            ${sub ? `<span class="topo-dest-sub">${esc(sub)}</span>` : ''}
+          </span>
+          ${tag || ''}
+        </div>
+        <div class="topo-dest-b">${capped(rows, CARD_ROWS)}</div>
+        <div class="topo-dest-f">${esc(foot)}</div>
       </div>`;
+  }
+
+  const destRow = (kind, tag, name, title, right, st) => `<span class="topo-dest-r kind-${kind}" title="${esc(title)}">
+      <span class="topo-dest-k">${tag}</span>
+      <span class="topo-dest-nm">${esc(name)}</span>
+      ${right ? `<span class="topo-dest-rg">${esc(right)}</span>` : ''}
+      ${stateDot(st)}
+    </span>`;
+
+  function destCard(g, hub) {
+    // Several firewalls reaching one endpoint is one destination reached several times.
+    const rows = (arr, kind) => {
+      const byName = new Map();
+      arr.forEach((l) => {
+        const k = l.label || l.peer;
+        if (!byName.has(k)) byName.set(k, []);
+        byName.get(k).push(l);
+      });
+      return [...byName.entries()].map(([name, ls]) =>
+        destRow(kind, kind.toUpperCase(), name, ls[0].peer, ls[0].region, stateOf(ls)));
+    };
+    return destShell('ndest-' + g.key, hub ? 'is-hub' : '', ICONS.cloud, 'Prisma Access',
+                     g.key === 'unknown' ? '' : g.key, rows(g.sc, 'sc').concat(rows(g.rn, 'rn')),
+                     plural(g.devices.size, 'firewall') + ' attached', 'dest', g.key,
+                     hub ? '<span class="topo-hub-tag">hub</span>' : '');
+  }
+
+  const pairName = (l) => `${l.device_name} ⇄ ${l.label}`;
+
+  function managedCard(pairs) {
+    if (!pairs.length) return '';
+    const rows = pairs.map(ls => destRow('fw', 'VPN', pairName(ls[0]), ls.map(l => l.tunnel || l.gateway).join(', '), '',
+                                         stateOf(ls)));
+    return destShell('ndest-managed', '', ICONS.shield, 'Between firewalls', '', rows,
+                     plural(pairs.length, 'site-to-site VPN'), 'managed', '');
+  }
+
+  function externalCard(peers) {
+    if (!peers.length) return '';
+    const rows = peers.map(ls => destRow('ext', 'VPN', ls[0].label || ls[0].peer,
+                                         ls.map(l => l.device_name + ' · ' + (l.tunnel || l.gateway)).join('\n'),
+                                         ls.length > 1 ? plural(ls.length, 'tunnel') : ls[0].tunnel || '', stateOf(ls)));
+    return destShell('ndest-external', 'is-ext', ICONS.globe, 'External peers', '', rows,
+                     plural(peers.length, 'peer'), 'ext', '');
+  }
+
+  // ── The firewall row ────────────────────────────────────────────────────────
+  function portChip(i) {
+    const badges =
+      (i.vpn_count ? '<span class="topo-port-b b-vpn" title="IPSec VPN terminates here">VPN</span>' : '') +
+      (i.gp_count ? '<span class="topo-port-b b-gp" title="GlobalProtect listens here">GP</span>' : '');
+    const down = i.admin_state === 'down' || i.link === 'down';
+    const tip = [i.name, i.zone && 'zone ' + i.zone, i.router && 'router ' + i.router, i.mode,
+                 i.admin_state === 'down' ? 'disabled' : i.link && 'link ' + i.link, i.comment]
+                .filter(Boolean).join(' · ');
+
+    return `<span class="topo-port role-${esc(i.role || 'unknown')}${down ? ' is-down' : ''}" title="${esc(tip)}">
+        <span class="topo-port-n">${esc(i.name)}</span>
+        ${i.zone ? `<span class="topo-port-z">${esc(i.zone)}</span>` : ''}
+        ${badges}
+        <span class="topo-port-ip mono">${esc(i.ip || 'no address')}</span>
+      </span>`;
+  }
+
+  const fwOpened = (d) => {
+    const set = state.fwOpen[d.oid];
+    if (set !== undefined) return set;
+    return state.ngfwOpenAll === null ? ngfwForSite().length <= OPEN_UP_TO : state.ngfwOpenAll;
+  };
+
+  function portsHtml(d) {
+    const ifc = d.interfaces || {};
+    const list = ifc.list || [];
+    if (!ifc.collected)
+      return `<div class="topo-ncol-none">Interfaces are not collected for this firewall yet.
+        Add its endpoints in <a href="settings?tab=api-connector">API Connector</a>.</div>`;
+
+    // `edge` sits on the WAN side: whatever its address says, that is where the outside arrives.
+    const wan = list.filter(i => i.role === 'wan' || i.role === 'edge');
+    const inside = list.filter(i => ['wan', 'edge', 'tunnel'].indexOf(i.role) < 0);
+    const side = (title, arr, cls) => `<div class="topo-fwb-side ${cls}">
+        <div class="topo-fwb-side-t">${title} <b>${arr.length}</b></div>
+        ${arr.length ? capped(arr.map(portChip), SIDE_PORTS) : '<span class="topo-port is-empty">none</span>'}
+      </div>`;
+    return `<div class="topo-fwb-ports">${side('Inside', inside, 'is-lan')}${side('Outside', wan, 'is-wan')}</div>`;
+  }
+
+  function fwBox(d) {
+    const sys = d.system || {};
+    const h = d.health || {};
+    const tun = d.tunnels || {};
+    const gp = d.gp || {};
+    const ha = d.ha || {};
+    const issues = fwIssues(d);
+    const tone = fwTone(d, issues);
+    const open = fwOpened(d);
+    const hub = state.shape && state.shape.kind === 'ngfw_hub' && linksOf(d.oid).filter(isFabric).length >= 2;
+    const hasGp = (gp.portals || []).length || (gp.gateways || []).length;
+    const none = !(d.collection || {}).streams;
+
+    const sub = [sys.model, sys.version && 'PAN-OS ' + sys.version, d.target].filter(Boolean).join(' · ');
+    const cell = (label, value, extra, cls) => `<span class="topo-fwr-m ${cls || ''}" title="${esc(label + (extra ? ': ' + extra : ''))}">
+        ${esc(value)}</span>`;
+
+    // Unknown is a dash and zero is a zero. A box without GlobalProtect has no users to count.
+    const figures =
+      cell('Data plane CPU', known(h.dp_cpu) ? h.dp_cpu + '%' : '—',
+           known(h.dp_cpu_peak) ? `busiest core ${h.dp_cpu_peak}%` : '', h.dp_cpu >= 80 ? 'is-warn' : '') +
+      cell('Sessions', num(h.sessions), h.sessions_max ? `of ${num(h.sessions_max)}` +
+           (known(h.kbps) ? `, ${rate(h.kbps)}` : '') : '') +
+      cell('GlobalProtect users', hasGp || h.gp_users ? num(h.gp_users) : '—', '') +
+      cell('IPSec tunnels', !tun.collected ? '—' : tun.live ? `${tun.up}/${tun.total}` : String(tun.total),
+           tun.live ? 'up / configured' : 'configured',
+           tun.live && !isStandby(d) && tun.up < tun.enabled ? 'is-warn' : '');
+
+    const shown = issues.slice(0, 3);
+    const note = none
+      ? `<div class="topo-fwr-i">Nothing collected yet — add an
+           <a href="settings?tab=api-connector">API Connector</a> for this firewall</div>`
+      : '';
+    const problems = shown.length
+      ? `<div class="topo-fwr-i">${shown.map(i => `<span class="is-${i.sev}">${esc(i.text)}</span>`).join('')}${
+          issues.length > shown.length ? `<span>+${issues.length - shown.length} more</span>` : ''}</div>`
+      : '';
+
+    return `<div class="topo-fwb ${tone} ${isStandby(d) || unreachable(d) ? 'is-quiet' : ''}" id="nfw-${esc(d.oid)}">
+        <button class="topo-fwr" type="button" data-fwrow="${esc(d.oid)}" aria-expanded="${open}"
+                title="${open ? 'Hide interfaces' : 'Show interfaces'}">
+          <span class="topo-fwr-id">
+            <span class="topo-fw-dot ${tone}"></span>
+            <span class="topo-fwr-x">
+              <span class="topo-fwr-n"><span class="topo-fwb-nm">${esc(fwName(d))}</span>
+                ${ha.enabled && ha.state ? `<span class="topo-ha-tag">${esc(ha.state)}</span>` : ''}
+                ${hub ? '<span class="topo-hub-tag">hub</span>' : ''}</span>
+              <span class="topo-fwr-s">${esc(sub)}</span>
+            </span>
+          </span>
+          ${figures}
+        </button>
+        ${detailBtn('fw', d.oid, fwName(d))}
+        ${problems}${note}
+        ${open ? portsHtml(d) : ''}
+      </div>`;
+  }
+
+  // By name, with numbers read as numbers, so a box keeps its place while its state changes. The
+  // members of an HA pair stay together, the active one first.
+  function fwListHtml(devs) {
+    const here = new Map(devs.map(d => [d.oid, d]));
+    const done = new Set();
+    const out = [];
+    devs.forEach((d) => {
+      if (done.has(d.oid)) return;
+      done.add(d.oid);
+      const mate = here.get((d.ha || {}).peer_device);
+      if (!mate || done.has(mate.oid)) { out.push(fwBox(d)); return; }
+      done.add(mate.oid);
+      const pair = isStandby(d) ? [mate, d] : [d, mate];
+      out.push(`<div class="topo-hap"><div class="topo-hap-t">HA pair${
+        d.ha.mode ? ' · ' + esc(d.ha.mode) : ''}</div>${pair.map(fwBox).join('')}</div>`);
+    });
+    return out.join('');
+  }
+
+  // What a search looks through: the box, and everything on it an operator might be holding — an
+  // address from a log, a zone, a tunnel name.
+  function fwText(d) {
+    const sys = d.system || {};
+    return [d.name, d.target, sys.hostname, sys.model, sys.serial, sys.version]
+      .concat(((d.interfaces || {}).list || []).map(i => [i.name, i.ip, i.zone, i.comment].join(' ')),
+              ((d.tunnels || {}).list || []).map(t => [t.name, (t.peer || {}).addr].join(' ')),
+              ((d.gp || {}).portals || []).map(p => p.name), ((d.gp || {}).gateways || []).map(g => g.name))
+      .filter(Boolean).join('\n').toLowerCase();
+  }
+
+  function shownFirewalls() {
+    const q = state.fwQuery.trim().toLowerCase();
+    return ngfwForSite()
+      .filter(d => !q || fwText(d).indexOf(q) >= 0)
+      .filter(d => state.fwFilter !== 'attention' || fwIssues(d).length)
+      .sort((a, b) => fwName(a).localeCompare(fwName(b), undefined, { numeric: true }));
+  }
+
+  function fwColumnHtml() {
+    const list = shownFirewalls();
+    if (!list.length) return '<div class="topo-ncol-none">No firewall matches.</div>';
+    return `<div class="topo-fwr topo-fwr-head" aria-hidden="true">
+        <span>Firewall</span><span>DP CPU</span><span>Sessions</span><span>GP users</span><span>Tunnels</span>
+      </div>${fwListHtml(list)}`;
+  }
+
+  // The list alone, so typing in the search box does not rebuild the box being typed in.
+  function paintFirewalls() {
+    const col = document.getElementById('ngfwList');
+    if (!col) return;
+    col.innerHTML = fwColumnHtml();
+    document.querySelectorAll('[data-fwfilter]').forEach(b =>
+      b.classList.toggle('on', b.dataset.fwfilter === state.fwFilter));
+    requestAnimationFrame(drawNgfwLinks);
   }
 
   // ── The drawer's firewall view ──────────────────────────────────────────────
-  // The lists behind the picture. The tunnel table gains the column it could never fill before: a
-  // tunnel's peer, resolved through its IKE gateway, which is the same join the links are drawn from.
+  function peerCell(p) {
+    if (!p || !p.kind || p.kind === 'unknown') return '<span class="topo-none">—</span>';
+    const tag = p.kind === 'service_connection' ? 'SC' : p.kind === 'remote_network' ? 'RN' : '';
+    return `<span class="topo-peer k-${esc(p.kind)}">${tag ? `<span class="topo-peer-k">${tag}</span>` : ''}${
+      esc(p.label || p.addr)}</span>`;
+  }
+
   function fwDetail(d) {
     const ifc = d.interfaces || {};
     const tun = d.tunnels || {};
     const ike = d.ike || {};
     const gp = d.gp || {};
+    const lic = (d.license || {}).list || [];
+    const col = d.collection || {};
+    const dash = '<span class="topo-none">—</span>';
+    // Who a tunnel runs to is settled after the firewall is read, against the rest of the estate.
+    const linkOfTunnel = new Map(linksOf(d.oid).filter(l => l.tunnel).map(l => [l.tunnel, l]));
 
-    const peerCell = (p) => {
-      if (!p || !p.kind || p.kind === 'unknown') return '<span class="topo-none">—</span>';
-      const tag = p.kind === 'service_connection' ? 'SC'
-                : p.kind === 'remote_network' ? 'RN' : 'ext';
-      return `<span class="topo-peer k-${esc(p.kind)}"><span class="topo-peer-k">${tag}</span>${
-        esc(p.label || p.addr)}</span>`;
-    };
-
-    const ifRows = (ifc.list || []).map(i => `<tr>
-        <td><span class="topo-dot ${i.admin_state === 'down' ? 'bad' : 'ok'}"></span>${esc(i.name)}</td>
-        <td class="mono">${esc(i.ip) || '<span class="topo-none">no address</span>'}</td>
+    const ifRows = (ifc.list || []).map((i) => {
+      const down = i.admin_state === 'down' || i.link === 'down';
+      const word = i.admin_state === 'down' ? 'disabled' : i.link || '';
+      return `<tr>
+        <td><span class="topo-dot ${down ? 'bad' : i.link === 'up' ? 'ok' : 'off'}" title="${esc(word || 'link state not reported')}"></span>${esc(i.name)}</td>
+        <td>${esc(i.zone) || dash}</td>
+        <td class="mono">${esc(i.ip) || dash}</td>
         <td><span class="topo-rl role-${esc(i.role || 'unknown')}">${esc(i.role || 'unknown')}</span></td>
-        <td class="topo-sub">${esc(i.mode || '')}</td>
-      </tr>`).join('');
+      </tr>`;
+    }).join('');
 
-    const tunRows = (tun.list || []).map(t => `<tr>
-        <td><span class="topo-dot ${t.enabled ? 'ok' : 'off'}"></span>${esc(t.name)}</td>
-        <td class="mono">${esc(t.interface) || '—'}</td>
-        <td class="topo-sub">${esc(t.gateway) || '—'}</td>
-        <td>${peerCell(t.peer)}</td>
-      </tr>`).join('');
+    const tunRows = (tun.list || []).map((t) => {
+      const st = !t.enabled ? 'disabled' : t.state || '';
+      const tone = !t.enabled ? 'off' : t.state === 'up' ? 'ok' : t.state === 'down' ? (isStandby(d) ? 'off' : 'bad')
+                 : t.state === 'partial' ? 'warn' : 'off';
+      return `<tr>
+        <td><span class="topo-dot ${tone}" title="${esc(st || 'state not collected')}"></span>${esc(t.name)}</td>
+        <td>${esc(st) || dash}</td>
+        <td class="mono">${esc(t.interface) || dash}</td>
+        <td>${peerCell(linkOfTunnel.get(t.name) || t.peer)}</td>
+      </tr>`;
+    }).join('');
 
     const ikeRows = (ike.list || []).map(g => `<tr>
         <td>${esc(g.name)}</td>
-        <td class="mono">${esc(g.interface) || '—'}</td>
-        <td class="mono topo-sub">${esc(g.local_ip) || '—'}</td>
+        <td class="mono">${esc(g.interface) || dash}</td>
+        <td class="mono">${esc(g.local_ip) || dash}</td>
         <td>${peerCell(g.peer)}</td>
       </tr>`).join('');
 
-    const gpRows = ((gp.portals || []).map(p => `<tr>
-        <td><span class="topo-acc-k">portal</span> ${esc(p.name)}</td>
-        <td class="mono">${esc(p.interface) || '—'}</td>
-        <td class="topo-sub">${esc((p.gateways || []).join(', ')) || '—'}</td>
-      </tr>`).join('')) +
-      ((gp.gateways || []).map(g => `<tr>
-        <td><span class="topo-acc-k k-gw">gateway</span> ${esc(g.name)}</td>
-        <td class="mono">${esc(g.interface) || (g.tunnel_mode ? 'tunnel mode' : '—')}</td>
-        <td class="topo-sub">${esc((g.pools || []).join(', ')) || '—'}</td>
-      </tr>`).join(''));
+    const gpRows = (gp.portals || []).map(p => `<tr>
+        <td>${esc(p.name)}</td><td>Portal</td>
+        <td class="mono">${esc(p.interface) || dash}</td>
+        <td>${esc((p.gateways || []).join(', ')) || dash}</td>
+      </tr>`).concat((gp.gateways || []).map(g => `<tr>
+        <td>${esc(g.name)}</td><td>Gateway</td>
+        <td class="mono">${esc(g.interface) || dash}</td>
+        <td class="mono">${esc((g.pools || []).join(', ')) || dash}</td>
+      </tr>`)).join('');
 
-    const block = (title, collected, at, cols, rows, empty) => `
-      <div class="topo-dsec">${title}
-        ${collected ? `<span class="topo-dsec-age">read ${esc(relStamp(at))}</span>` : ''}</div>
-      ${!collected
-        ? `<div class="topo-none-block">Not collected. Add this endpoint to the firewall's
-             <a href="settings?tab=api-connector">API Connector</a> and it appears here on the next cycle.</div>`
-        : rows
-          ? `<table class="topo-dtable"><thead><tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr></thead>
-             <tbody>${rows}</tbody></table>`
-          : `<div class="topo-none-block">${empty}</div>`}`;
+    const licRows = lic.map(x => `<tr>
+        <td><span class="topo-dot ${x.expired ? 'warn' : 'ok'}"></span>${esc(x.feature)}</td>
+        <td>${esc(x.expires || '')}</td></tr>`).join('');
 
-    return block('Interfaces', ifc.collected, ifc.collected_at,
-                 ['Interface', 'Address', 'Role', 'Mode'], ifRows,
-                 'The firewall reports no interfaces.') +
-           block('IPSec tunnels', tun.collected, tun.collected_at,
-                 ['Tunnel', 'Interface', 'IKE gateway', 'Peer'], tunRows,
-                 'No IPSec tunnels are defined.') +
-           block('IKE gateways', ike.collected, ike.collected_at,
-                 ['Gateway', 'Interface', 'Local address', 'Peer'], ikeRows,
-                 'No IKE gateways are defined.') +
-           block('GlobalProtect', gp.collected, gp.collected_at,
-                 ['Object', 'Interface', 'Gateways / client pools'], gpRows,
-                 'No GlobalProtect portal or gateway is configured.');
+    const colRows = (col.failing || []).map(x => `<tr>
+        <td><span class="topo-dot bad"></span>${esc(x.name)}</td><td>${esc(x.error || 'failed')}</td></tr>`)
+      .concat((col.stale || []).map(x => `<tr>
+        <td><span class="topo-dot warn"></span>${esc(x.name)}</td><td>last read ${esc(relStamp(x.collected_at))}</td></tr>`)).join('');
+
+    // A section nobody configured is left out; one that is not collected says how to get it, unless
+    // nothing is, which the top of the panel already says.
+    const block = (title, part, cols, rows, count) => {
+      if (!part.collected && !col.streams) return '';
+      if (part.collected && !rows) return '';
+      return `<div class="topo-dsec">${title}${known(count) ? ` <b>${count}</b>` : ''}
+          ${part.collected && part.collected_at ? `<span class="topo-dsec-age">read ${esc(relStamp(part.collected_at))}</span>` : ''}</div>
+        ${!part.collected
+          ? `<div class="topo-none-block">Not collected. Add this endpoint in
+               <a href="settings?tab=api-connector">API Connector</a>.</div>`
+          : `<table class="topo-dtable"><thead><tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr></thead>
+               <tbody>${rows}</tbody></table>${part.cut ? '<p class="field-hint">Long list, shortened here.</p>' : ''}`}`;
+    };
+    const expired = lic.filter(x => x.expired).length;
+
+    return block('Collection problems', { collected: true }, ['Endpoint', 'Problem'], colRows) +
+           block('Interfaces', ifc, ['Interface', 'Zone', 'Address', 'Role'], ifRows, ifc.total) +
+           block('IPSec tunnels', tun, ['Tunnel', 'State', 'Interface', 'Peer'], tunRows, tun.total) +
+           (ike.collected ? block('IKE gateways', ike, ['Gateway', 'Interface', 'Local address', 'Peer'], ikeRows, ike.total) : '') +
+           block('GlobalProtect', gp, ['Name', 'Type', 'Interface', 'Gateways / client pools'], gpRows) +
+           block(`Licenses${expired ? ` — ${expired} expired` : ''}`,
+                 { collected: true, collected_at: (d.license || {}).collected_at }, ['Feature', 'Expires'], licRows);
   }
 
-  // ── Access edge ─────────────────────────────────────────────────────────────
-  // GlobalProtect is where the firewall's own remote users arrive. It belongs on the left with the
-  // other inbound edges rather than beside the fabric: these users terminate ON the box, they do not
-  // travel through Prisma to get there.
-  function gpCard(devs) {
-    const portals = [];
-    const gateways = [];
-    devs.forEach((d) => {
-      ((d.gp || {}).portals || []).forEach(p => portals.push({ d, p }));
-      ((d.gp || {}).gateways || []).forEach(g => gateways.push({ d, g }));
-    });
-    if (!portals.length && !gateways.length) return '';
+  // ── Remote users ────────────────────────────────────────────────────────────
+  // One line per firewall rather than per portal and gateway: which box the users are on is the
+  // question at this distance.
+  const gpFirewalls = () => carrying().filter(d =>
+    ((d.gp || {}).portals || []).length || ((d.gp || {}).gateways || []).length);
 
-    const pools = gateways.reduce((n, x) => n + ((x.g.pools || []).length), 0);
+  function gpCard() {
+    const devs = gpFirewalls();
+    if (!devs.length) return '';
+    const counted = devs.filter(d => known((d.health || {}).gp_users));
+    const users = counted.reduce((n, d) => n + d.health.gp_users, 0);
+    const rows = devs.slice()
+      .sort((a, b) => ((b.health || {}).gp_users || 0) - ((a.health || {}).gp_users || 0))
+      .map((d) => {
+        const kinds = [(d.gp.portals || []).length && 'Portal', (d.gp.gateways || []).length && 'Gateway'].filter(Boolean);
+        return `<span class="topo-acc-r" title="${esc(kinds.join(' + '))}">
+            <span class="topo-acc-nm">${esc(fwName(d))}</span>
+            <span class="topo-acc-x">${known((d.health || {}).gp_users) ? num(d.health.gp_users) : esc(kinds.join(' + '))}</span>
+          </span>`;
+      });
 
     return `<div class="topo-acc" id="ngp">
         ${detailBtn('gp', '', 'GlobalProtect — on-premise')}
         <div class="topo-acc-h">
           <span class="topo-acc-ic"><svg viewBox="0 0 24 24">${ICONS.mobile}</svg></span>
-          <span>
-            <span class="topo-acc-t">GlobalProtect</span>
-            <span class="topo-acc-sub">remote users terminating on-premise</span>
-          </span>
+          <span class="topo-acc-t">GlobalProtect</span>
         </div>
-        <div class="topo-acc-b">
-          ${portals.map(({ d, p }) => `<span class="topo-acc-r">
-              <span class="topo-acc-k">portal</span>
-              <span class="topo-acc-nm">${esc(p.name)}</span>
-              <span class="topo-acc-x mono">${esc(p.interface || '—')}</span>
-            </span>`).join('')}
-          ${gateways.map(({ d, g }) => `<span class="topo-acc-r">
-              <span class="topo-acc-k k-gw">gateway</span>
-              <span class="topo-acc-nm">${esc(g.name)}</span>
-              <span class="topo-acc-x mono">${esc(g.interface || (g.tunnel_mode ? 'tunnel' : '—'))}</span>
-            </span>`).join('')}
-        </div>
-        <div class="topo-acc-f">${portals.length} portal${portals.length === 1 ? '' : 's'} ·
-          ${gateways.length} gateway${gateways.length === 1 ? '' : 's'}${
-          pools ? ` · ${pools} client pool${pools === 1 ? '' : 's'}` : ''}</div>
+        <div class="topo-acc-b">${capped(rows, CARD_ROWS)}</div>
+        <div class="topo-acc-f">${counted.length ? plural(users, 'user') + ' connected' : plural(devs.length, 'firewall')}</div>
       </div>`;
   }
 
   // ── The deck ────────────────────────────────────────────────────────────────
-  // The shape line is the one sentence the picture is trying to say. It is derived by topologyd from
-  // where the fan-out is, not configured — see the shape block there — so it changes when the estate
-  // changes rather than when somebody remembers to update a label.
-  const SHAPE_WORD = {
-    sase_hub: ['Prisma Access is the hub',
-               'each firewall reaches the fabric on its own connection — a star with the fabric at the centre'],
-    ngfw_hub: ['One firewall is the hub',
-               'the fabric connections are held by a single box and the rest reach it through the estate'],
-    edge:     ['Edge attachment',
-               'this site attaches to the fabric on one firewall'],
-    flat:     ['No fabric attachment',
-               'no IKE gateway on these firewalls terminates on Prisma Access'],
-  };
-
   function ngfwDeck() {
     const all = ngfwForSite();
     if (!all.length) {
       return `<div class="topo-stage topo-stage-ngfw"><div class="topo-msg">
           <div><b>No firewall is managed here yet</b>
-          Add one in <a href="settings?tab=devices">Configuration › Devices</a> — it will appear here
-          and as the enforcement point on the fabric deck.</div>
+          Add one in <a href="settings?tab=devices">Configuration › Devices</a>.</div>
         </div></div>`;
     }
 
-    const dense = isDense();
+    const attention = all.filter(d => fwIssues(d).length).length;
+    const on = carrying();
+    const total = (pick) => {
+      const have = on.map(pick).filter(known);
+      return have.length ? have.reduce((a, b) => a + b, 0) : null;
+    };
+    const sessions = total(d => (d.health || {}).sessions);
+    const kbps = total(d => (d.health || {}).kbps);
+    const live = on.filter(d => (d.tunnels || {}).live);
+    const tunUp = live.reduce((n, d) => n + d.tunnels.up, 0);
+    const tunAll = live.reduce((n, d) => n + d.tunnels.enabled, 0);
+
     const dg = destGroups();
-    const shape = (state.shape && state.shape.kind) || 'flat';
-    const [shapeT, shapeS] = SHAPE_WORD[shape] || SHAPE_WORD.flat;
+    const hubKind = state.shape && state.shape.kind;
+    const dests = dg.tenants.map(g => destCard(g, hubKind === 'sase_hub' && g.devices.size > 1)).join('') +
+                  managedCard(dg.managed) + externalCard(dg.external);
+    const tunnels = on.reduce((n, d) => n + ((d.tunnels || {}).total || 0), 0);
+    const allOpen = all.every(fwOpened);
 
-    // The hub firewall leads, so the box everything else hangs off is the first one read.
-    const order = all.slice().sort((a, b) => linksOf(b.oid).filter(isFabric).length -
-                                             linksOf(a.oid).filter(isFabric).length);
-
-    let ok = 0, bad = 0, unk = 0;
-    all.forEach((d) => { if (d.status === 'active') ok++; else if (d.status === 'down') bad++; else unk++; });
-
-    const access = gpCard(all);
-    const dests = dg.tenants.map(g => destCard(g, shape === 'sase_hub' && g.devices.size > 1)).join('') +
-                  externalCard(dg.external);
+    const filterBtn = (key, label, n) => `<button class="topo-toggle ${state.fwFilter === key ? 'on' : ''}"
+        type="button" data-fwfilter="${key}">${label} ${n}</button>`;
 
     return `<div class="topo-stage topo-stage-ngfw" id="ngfwStage">
         <svg class="topo-links" id="ngfwLinks" aria-hidden="true"></svg>
         <div class="topo-deck-h">
           <span class="topo-deck-t">NGFW Infrastructure</span>
-          <span class="topo-deck-sum">
-            <b>${all.length}</b> firewall${all.length === 1 ? '' : 's'}
-            · <span class="ok">${ok} reachable</span>
-            ${bad ? `· <span class="bad">${bad} unreachable</span>` : ''}
-            ${unk ? `· <span class="muted">${unk} not probed</span>` : ''}
-          </span>
+          <span class="topo-deck-sum">${[
+            `<b>${all.length}</b> firewall${all.length === 1 ? '' : 's'}`,
+            sessions === null ? '' : `<b>${num(sessions)}</b> sessions`,
+            kbps === null ? '' : `<b>${rate(kbps)}</b>`,
+            live.length ? `<b>${tunUp}/${tunAll}</b> tunnels up` : '',
+          ].filter(Boolean).join(' · ')}</span>
           <span class="topo-bar-spacer"></span>
-          <button class="topo-toggle ${dense ? '' : 'on'}" id="ngfwDensity" type="button"
-                  title="Show every interface as a port, or one row per firewall">
-            ${dense ? 'Show ports' : 'Compact rows'}</button>
-        </div>
-
-        <div class="topo-shape shape-${esc(shape)}">
-          <b>${esc(shapeT)}</b><span>${esc(shapeS)}</span>
+          ${all.length > 1 ? `
+            <input class="topo-search" id="ngfwSearch" type="search" autocomplete="off" spellcheck="false"
+                   placeholder="Name, IP, zone, tunnel" aria-label="Search firewalls" value="${esc(state.fwQuery)}">
+            ${filterBtn('all', 'All', all.length)}${filterBtn('attention', 'Attention', attention)}` : ''}
+          <button class="topo-toggle" id="ngfwOpenAll" type="button">${allOpen ? 'Hide interfaces' : 'Show interfaces'}</button>
         </div>
 
         <div class="topo-ncols">
           <div class="topo-ncol is-access">
-            ${access || `<div class="topo-ncol-none">No GlobalProtect portal or gateway is configured
-              on these firewalls.</div>`}
+            ${gpCard() || '<div class="topo-ncol-none">No GlobalProtect portal or gateway on these firewalls.</div>'}
           </div>
-
-          <div class="topo-ncol is-fw">
-            ${order.map(d => fwBox(d, dense)).join('')}
-          </div>
-
+          <div class="topo-ncol is-fw" id="ngfwList">${fwColumnHtml()}</div>
           <div class="topo-ncol is-dest">
-            ${dests || `<div class="topo-ncol-none">No IKE gateway on these firewalls names a peer,
-              so there is nothing to draw a link to yet. Collect the
-              <code>IKEGatewayNetworkProfiles</code> endpoint to populate this.</div>`}
+            ${dests || `<div class="topo-ncol-none">${tunnels
+              ? `${plural(tunnels, 'IPSec tunnel')} configured. Collect the VPN status endpoint to see where they go and whether they are up.`
+              : 'No VPN is configured on these firewalls.'}</div>`}
           </div>
         </div>
-
-        <div class="topo-deck-note">Ports are coloured by role: <b class="k-wan">WAN</b> is a public
-          address, <b class="k-edge">EDGE</b> is a private address that nonetheless terminates a VPN
-          or GlobalProtect — a firewall behind an upstream NAT — and <b class="k-lan">LAN</b> is
-          RFC1918 with nothing external on it. Every link is an IKE gateway's configured peer: the
-          firewall stating where it reaches, not an inference.
-          Layer dots: reachability · credential · API collection.</div>
       </div>`;
   }
-
 
   // The control that moves between the two decks. It names the destination, and its arrow points the
   // way the screen will travel. It sits on the side of the drawing it points at: below when it leads down to the NGFW
@@ -1512,6 +1629,14 @@
     // Running it for a tenant nobody is looking at would consume that diff silently.
     model = (scopeChosen && scoped.length) ? buildModel(scoped[0]) : null;
 
+    // Live redraws this page every minute. Whoever is reading it keeps their place: how far each deck
+    // and the panel are scrolled, the panel itself, and the cursor in the search box.
+    const top = (id) => (document.getElementById(id) || {}).scrollTop || 0;
+    const was = { fabric: top('deck-fabric'), ngfw: top('deck-ngfw'), panel: top('topoDrawerB'),
+                  detail: state.detail };
+    const typing = document.activeElement && document.activeElement.id === 'ngfwSearch'
+      ? document.activeElement.selectionStart : null;
+
     root.className = 'content-body topo-page';
     root.innerHTML = barHtml() +
       (scopeChosen && !composing && state.view === 'ngfw' ? deckBarHtml() : '') +
@@ -1532,6 +1657,16 @@
         </div><div class="topo-drawer-b" id="topoDrawerB"></div></aside>`;
 
     wire();
+    document.getElementById('deck-fabric').scrollTop = was.fabric;
+    document.getElementById('deck-ngfw').scrollTop = was.ngfw;
+    if (was.detail) {
+      openDetail(was.detail.kind, was.detail.key);
+      document.getElementById('topoDrawerB').scrollTop = was.panel;
+    }
+    if (typing !== null) {
+      const box = document.getElementById('ngfwSearch');
+      if (box) { box.focus(); box.setSelectionRange(typing, typing); }
+    }
     requestAnimationFrame(() => { syncDeck(false); drawLinks(); drawNgfwLinks(); });
   }
 
@@ -1737,7 +1872,8 @@
     // and leave the dots stuttering at the start of their paths. Instead the existing lines are
     // re-pointed, and each packet's motion path with them.
     const existing = svg.querySelectorAll('path.topo-link');
-    if (existing.length === drawn.length) {
+    const signature = drawn.map(x => [x.spec.from, x.spec.to, x.spec.kind, !!x.spec.short].join('>')).join('|');
+    if (existing.length === drawn.length && svg.dataset.links === signature) {
       drawn.forEach((x, i) => {
         existing[i].setAttribute('d', x.d);
         existing[i].setAttribute('class', 'topo-link kind-' + x.spec.kind + (x.dim ? ' is-dimmed' : ''));
@@ -1754,6 +1890,7 @@
     }
 
     svg.innerHTML = '';
+    svg.dataset.links = signature;
     const paths = [];
     drawn.forEach((x, i) => {
       const path = document.createElementNS(NS, 'path');
@@ -1767,7 +1904,7 @@
     // The packets need each path's length, which only exists once it is in the document.
     paths.forEach(({ path, spec, dim }, i) => {
       if (spec.kind === 'pending' && spec.label) label(svg, path, spec.label, dim);
-      if (spec.kind === 'pending') return;   // a lane with no data carries no packets
+      if (spec.kind === 'pending' || spec.kind === 'down') return;   // nothing is moving on these
 
       const len = path.getTotalLength();
       if (!len) return;
@@ -1795,45 +1932,42 @@
   }
 
   // ── NGFW deck edges ─────────────────────────────────────────────────────────
-  // One line per relationship the firewall states about itself. Fabric links are grouped to the
-  // tenant card rather than drawn per Service Connection: three connections into one tenant is one
-  // relationship drawn three times, and on a twenty-firewall estate that is the difference between a
-  // diagram and a ball of string. The per-connection detail is in the destination card and the drawer.
+  // One line from a firewall to each card it has something to do with, however many tunnels that is:
+  // a line per tunnel on a ten-firewall site would be a ball of string, and the cards list them.
   function ngfwEdgeSpecs() {
     const out = [];
-    const devs = ngfwForSite();
-    const haveGp = devs.some(d => ((d.gp || {}).portals || []).length || ((d.gp || {}).gateways || []).length);
+    const gp = new Set(gpFirewalls().map(d => d.oid));
+    const links = liveLinks();
 
-    devs.forEach((d) => {
-      const my = linksOf(d.oid);
+    shownFirewalls().filter(d => !isStandby(d)).forEach((d) => {
       const fw = 'nfw-' + d.oid;
+      if (gp.has(d.oid)) out.push({ from: 'ngp', to: fw, kind: 'mu', zone: 'all' });
 
-      // Remote users arrive on the box, so the line runs into it, not through it.
-      const gp = d.gp || {};
-      if (haveGp && ((gp.portals || []).length || (gp.gateways || []).length))
-        out.push({ from: 'ngp', to: fw, kind: 'mu', zone: 'all' });
-
-      const tenants = new Set();
-      let external = false;
-      my.forEach((l) => {
-        if (isFabric(l)) tenants.add(l.tenant || 'unknown');
-        else external = true;
+      const cards = new Map();   // destination card → the links that go there
+      links.filter(l => l.device === d.oid).forEach((l) => {
+        const to = isFabric(l) ? 'ndest-' + (l.tenant || 'unknown')
+                 : l.kind === 'managed' ? 'ndest-managed' : 'ndest-external';
+        if (!cards.has(to)) cards.set(to, []);
+        cards.get(to).push(l);
       });
-
-      tenants.forEach((t) => {
-        // Service Connections and Remote Networks are different lanes on the fabric deck and stay
-        // different here, so the two decks read the same. A tenant reached by both takes the SC
-        // colour, which is the stronger statement about the site.
-        const kinds = my.filter(l => isFabric(l) && (l.tenant || 'unknown') === t).map(l => l.kind);
-        out.push({ from: fw, to: 'ndest-' + t, zone: 'all',
-                   kind: kinds.indexOf('service_connection') >= 0 ? 'sc' : 'rn' });
+      cards.forEach((ls, to) => {
+        // A tenant reached both ways takes the Service Connection's colour, the site's trunk.
+        // What a firewall that stopped answering last said about its tunnels is not their state now.
+        const kind = unreachable(d) ? 'pending'
+                   : stateOf(ls) === 'bad' ? 'down'
+                   : ls.some(l => l.kind === 'service_connection') ? 'sc'
+                   : ls.some(l => l.kind === 'remote_network') ? 'rn'
+                   : to === 'ndest-managed' ? 'peer' : 'egress';
+        out.push({ from: fw, to, kind, zone: 'all' });
       });
-
-      if (external) out.push({ from: fw, to: 'ndest-external', kind: 'egress', zone: 'all' });
     });
 
+    if (out.length > BUSY_LINKS) out.forEach((s) => { s.short = true; });
     return out;
   }
+
+  // Pointing at a firewall or a card leaves only its own lines at full strength.
+  let ngfwFocus = '';
 
   function drawNgfwLinks() {
     if (state.view !== 'ngfw') return;
@@ -1846,7 +1980,11 @@
     ngfwEdgeSpecs().forEach((sp) => {
       const a = document.getElementById(sp.from), b = document.getElementById(sp.to);
       if (!a || !b) return;
-      drawn.push({ spec: sp, d: geometry(sp, rectOf(a), rectOf(b)), dim: false });
+      // A line meets a firewall at its row, not at the middle of the interfaces opened under it.
+      const ra = rectOf(sp.from.indexOf('nfw-') === 0 ? a.querySelector('.topo-fwr') || a : a);
+      const rb = rectOf(sp.to.indexOf('nfw-') === 0 ? b.querySelector('.topo-fwr') || b : b);
+      drawn.push({ spec: sp, d: geometry(sp, ra, rb),
+                   dim: !!ngfwFocus && sp.from !== ngfwFocus && sp.to !== ngfwFocus });
     });
     paintInto(svg, drawn);
   }
@@ -1983,32 +2121,39 @@
     if (el) el.classList.add('selected');
   }
 
-  // The private-side firewalls are ours, so the drawer says what we actually know about one — and,
-  // just as importantly, what we do not: which Service Connection reaches it.
   function openFwDrawer(oid) {
-    const d = state.ngfw.find(x => x.oid === oid);
+    const d = fwByOid(oid);
     if (!d) return;
-    const row = kvRow;
-    const word = d.status === 'active' ? 'reachable' : d.status === 'down' ? 'unreachable' : 'not probed yet';
-    const peers = linksOf(d.oid);
+    const sys = d.system || {};
+    const h = d.health || {};
+    const ha = d.ha || {};
+    const issues = fwIssues(d);
+    const mate = ha.peer_device ? fwByOid(ha.peer_device) : null;
+    const percent = (v) => known(v) ? v + '%' : '';
 
-    drawer(d.name || d.target || 'firewall', `
-      <dl class="topo-kv">
-        ${row('Role', 'On-premise NGFW')}
-        ${row('Site', d.site_name)}
-        ${row('Management address', d.target, true)}
-        ${row('Status', word)}
-      </dl>
-      ${peers.length ? sec('Configured peers') + `<div class="topo-dl">${peers.map(l =>
-          `<div class="topo-dl-r"><span class="topo-dl-k k-${esc(l.kind)}">${
-            l.kind === 'service_connection' ? 'SC' : l.kind === 'remote_network' ? 'RN' : 'ext'}</span>
-             <span class="topo-dl-n">${esc(l.label || l.peer)}</span>
-             <span class="topo-dl-v mono">${esc(l.peer)}</span></div>`).join('')}</div>` : ''}
-      ${fwDetail(d)}
-      ${sec('Why it is in this picture')}
-      ${hint(`A Service Connection reaches this box when its IKE gateway's peer address is one of the
-              addresses above — the Service Connection card does that match. A ZTNA connector never
-              does: it dials out from a host inside the estate and this firewall is not its peer.`)}`);
+    drawer(fwName(d), `
+      ${issues.length ? `<div class="topo-dissues">${issues.map(i =>
+          `<span class="is-${i.sev}">${esc(i.text)}</span>`).join('')}</div>` : ''}
+      ${!(d.collection || {}).streams ? `<div class="topo-none-block">Nothing is collected from this firewall yet. Add an
+          <a href="settings?tab=api-connector">API Connector</a> for it.</div>` : ''}
+      ${kv([
+        kvRow('Model', sys.model), kvRow('Serial', sys.serial, true), kvRow('PAN-OS', sys.version),
+        kvRow('Content', [sys.app_version, sys.threat_version].filter(v => v && v !== '0').join(' / ')),
+        kvRow('Uptime', sys.uptime),
+        kvRow('Management', d.target, true), kvRow('Site', d.site_name),
+        kvRow('HA', ha.enabled ? [ha.mode, ha.state].filter(Boolean).join(' · ') : ha.enabled === false ? 'Standalone' : ''),
+        kvRow('HA peer', ha.enabled ? (mate ? fwName(mate) : (ha.peer_ip || '').split('/')[0]) : ''),
+      ])}
+      ${h.collected_at ? `<div class="topo-dsec">Load<span class="topo-dsec-age">read ${esc(relStamp(h.collected_at))}</span></div>` + kv([
+        kvRow('Data plane CPU', percent(h.dp_cpu) + (known(h.dp_cpu_peak) && h.dp_cpu_peak !== h.dp_cpu ? ` (busiest core ${h.dp_cpu_peak}%)` : '')),
+        kvRow('Management CPU', percent(h.mgmt_cpu)),
+        kvRow('Sessions', known(h.sessions) ? Number(h.sessions).toLocaleString('en-US') +
+              (h.sessions_max ? ' / ' + Number(h.sessions_max).toLocaleString('en-US') : '') : ''),
+        kvRow('Throughput', known(h.kbps) ? rate(h.kbps) : ''),
+        kvRow('New sessions', known(h.cps) ? num(h.cps) + ' / s' : ''),
+        kvRow('GP users', known(h.gp_users) ? num(h.gp_users) : ''),
+      ]) : ''}
+      ${fwDetail(d)}`);
   }
 
   // ── One panel per card kind ─────────────────────────────────────────────────
@@ -2016,6 +2161,7 @@
   // raises and says plainly where the answer came from — or that no API reports it, which on this
   // page is a real answer and not a gap to paper over.
   function openDetail(kind, key) {
+    state.detail = { kind, key };
     const m = model;
     const t = m && m.tenant;
 
@@ -2235,28 +2381,16 @@
     }
 
     if (kind === 'fwcard') {
-      const devs = ngfwForSite();
-      return drawer('On-premise NGFW', `
-        ${kv([kvRow('Firewalls in scope', devs.length),
-              kvRow('Reachable', devs.filter(d => d.status === 'active').length)])}
-        ${devs.map(d => {
-          const peers = linksOf(d.oid);
-          return sec(d.name || d.target || 'firewall') + kv([
-            kvRow('Management address', d.target, true),
-            kvRow('Status', d.status === 'active' ? 'reachable' : d.status === 'down' ? 'unreachable' : 'not probed yet'),
-            kvRow('Site', d.site_name),
-            kvRow('Fabric peers', peers.filter(isFabric).length),
-          ]) + (peers.length ? `<div class="topo-dl">${peers.map(l =>
-              `<div class="topo-dl-r"><span class="topo-dl-k k-${esc(l.kind)}">${
-                l.kind === 'service_connection' ? 'SC' : l.kind === 'remote_network' ? 'RN' : 'ext'}</span>
-                 <span class="topo-dl-n">${esc(l.label || l.peer)}</span>
-                 <span class="topo-dl-v mono">${esc(l.peer)}</span></div>`).join('')}</div>` : '');
-        }).join('') || hint('No NGFW is managed in this scope.')}
-        ${sec('Peer, not management')}
-        ${hint(`The peer chips are IKE gateway peer addresses — where the box dials Prisma Access. The
-                address beside the name is how <em>we</em> reach the box. Which Service Connection
-                reaches which firewall is now readable from the other direction: see the Service
-                Connection card, which matches its peer address against these interfaces.`)}`);
+      const devs = ngfwForSite().slice().sort((a, b) => fwName(a).localeCompare(fwName(b), undefined, { numeric: true }));
+      return drawer('On-premise NGFW', devs.length ? `
+        ${kv([kvRow('Firewalls', devs.length), kvRow('Need attention', devs.filter(d => fwIssues(d).length).length)])}
+        <div class="topo-dsec">Firewalls</div>
+        <div class="topo-dl">${devs.map((d) => {
+          const issues = fwIssues(d);
+          return `<div class="topo-dl-r"><span class="topo-dot ${fwTone(d, issues) || 'off'}"></span>
+            <span class="topo-dl-n">${esc(fwName(d))}</span>
+            <span class="topo-dl-v">${esc(issues.length ? issues[0].text : d.target || '')}</span></div>`;
+        }).join('')}</div>` : hint('No NGFW is managed in this scope.'));
     }
 
     if (kind === 'apps') {
@@ -2270,66 +2404,36 @@
     }
 
     if (kind === 'gp') {
-      const devs = ngfwForSite();
-      const portals = [], gateways = [];
-      devs.forEach(d => {
-        ((d.gp || {}).portals || []).forEach(x => portals.push({ d, x }));
-        ((d.gp || {}).gateways || []).forEach(x => gateways.push({ d, x }));
+      const rows = [];
+      gpFirewalls().forEach((d) => {
+        (d.gp.portals || []).forEach(x => rows.push([x.name, 'Portal', fwName(d), x.local_ip || x.interface]));
+        (d.gp.gateways || []).forEach(x => rows.push([x.name, 'Gateway', fwName(d), (x.pools || []).join(', ') || x.interface]));
       });
       return drawer('GlobalProtect — on-premise', `
-        ${kv([kvRow('Portals', portals.length), kvRow('Gateways', gateways.length),
-              kvRow('Client pools', gateways.reduce((n, g) => n + ((g.x.pools || []).length), 0))])}
-        ${portals.length ? sec('Portals') + `<div class="topo-dl">${portals.map(({ d, x }) =>
-          `<div class="topo-dl-r"><span class="topo-dl-n">${esc(x.name)}</span>
-             <span class="topo-dl-k">${esc(d.name || d.target)}</span>
-             <span class="topo-dl-v mono">${esc(x.interface || '—')}</span></div>`).join('')}</div>` : ''}
-        ${gateways.length ? sec('Gateways') + `<div class="topo-dl">${gateways.map(({ d, x }) =>
-          `<div class="topo-dl-r"><span class="topo-dl-n">${esc(x.name)}</span>
-             <span class="topo-dl-k">${esc(d.name || d.target)}</span>
-             <span class="topo-dl-v mono">${esc((x.pools || []).join(', ') || x.interface || '—')}</span></div>`).join('')}</div>` : ''}
-        ${sec('Not the same GlobalProtect')}
-        ${hint(`These users terminate ON the firewall — they do not travel through Prisma Access to
-                get there. The MU-SPN GlobalProtect lane on the fabric deck is the other one.`)}`);
+        <table class="topo-dtable"><thead><tr><th>Name</th><th>Type</th><th>Firewall</th><th>Address / pool</th></tr></thead>
+        <tbody>${rows.map(([name, type, fw, at]) => `<tr><td>${esc(name)}</td><td>${type}</td><td>${esc(fw)}</td>
+          <td class="mono">${esc(at || '—')}</td></tr>`).join('')}</tbody></table>`);
     }
+
+    // The three destination cards open the same table: which firewall, over what, to where.
+    const linkTable = (links) => `
+        <table class="topo-dtable"><thead><tr><th>Firewall</th><th>Tunnel</th><th>Peer</th><th>State</th></tr></thead>
+        <tbody>${links.map(l => `<tr><td>${esc(l.device_name)}</td><td>${esc(l.tunnel || l.gateway || '—')}</td>
+          <td>${peerCell({ kind: l.kind, label: l.label, addr: l.peer })}</td>
+          <td>${esc(l.state || '—')}</td></tr>`).join('')}</tbody></table>`;
 
     if (kind === 'dest') {
       const g = destGroups().tenants.find(x => x.key === key);
       if (!g) return;
-      const rows = (arr, k) => arr.map(l => `<div class="topo-dl-r">
-          <span class="topo-dl-k k-${k}">${k.toUpperCase()}</span>
-          <span class="topo-dl-n">${esc(l.label || l.peer)}</span>
-          <span class="topo-dl-v mono">${esc(l.peer)}</span>
-          <span class="topo-dl-t">${esc(l.region || '')}</span></div>`).join('');
-      return drawer(g.key === 'unknown' ? 'Prisma Access tenant' : g.key, `
-        ${kv([kvRow('Service Connections', g.sc.length), kvRow('Remote Networks', g.rn.length),
-              kvRow('Firewalls reaching it', g.devices.size)])}
-        ${g.sc.length ? sec('Service Connections') + `<div class="topo-dl">${rows(g.sc, 'sc')}</div>` : ''}
-        ${g.rn.length ? sec('Remote Networks') + `<div class="topo-dl">${rows(g.rn, 'rn')}</div>` : ''}
-        ${sec('Where these come from')}
-        ${hint(`Every row is one IKE gateway's configured peer, read off the firewall itself — a fact
-                the box states about what it reaches, not an inference from addresses that happen to
-                look related.`)}`);
+      return drawer(g.key === 'unknown' ? 'Prisma Access' : 'Prisma Access — ' + g.key, linkTable(g.sc.concat(g.rn)));
     }
-
-    if (kind === 'ext') {
-      const ext = destGroups().external;
-      const byPeer = new Map();
-      ext.forEach(l => { if (!byPeer.has(l.peer)) byPeer.set(l.peer, l); });
-      return drawer('External peers', `
-        ${kv([kvRow('Peers', byPeer.size), kvRow('Tunnels', ext.length)])}
-        <div class="topo-dl">${[...byPeer.values()].map(l => `<div class="topo-dl-r">
-            <span class="topo-dl-n">${esc(l.label || l.peer)}</span>
-            <span class="topo-dl-v mono">${esc(l.peer)}</span>
-            <span class="topo-dl-t">${esc(l.gateway || '')}</span></div>`).join('')}</div>
-        ${sec('What makes a peer external')}
-        ${hint(`It carries no tenant token, so topologyd's classifyPeer could not place it inside a
-                Prisma Access fabric. A partner, a branch of your own, or a second vendor — the
-                firewall names it as a peer and that is all this read knows.`)}`);
-    }
+    if (kind === 'managed') return drawer('Between firewalls', linkTable(destGroups().managed.flat()));
+    if (kind === 'ext') return drawer('External peers', linkTable(destGroups().external.flat()));
   }
 
   function closeDrawer() {
     state.selected = null;
+    state.detail = null;
     const d = document.getElementById('topoDrawer');
     if (d) d.classList.remove('open');
     document.querySelectorAll('.topo-node.selected').forEach(el => el.classList.remove('selected'));
@@ -2345,6 +2449,10 @@
 
     window.NMS.utils.siteScope.subscribe((oid) => {
       state.site = oid;
+      state.detail = null;
+      state.fwQuery = '';
+      state.fwFilter = 'all';
+      state.fwOpen = {};
       // Both decks stand down with no site and the deck switch goes with them, so a viewer
       // left on the NGFW deck would be stranded on an empty one with no way back.
       if (!state.site) state.view = 'fabric';
@@ -2400,30 +2508,35 @@
       // on each would cost more room than the address it sits beside — the lane's own icon opens the
       // same addresses in a list.
       const n = e.target.closest('.topo-node[data-node]');
-      if (n) { openDrawer(n.dataset.node); return; }
+      if (n) { openDetail('node', n.dataset.node); return; }
 
-      // The NGFW deck's own controls. Density is a whole-deck decision, so it re-renders; expanding
-      // one firewall's ports is not, so it swaps that one box in place — re-rendering the deck to
-      // open a row would restage every other card and lose the scroll position.
-      if (e.target.closest('#ngfwDensity')) {
-        state.ngfwDense = !isDense();
+      // The NGFW deck's own controls. They repaint the list and nothing else.
+      if (e.target.closest('#ngfwOpenAll')) {
+        state.ngfwOpenAll = !ngfwForSite().every(fwOpened);
         state.fwOpen = {};
-        render();
+        e.target.closest('#ngfwOpenAll').textContent = state.ngfwOpenAll ? 'Hide interfaces' : 'Show interfaces';
+        paintFirewalls();
         return;
       }
 
+      const filter = e.target.closest('[data-fwfilter]');
+      if (filter) { state.fwFilter = filter.dataset.fwfilter; paintFirewalls(); return; }
+
       const row = e.target.closest('[data-fwrow]');
       if (row) {
-        const oid = row.dataset.fwrow;
-        state.fwOpen[oid] = !state.fwOpen[oid];
-        const box = ngfwForSite().find(d => d.oid === oid);
-        if (box) {
-          row.outerHTML = fwBox(box, isDense());
-          // The box just changed height, so every link that lands on it moved with it.
+        const d = fwByOid(row.dataset.fwrow);
+        const box = row.closest('.topo-fwb');
+        if (d && box) {
+          state.fwOpen[d.oid] = !fwOpened(d);
+          box.outerHTML = fwBox(d);
+          document.querySelector(`[data-fwrow="${cssEscape(d.oid)}"]`)?.focus();
+          // The box just changed height, so every link below it moved.
           requestAnimationFrame(drawNgfwLinks);
         }
         return;
       }
+
+      if (e.target.closest('input, a')) return;
 
       // Nothing above claimed the click, so it was aimed at the drawing rather than at anything in
       // it — which is how someone puts a panel away. Every opener returns before reaching here, so
@@ -2431,6 +2544,26 @@
       // drawer is a sibling of the canvas, so a click inside the panel never arrives here at all.
       closeDrawer();
     });
+
+    document.getElementById('ngfwSearch')?.addEventListener('input', (e) => {
+      state.fwQuery = e.target.value;
+      paintFirewalls();
+    });
+
+    const stage = document.getElementById('ngfwStage');
+    const focusOn = (id) => {
+      if (id === ngfwFocus) return;
+      ngfwFocus = id;
+      drawNgfwLinks();
+    };
+    ngfwFocus = '';
+    if (stage) {
+      stage.addEventListener('pointerover', (e) => {
+        const card = e.target.closest('.topo-fwb, .topo-dest, .topo-acc');
+        focusOn(card ? card.id : '');
+      });
+      stage.addEventListener('pointerleave', () => focusOn(''));
+    }
 
     const x = document.getElementById('topoDrawerX');
     if (x) x.addEventListener('click', closeDrawer);
@@ -2528,7 +2661,7 @@
     }
 
     // A ring that is up owns the deck until it runs out, so the draw waits for it.
-    const draw = () => { render(); if (state.selected) openDrawer(state.selected); };
+    const draw = render;
 
     if (settled && state.composing) {
       finishComposing(draw);

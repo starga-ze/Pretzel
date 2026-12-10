@@ -1,4 +1,4 @@
-/* api-keys.js — Configuration ▸ API Profile ▸ API Key.
+/* api-keys.js — Configuration ▸ API Credentials.
  *
  * An API Key is the credential pretzel uses against one device. It is bound to a Device rather
  * than floating free, because a PAN-OS key is issued by a specific box and is worthless on any
@@ -139,6 +139,7 @@
       // `uuid`/`id` = legacy keys from before the identifier merge.
       oid: (typeof k.oid === 'string' && k.oid) ? k.oid : (k.uuid || k.id || newUuid()),
       name: k.name || '',
+      description: k.description || '',
       device: k.device || '',        // Device oid — decides the credential shape
       endpoint: k.endpoint || '',    // key-generation path, operator-entered
       username: k.username || '',
@@ -236,7 +237,9 @@
   // session or stored on the appliance) — the secret itself never reaches the browser.
   function credCell(k) {
     const st = secrets.for(k.oid);
-    const user = esc(k.username) || '<span class="muted">—</span>';
+    const user = k.username
+      ? `<div class="cell-clip" title="${esc(k.username)}">${esc(k.username)}</div>`
+      : '<span class="muted">—</span>';
     return user + ((st.has_credential || st.password) ? '<div class="cred-pw">*****</div>' : '');
   }
   const sites = () => (window.NMS.sites && window.NMS.sites.list()) || [];
@@ -264,19 +267,12 @@
             <div class="cell-sub">${esc(window.NMS.devices.typeLabel(d.device_type))} · ${esc(d.target)}</div>`;
   }
 
-  // The site is derived from the bound device, not stored on the key.
-  function siteCell(k) {
-    const d = deviceOf(k);
-    const name = d ? siteName(d.site) : '';
-    return name ? `<div class="cell-name">${esc(name)}</div>` : `<span class="muted">—</span>`;
-  }
-
   // The key itself never comes back to the browser — it is encrypted and stored by engined, so
   // there is nothing here to mask. The row reports whether one is held.
   function keyCell(k) {
     const st = secrets.for(k.oid);
     if (!st.stored) return `<span class="muted">not generated</span>`;
-    return `<code class="key-mask" title="Encrypted on the appliance; never sent to the browser">stored</code>`;
+    return `<span title="Encrypted on the appliance; never sent to the browser">stored</span>`;
   }
 
   const parseTs = (s) => window.NMS.utils.parseTs(s);
@@ -296,7 +292,7 @@
     if (!st.stored) return `<span class="muted">—</span>`;
     if (!st.expires_at) {
       // PAN-OS keys do not expire unless an API key lifetime is configured on the device.
-      return `<span class="st-never" title="No API key lifetime set on the device">no expiry</span>`;
+      return `<span class="st-never" title="No API key lifetime set on the device">no</span>`;
     }
     const when = parseTs(st.expires_at);
     if (!when) return `<span class="st-never" title="${esc(st.expires_at)}">unknown</span>`;
@@ -368,6 +364,7 @@
   // ── Column accessors ─────────────────────────────────────────────────────────
   // What each cell says in plain text — what the search box reads, what the filters offer, and what
   // the column is ordered by unless a sortValue overrides it.
+  // The site is derived from the bound device, not stored on the key.
   const siteText = (k) => { const d = deviceOf(k); return d ? (siteName(d.site) || '') : ''; };
   const deviceText = (k) => {
     const d = deviceOf(k);
@@ -399,7 +396,7 @@
   function expiryText(k) {
     const st = secrets.for(k.oid);
     if (!st.stored) return '';
-    if (!st.expires_at) return 'no expiry';
+    if (!st.expires_at) return 'no';
     const when = parseTs(st.expires_at);
     if (!when) return 'unknown';
     const left = when.getTime() - Date.now();
@@ -425,30 +422,38 @@
     searchPlaceholder: 'Search credentials…',
     empty: `<div class="cfg-empty">No API credentials yet — click <b>Add API Credential</b> to define one.</div>`,
     onRows: wireRows,
+    group: { text: siteText, none: 'No site' },
+    tools: () => {
+      const ready = window.NMS.devices && window.NMS.devices.list().length;
+      return `${ready ? ''
+        : '<span class="tbl-note"><a href="settings?tab=devices">Add a device first</a>; a key belongs to one</span>'}
+        <button class="btn-primary btn-sm" id="akAdd" ${ready ? '' : 'disabled'}>+ Add API Credential</button>`;
+    },
+    onTools: (el) => el.querySelector('#akAdd').addEventListener('click', () => openEditor(null)),
     columns: [
-      { key: 'name', label: 'Name', cls: 'col-name', filter: 'text',
+      { key: 'name', label: 'Name', cls: 'col-name', width: 15, filter: 'text',
         text: (k) => k.name,
         cell: (k) => `<div class="cell-name">${esc(k.name) || '<span class="muted">unnamed</span>'}</div>` },
-      { key: 'site', label: 'Site', cls: 'col-site', filter: 'enum',
-        text: siteText, cell: siteCell },
-      { key: 'device', label: 'Device', cls: 'col-device', filter: 'text',
+      { key: 'device', label: 'Device', cls: 'col-device', width: 18, min: 120, filter: 'text',
         text: deviceText, cell: deviceCell },
-      { key: 'endpoint', label: 'Endpoint', cls: 'col-ep', filter: 'text',
+      { key: 'endpoint', label: 'Endpoint', cls: 'col-ep', width: 15, min: 100, filter: 'text',
         text: endpointText, cell: endpointCell },
-      { key: 'credential', label: 'Credential', cls: 'col-cred', filter: 'text',
+      { key: 'credential', label: 'Credential', cls: 'col-cred', width: 11, min: 90, filter: 'text',
         text: (k) => k.username, cell: credCell },
-      { key: 'key', label: 'Key', cls: 'col-key', filter: 'enum',
+      { key: 'key', label: 'Key', cls: 'col-key', width: 9, min: 76, filter: 'enum',
         text: keyText, cell: keyCell },
       // Filtering on a countdown would be a filter that stops being true while you read it; Status
       // is the durable question ("which of these cannot authenticate right now") and carries it.
-      { key: 'expiry', label: 'Expiry', cls: 'col-expiry', filter: false,
+      { key: 'expiry', label: 'Expiry', cls: 'col-expiry', width: 8, min: 76, filter: false,
         text: expiryText, sortValue: expiryRank,
         cell: (k) => `<span data-expiry-oid="${esc(k.oid)}">${expiryCell(k)}</span>` },
-      { key: 'refresh', label: 'Refresh', cls: 'col-refresh', filter: 'enum',
+      { key: 'refresh', label: 'Refresh', cls: 'col-refresh', width: 9, min: 84, filter: 'enum',
         text: refreshText, sortValue: refreshRank, cell: refreshCell },
-      { key: 'status', label: 'Status', cls: 'col-status', filter: 'enum',
+      { key: 'description', label: 'Description', cls: 'col-desc', width: 14, min: 84, filter: 'text',
+        text: (k) => k.description },
+      { key: 'status', label: 'Status', cls: 'col-status', width: 6, min: 108, filter: 'enum',
         text: statusText, cell: statusCell },
-      { key: 'act', label: '', cls: 'col-act', sort: false,
+      { key: 'act', label: '', cls: 'col-act', fixed: 226, sort: false,
         cell: (k, i) => `
           <button class="btn-sm" data-test="${i}">Credential Test</button>
           <button class="icon-btn" data-edit="${i}" title="Edit">
@@ -468,16 +473,6 @@
 
     el.innerHTML = `
       <div class="cfg-page">
-        <div class="cfg-toolbar">
-          <div class="cfg-toolbar-meta">
-            <span class="cfg-h">API Credentials</span>
-            <span class="cfg-h-sub">${state.keys.length} key${state.keys.length === 1 ? '' : 's'}
-              · one credential per device${devices.length ? ''
-                : ' · <a href="settings?tab=devices">add a device first</a>; a key belongs to one'}</span>
-          </div>
-          <button class="btn-primary btn-sm" id="akAdd" ${devices.length ? '' : 'disabled'}>+ Add API Credential</button>
-        </div>
-
         <div id="akTable"></div>
 
       </div>
@@ -531,6 +526,7 @@
 
     return `
       ${fieldRow('Name', 'name', k.name, 'text', true)}
+      ${fieldRow('Description', 'description', k.description)}
       <div class="field-row"><label class="req">Site</label>
         <select data-sitesel>${siteOpts}</select></div>
       <div class="field-row"><label class="req">Device</label>
@@ -569,6 +565,7 @@
     const out = normalize({
       oid: draftOid,
       name: g('name'),
+      description: g('description'),
       device,
       endpoint: g('endpoint'),
       username: g('username'),
@@ -857,7 +854,6 @@
   }
 
   function wire() {
-    document.getElementById('akAdd')?.addEventListener('click', () => openEditor(null));
     table.mount(document.getElementById('akTable'), state.keys);
   }
 

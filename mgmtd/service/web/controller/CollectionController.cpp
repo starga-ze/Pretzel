@@ -147,7 +147,9 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
     // The site is a SCOPE, not a filter the browser applies afterwards: on a large estate the
     // difference is whether the answer carries one site's streams or every site's. Empty means no
     // site has been chosen yet — the page asks for one, so only the selector's contents are needed.
+    // "all" is the operator asking for every site at once.
     const std::string siteOid = queryParam(req.target, "site");
+    const bool allSites = (siteOid == "all");
 
     json out;
     out["window_hours"] = windowHours;
@@ -310,9 +312,8 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
 
             // A connector belongs to a device, and the device to a site — that chain is what scopes
             // a table with no site column of its own. A connector whose device is gone has no site
-            // either, so it cannot belong to the one being asked for.
-            if (!siteOid.empty() && (dev == devices.end() || dev->second.site != siteOid))
-                continue;
+            // either, so it only appears when every site is asked for.
+            const bool inScope = allSites || (dev != devices.end() && dev->second.site == siteOid);
 
             // The same conditions collectord refuses a connector on, reported rather than left to
             // present as a stream that mysteriously never produces a sample.
@@ -334,7 +335,11 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
 
                 const auto ep = endpoints.find(endpointOid);
                 const std::string key = streamKey(connectorOid, endpointOid);
+                // Before the scope check: another site's stream is out of scope here, not undeclared,
+                // and must not be counted as an orphan below.
                 declared.push_back(key);
+                if (!inScope)
+                    continue;
 
                 json s;
                 s["key"] = key;

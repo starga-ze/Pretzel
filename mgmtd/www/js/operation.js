@@ -50,13 +50,6 @@
 
     el.innerHTML = `
       <div class="cfg-page">
-        <div class="cfg-toolbar">
-          <div class="cfg-toolbar-meta">
-            <span class="cfg-h">Operation</span>
-            <span class="cfg-h-sub">view, save, load, export &amp; import the running configuration and the benchtest sets</span>
-          </div>
-        </div>
-
         <div class="op-grid">
           <div class="info-card op-card">
             <div class="info-card-title">Running Configuration
