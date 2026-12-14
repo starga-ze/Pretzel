@@ -3,6 +3,8 @@
 #include "service/topology/NgfwModel.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <set>
 #include <utility>
 #include <vector>
@@ -18,6 +20,23 @@ namespace
 std::string host(const std::string& address)
 {
     return address.substr(0, address.find('/'));
+}
+
+bool isStandby(const json& device)
+{
+    return device.is_object() && device.contains("ha") && device["ha"].value("enabled", false) &&
+           str(device["ha"], "state") == "passive";
+}
+
+// "10.10.192.1/24" as its network, and 0 for anything that is not an IPv4 address with a prefix.
+std::uint64_t networkOf(const std::string& address)
+{
+    unsigned a = 0, b = 0, c = 0, d = 0, prefix = 0;
+    if (std::sscanf(address.c_str(), "%u.%u.%u.%u/%u", &a, &b, &c, &d, &prefix) != 5 || a > 255 || b > 255 ||
+        c > 255 || d > 255 || prefix == 0 || prefix > 31)
+        return 0;
+    const std::uint32_t ip = a << 24 | b << 16 | c << 8 | d;
+    return static_cast<std::uint64_t>(prefix) << 32 | (ip & (~std::uint32_t{0} << (32 - prefix)));
 }
 
 bool isFabric(const std::string& kind)
@@ -47,20 +66,22 @@ void collectAddresses(const json& node, const std::string& tenant, std::unordere
 std::unordered_map<std::string, AddressOwner> addressOwners(const json& devices)
 {
     std::unordered_map<std::string, AddressOwner> owners;
-    for (const auto& d : devices)
-    {
-        if (!d.is_object() || !d.contains("interfaces") || !d["interfaces"].is_object())
-            continue;
-        for (const auto& i : d["interfaces"].value("list", json::array()))
-            for (const auto& a : i.value("addresses", json::array()))
-            {
-                const std::string ip = a.is_string() ? host(a.get<std::string>()) : std::string();
-                // First interface to claim an address keeps it. A duplicate across two firewalls is
-                // a misconfiguration in the estate, not something to resolve by picking the later one.
-                if (!ip.empty())
-                    owners.emplace(ip, AddressOwner{str(d, "oid"), str(d, "name"), str(i, "name")});
-            }
-    }
+    // Both members of an HA pair hold the same addresses; the one carrying the traffic answers for them.
+    for (const bool standby : {false, true})
+        for (const auto& d : devices)
+        {
+            if (!d.is_object() || isStandby(d) != standby || !d.contains("interfaces") || !d["interfaces"].is_object())
+                continue;
+            for (const auto& i : d["interfaces"].value("list", json::array()))
+                for (const auto& a : i.value("addresses", json::array()))
+                {
+                    const std::string ip = a.is_string() ? host(a.get<std::string>()) : std::string();
+                    // First interface to claim an address keeps it. A duplicate across two firewalls is
+                    // a misconfiguration in the estate, not something to resolve by picking the later one.
+                    if (!ip.empty())
+                        owners.emplace(ip, AddressOwner{str(d, "oid"), str(d, "name"), str(i, "name")});
+                }
+        }
     return owners;
 }
 
@@ -148,6 +169,130 @@ void pairHa(json& devices)
     }
 }
 
+// Each firewall reports its own end and knows the other only by address. Behind a NAT it knows the
+// wrong address, so the far end is recognised by any two things that agree:
+//
+//   each dials the other's address                                      certain, no NAT
+//   one dials the other's address, and the other expects that identity  NAT, with IKE identities
+//   one dials the other's address, and both tunnel interfaces share a   NAT, numbered tunnels
+//   subnet
+//
+// One agreement alone is not enough to say two reports are the same tunnel. When the peer address is
+// plainly another firewall's, the tunnel is still drawn to it, with nothing known of that end.
+void pairTunnels(json& ngfw)
+{
+    json& links = ngfw["links"];
+    ngfw["pairs"] = json::array();
+
+    std::set<std::string> standby;
+    std::unordered_map<std::string, std::string> nameOf;
+    std::unordered_map<std::string, std::uint64_t> network;   // device + tunnel interface -> its subnet
+    for (const auto& d : ngfw["devices"])
+    {
+        const std::string oid = str(d, "oid");
+        nameOf[oid] = str(d, "name");
+        if (isStandby(d))
+            standby.insert(oid);
+        if (d.contains("interfaces") && d["interfaces"].is_object())
+            for (const auto& i : d["interfaces"].value("list", json::array()))
+                for (const auto& a : i.value("addresses", json::array()))
+                    if (const auto net = a.is_string() ? networkOf(a.get<std::string>()) : 0)
+                        network.emplace(oid + '\x1f' + str(i, "name"), net);
+    }
+
+    struct End
+    {
+        std::size_t link;
+        std::string device, local, peer, localId, peerId;
+        std::uint64_t net{0};
+        bool taken{false};
+    };
+    std::vector<End> ends;
+    std::unordered_map<std::string, std::vector<std::size_t>> byLocal;
+    for (std::size_t i = 0; i < links.size(); ++i)
+    {
+        const json& l = links[i];
+        const std::string kind = str(l, "kind"), device = str(l, "device");
+        if (str(l, "tunnel").empty() || isFabric(kind) || standby.count(device))
+            continue;
+        End e{i, device, host(str(l, "local_ip")), host(str(l, "peer")), str(l, "local_id"), str(l, "peer_id")};
+        const auto net = network.find(device + '\x1f' + str(l, "tunnel_interface"));
+        e.net = net == network.end() ? 0 : net->second;
+        byLocal[e.local].push_back(ends.size());
+        ends.push_back(std::move(e));
+    }
+
+    struct Match
+    {
+        int strength;
+        std::size_t a, b;
+    };
+    std::vector<Match> matches;
+    for (std::size_t a = 0; a < ends.size(); ++a)
+    {
+        const auto hit = byLocal.find(ends[a].peer);
+        if (ends[a].peer.empty() || hit == byLocal.end())
+            continue;
+        for (const std::size_t b : hit->second)
+        {
+            if (ends[a].device == ends[b].device)
+                continue;
+            const bool mutual = ends[b].peer == ends[a].local;
+            const bool subnet = ends[a].net != 0 && ends[a].net == ends[b].net;
+            const bool identity = !ends[b].peerId.empty() &&
+                                  (ends[b].peerId == ends[a].localId || ends[b].peerId == ends[a].local);
+            if (mutual || subnet || identity)
+                matches.push_back({(mutual ? 4 : 0) + (identity ? 2 : 0) + (subnet ? 1 : 0), a, b});
+        }
+    }
+    std::stable_sort(matches.begin(), matches.end(),
+                     [](const Match& x, const Match& y) { return x.strength > y.strength; });
+
+    const auto endJson = [&links](const End& e)
+    {
+        const json& l = links[e.link];
+        json out = json::object();
+        for (const char* key :
+             {"device", "device_name", "interface", "local_ip", "tunnel", "tunnel_interface", "state", "up", "total"})
+            if (l.contains(key))
+                out[key] = l[key];
+        return out;
+    };
+    const auto claim = [&](End& mine, const End& other)
+    {
+        json& l = links[mine.link];
+        mine.taken = true;
+        l["kind"] = "managed";
+        l["peer_device"] = other.device;
+        l["label"] = nameOf[other.device];
+    };
+    for (const Match& m : matches)
+    {
+        End &a = ends[m.a], &b = ends[m.b];
+        if (a.taken || b.taken)
+            continue;
+        claim(a, b);
+        claim(b, a);
+        ngfw["pairs"].push_back({{"a", endJson(a)}, {"b", endJson(b)}});
+    }
+
+    const auto owners = addressOwners(ngfw["devices"]);
+    for (const End& e : ends)
+    {
+        const auto owner = owners.find(e.peer);
+        if (e.taken || str(links[e.link], "kind") != "managed" || owner == owners.end())
+            continue;
+        ngfw["pairs"].push_back({{"a", endJson(e)},
+                                 {"b", {{"device", owner->second.oid},
+                                        {"device_name", owner->second.name},
+                                        {"interface", owner->second.iface},
+                                        {"local_ip", e.peer},
+                                        {"tunnel", ""},
+                                        {"tunnel_interface", ""},
+                                        {"state", ""}}}});
+    }
+}
+
 // Which end is the hub, decided from the links rather than declared by an operator. Two real
 // deployments have to be told apart and they are mirror images:
 //
@@ -203,7 +348,7 @@ void fitWithin(json& model, std::size_t maxBytes)
         if (model.dump().size() <= maxBytes)
             return;
         for (auto& d : model["ngfw"]["devices"])
-            for (const char* part : {"interfaces", "tunnels", "ike"})
+            for (const char* part : {"interfaces", "tunnels", "ike", "nat"})
             {
                 if (!d.contains(part) || !d[part].contains("list") || d[part]["list"].size() <= keep)
                     continue;

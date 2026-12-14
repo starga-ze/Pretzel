@@ -19,34 +19,43 @@ namespace pz::topologyd::ngfw
 
 // ── Interface role ────────────────────────────────────────────────────────────────────────────
 //
-// What an interface is FOR. PAN-OS does not record this — a firewall has zones and virtual routers,
-// and neither is in the interface document — so it has to be inferred, and the inference has to be
-// honest about being one. Two signals, in order of strength:
+// What an interface is FOR. PAN-OS does not record this, so it is worked out from what is known of
+// the port, strongest first:
 //
-//   1. The address. A public address on a firewall interface is an internet edge in every
-//      deployment worth drawing; RFC1918 is inside. It is an inference, but the reliable one.
-//   2. What terminates on it. An interface named as an IKE gateway's local-address carries site
-//      VPN; one named by a GlobalProtect portal or gateway faces remote users.
+//   1. A public address is an internet edge.
+//   2. A default route leaving by it: this is the way out, whatever its own address is.
+//   3. A site VPN ending on it. A firewall behind an upstream NAT does that on a private address.
+//   4. GlobalProtect listening on it, but only where nothing else leads out. A portal on the inside
+//      address is common, for laptops that are already in the office, and does not turn the LAN port
+//      into an edge.
 //
-// The two disagree more often than they look like they should, and the disagreement is meaningful
-// rather than an error: a firewall behind an upstream NAT terminates its VPN and its GlobalProtect
-// portal on a private address. Forcing that interface to WAN would print an RFC1918 address under an
-// internet-edge label; forcing it to LAN would hide that the outside world arrives there. So it gets
-// its own role. `Edge` means exactly "inside address, externally-reachable services terminate here",
-// which is a thing an operator needs to see and neither of the other two says.
+// 2 to 4 on a private address are `Edge`: outside, with an address the Internet cannot reach. WAN
+// would print an RFC1918 address under an internet-edge label, LAN would hide where traffic leaves.
 //
 // `loopback`/`tunnel` are named by PAN-OS itself and need no inference.
 enum class IfRole
 {
     Wan,        // internet edge — a public address
-    Edge,       // private address, but a VPN or GlobalProtect endpoint terminates here
-    Lan,        // inside — private address, nothing external terminating
+    Edge,       // private address, but on the outside
+    Lan,        // inside
     Loopback,
     Tunnel,
     Unknown,    // no address configured: it is cabled to nothing we can see
 };
 
 const char* ifRoleName(IfRole r);
+
+struct PortUse
+{
+    bool defaultRoute{false};    // a default route leaves by it, in use or standing by
+    bool vpn{false};             // a site VPN ends on it
+    bool globalProtect{false};   // a portal or gateway listens on it
+    bool anotherWayOut{false};   // some other port has a public address or a default route
+};
+
+IfRole interfaceRole(const std::string& name, const std::vector<std::string>& addresses, const PortUse& use);
+
+bool hasPublicAddress(const std::vector<std::string>& addresses);
 
 // True for RFC1918, CGNAT (100.64/10), link-local and loopback ranges — "not routable on the
 // internet", which is the question the WAN/LAN split actually turns on.
@@ -101,6 +110,11 @@ std::string resourcePath(const nlohmann::json& endpoint);
 // elements as lists. An empty object when the body is not a successful XML API answer.
 nlohmann::json fromConfigXml(const std::string& body);
 
+// The part of a cut XML answer that arrived whole: everything up to the last complete <entry>, with
+// the elements around it closed. A list that lost its tail is still most of the list. Empty when no
+// entry is complete.
+std::string wholeEntries(const std::string& cutBody);
+
 // PAN-OS REST wraps everything as {"result":{"entry":[…]}} and collapses a one-element list to an
 // object. Normalised to a list once so no caller has to remember which shape it got.
 nlohmann::json entriesOf(const nlohmann::json& doc);
@@ -154,6 +168,11 @@ struct GpGateway
     std::string localIp;
     bool tunnelMode{false};
     std::vector<std::string> pools;
+    std::string tunnelInterface;
+    // What the app sends into the tunnel. Split tunnelling names the destinations, per group of users;
+    // everything else then leaves from where the user is. One group without it makes it everything.
+    bool everything{true};
+    std::vector<std::string> access;
 };
 
 std::vector<GpGateway> readGpGateways(const nlohmann::json& doc);

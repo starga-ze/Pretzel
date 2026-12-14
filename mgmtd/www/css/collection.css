@@ -97,7 +97,7 @@
 /* Spark — one bar per poll, height by latency, colour by outcome. Bars are drawn at a fixed 4px and
    must stay 4px, or the same rhythm would look different from row to row; a narrower column crops the
    oldest ones (see sparkHtml). */
-.col-spark { display: block; width: 100%; max-width: 116px; height: 26px; }
+.col-spark { display: block; width: 100%; max-width: 118px; height: 26px; }
 .col-spark rect { fill: var(--green); }
 .col-spark rect.bad { fill: var(--red); }
 

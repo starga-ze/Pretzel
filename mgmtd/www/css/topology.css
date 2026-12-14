@@ -280,11 +280,10 @@
 }
 /* A card the pointer is already on brings its mark forward without being aimed at. */
 .topo-end:hover > .topo-det, .topo-half:hover > .topo-det, .topo-plane:hover > .topo-det,
-.topo-ctl:hover > .topo-det, .topo-dest:hover > .topo-det, .topo-acc:hover > .topo-det,
-.topo-fwb:hover > .topo-det { color: var(--tc-ink); }
+.topo-ctl:hover > .topo-det { color: var(--tc-ink); }
 
 /* Cards that hold one need to be its containing block. */
-.topo-end, .topo-half, .topo-plane, .topo-ctl, .topo-dest, .topo-acc, .topo-fwb { position: relative; }
+.topo-end, .topo-half, .topo-plane, .topo-ctl { position: relative; }
 
 /* Nothing special: the control strip's mark floats in its corner exactly as the data-plane frame's
    does, off the same rule and the same offsets. */
@@ -502,9 +501,9 @@
 }
 
 /* Motion off: the picture must still be readable (and reviewable) without animation. */
-.topo-canvas.no-flow .topo-dot { display: none; }
+.topo-canvas.no-flow .topo-links .topo-dot { display: none; }
 @media (prefers-reduced-motion: reduce) {
-  .topo-dot { display: none; }
+  .topo-links .topo-dot { display: none; }
   .topo-node.is-new { animation: none; }
 }
 
@@ -649,9 +648,6 @@
 .topo-stat.is-health .topo-dot { width: 5px; height: 5px; border-radius: 50%; flex: 0 0 auto; }
 
 
-.topo-fw-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--tc-faint); flex: 0 0 auto; }
-.topo-fw-dot.ok  { background: var(--tc-ok); }
-.topo-fw-dot.bad { background: var(--tc-warn); }
 /* ── Endpoint rows, control-plane strip, private split ───────────────────────── */
 .topo-lane-l {
   font-size: 7.5px; font-weight: 800; letter-spacing: .06em; color: var(--tc-faint);
@@ -1020,13 +1016,7 @@
 .topo-deck-btn svg { width: 13px; height: 13px; flex: 0 0 auto; }
 
 /* ── Deck 2: on-premise infrastructure ───────────────────────────────────────
-   A diagram, not a grid. The earlier version was a card grid on the reasoning that lines between
-   tens of firewalls draw a hairball — true, but the lines that matter here do not run between
-   firewalls at all. They run from each firewall to the fabric it attaches to, and grouping them per
-   tenant keeps the count at one line per firewall per fabric however large the estate gets.
-
-   Three columns, reading the same direction as the fabric deck so moving between the decks does not
-   mean relearning the picture: who arrives (left), the box (middle), where it reaches (right). */
+   The estate: a card per firewall. One firewall: what comes in, the box and its ports, where it goes. */
 /* The fabric deck needs its 980px to keep its lanes side by side. This one does not: its columns
    stack on a narrow screen, and inheriting that floor would force a horizontal scrollbar under a
    layout that had already adapted. */
@@ -1056,169 +1046,251 @@
 .topo-search:focus { outline: none; border-color: var(--accent); }
 .topo-deck-h .topo-toggle { font: inherit; font-size: 10.5px; font-weight: 600; }
 
-/* ── Columns ─────────────────────────────────────────────────────────────────
-   The middle column is the one that grows, so it takes the slack; the outer two are sized to their
-   content. `align-items: start` keeps every card at the top of its column — stretched cards would
-   put the link anchors in places that mean nothing. */
-.topo-ncols {
-  position: relative; z-index: 1;
-  display: grid; grid-template-columns: minmax(150px, 190px) minmax(0, 1fr) minmax(200px, 260px);
-  gap: 56px; align-items: start;
+/* ── The estate ──────────────────────────────────────────────────────────────
+   A card per firewall with the facts it is known by, and nothing drawn between them. Both views use
+   the fabric deck's cards at the fabric deck's size. */
+.topo-stage-ngfw {
+  display: flex; flex-direction: column; min-height: 100%; box-sizing: border-box; overflow: clip; container-type: inline-size;
 }
-.topo-ncol { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.topo-ncol.is-fw { gap: 6px; }
-/* A long list of firewalls scrolls past cards that stay, so a line never runs off the screen to find
-   the card it ends at. */
-.topo-ncol.is-access, .topo-ncol.is-dest { position: sticky; top: 8px; }
-.topo-ncol-none {
-  font-size: 11px; color: var(--tc-dim); line-height: 1.5;
-  border: 1px dashed var(--tc-line); border-radius: 8px; padding: 8px 10px;
+/* In the middle of the frame both ways, until there is more than the frame holds. */
+.nf-body { position: relative; z-index: 1; flex: 1 0 auto; display: flex; flex-direction: column; justify-content: center; }
+.nf-body .mono { font-family: var(--font-mono); }
+.nf-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+.nf-card {
+  font: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 7px;
+  width: 248px; max-width: 100%; box-sizing: border-box;
 }
-.topo-ncol-none a, .topo-fwr-i a { color: var(--accent); }
+.nf-card .topo-hd { padding-right: 0; }
+.nf-card:hover { border-color: color-mix(in srgb, var(--topo-tone) 55%, var(--tc-line)); }
+.nf-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.nf-card.is-standby { border-style: dashed; }
+.nf-facts {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 12px;
+  border-top: 1px solid var(--tc-line); border-bottom: 1px solid var(--tc-line); padding: 6px 0; font-size: 10px;
+}
+.nf-k { color: var(--tc-dim); }
+.nf-v { color: var(--tc-ink); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nf-v.mono { font-size: 9.5px; }
+.nf-card .topo-stats { margin: 0; }
+.nf-card .topo-stat b { color: var(--tc-ink); }
+.nf-note { font-size: 9.5px; color: var(--tc-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nf-note.is-warn, .nf-issues .is-warn, .topo-dissues .is-warn { color: var(--tc-warn); }
+.nf-note.is-bad, .nf-issues .is-bad, .topo-dissues .is-bad { color: var(--tc-bad); }
+.nf-none { font-size: 11px; line-height: 1.5; color: var(--tc-dim); margin-top: 8px; }
+.nf-none a { color: var(--accent); }
 
-/* ── The firewall row ────────────────────────────────────────────────────────
-   The figures sit in fixed columns shared with the header above the list, so ten boxes are read down
-   a column rather than one at a time. The state is on the left edge and in the dot; what is wrong is
-   written underneath. */
-.topo-fwb {
-  position: relative;
-  border: 1px solid var(--tc-line); border-left: 3px solid var(--tc-other);
-  border-radius: 9px; background: var(--tc-well); color: var(--tc-ink);
-  transition: border-color var(--tr), background var(--tr);
-}
-.topo-fwb:hover { background: var(--tc-card-hi); }
-.topo-fwb.ok   { border-left-color: var(--tc-ok); }
-.topo-fwb.warn { border-left-color: var(--tc-warn); }
-.topo-fwb.bad  { border-left-color: var(--tc-bad); }
-.topo-fwb > .topo-det { top: 11px; right: 9px; }
+/* ── One firewall ────────────────────────────────────────────────────────────
+   The fabric deck's columns, band, lanes and nodes. It fills the deck up to the height its lanes look
+   right at (--nf-tall, from how many there are) and stands at the top, like the fabric does. */
+.nf-body > .nf-flow { flex: 1 1 auto; max-height: var(--nf-tall); margin-bottom: auto; }
+/* Their own heights first, since a list of tunnels is taller than a card with one figure; the room
+   that is left is shared, so the columns still end on one line. */
+.nf-flow > .topo-col > * { flex: 1 1 auto; min-height: auto; }
+.nf-flow #nf-net { flex: 1 1 auto; }   /* the only card on its side: it stands the full height, as the fabric deck's do */
+.nf-flow .topo-plane { flex: 1 0 auto; }
+.nf-flow .topo-lane { box-sizing: border-box; width: 100%; }
+.nf-flow button.topo-lane, .nf-flow button.topo-chip { font-family: inherit; text-align: left; cursor: pointer; }
+.nf-flow button.topo-lane:hover, .nf-flow button.topo-chip:hover { background: var(--tc-card-hi); }
+.nf-flow button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.nf-flow .topo-lane.is-more { text-align: center; }
+.nf-flow .topo-chips { row-gap: 5px; }
+.nf-st { flex: 0 0 auto; font-size: 9px; color: var(--tc-dim); font-variant-numeric: tabular-nums; }
+.nf-bad, .nf-bad b { color: var(--tc-bad); }
+.nf-issues { display: inline-flex; flex-wrap: wrap; gap: 2px 12px; font-size: 11px; }
 
-.topo-fwr {
-  font: inherit; color: inherit; text-align: left; width: 100%;
-  display: grid; grid-template-columns: minmax(0, 1fr) repeat(4, 60px); align-items: center; gap: 6px;
-  min-height: 42px; padding: 5px 38px 5px 10px;
-  background: none; border: 0; border-radius: 9px; cursor: pointer;
+/* One pipeline for every user, in the order PAN-OS handles a packet: the ports it comes in by stand on
+   the frame's left edge and the ones it leaves by on its right, like the ports on the front of the box;
+   between them the three lookups, as gates the packet goes through. */
+.nf-flow .topo-plane-b { flex: 1 0 auto; display: flex; flex-direction: column; }
+/* The firewall gets the width: the cards either side only say who is there. */
+/* Same outer columns and gutters as the fabric deck (.topo-cols), so flipping between the two decks keeps the cards where the eye left them. */
+/* Two or more regions fill the frame: the height a tall window adds opens up the space between
+   each region's service rows, and the rows keep their own height. A single region does not stretch
+   (three rows a hand's width apart read as something missing): the band keeps its content height at
+   the top of the column, the hand-offs right under the region, and the rest stays as background. */
+.topo-cols:not(.nf-flow) > .topo-col:not(.topo-col-edge):not(.topo-col-dest) { justify-content: flex-start; }
+.topo-cols:not(.nf-flow) .topo-col:has(.topo-plane-b > .topo-zone:nth-child(2)) .topo-pa-zone,
+.topo-cols:not(.nf-flow) .topo-plane:has(.topo-plane-b > .topo-zone:nth-child(2)),
+.topo-cols:not(.nf-flow) .topo-plane-b:has(> .topo-zone:nth-child(2)) { flex: 1 1 auto; }
+.topo-cols:not(.nf-flow) .topo-plane-b:has(> .topo-zone:nth-child(2)) > .topo-zone { flex: 1 1 auto; display: flex; flex-direction: column; }
+.topo-cols:not(.nf-flow) .topo-plane-b:has(> .topo-zone:nth-child(2)) .topo-zone-body { flex: 1 1 auto; justify-content: space-between; }
+.nf-pipe-h { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin: -20px 30px 6px 0; min-height: 20px; }
+.nf-pipe-note { font-size: 9px; color: var(--tc-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; cursor: help; }
+.nf-srcs { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--tc-line); border-radius: 999px; background: var(--tc-well); }
+.nf-src {
+  font: inherit; font-size: 9.5px; font-weight: 600; color: var(--tc-dim); cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 0; border-radius: 999px; background: none;
 }
-.topo-fwr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.topo-fwr-head {
-  min-height: 0; padding-top: 0; padding-bottom: 0; cursor: default;
-  border-left: 3px solid transparent;
-  font-size: 10px; font-weight: 600; color: var(--tc-dim);
-}
-.topo-fwr-head span:not(:first-child) { text-align: right; }
+.nf-src { --topo-tone: var(--tc-dim); }
+.nf-src:hover { color: var(--tc-ink); }
+.nf-src:disabled { opacity: .35; cursor: default; }
+.nf-src:disabled:hover { color: var(--tc-dim); }
+.nf-src.on { color: var(--tc-ink); background: color-mix(in srgb, var(--topo-tone) 22%, var(--tc-card)); }
+.nf-src:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-.topo-fwr-id { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.topo-fwr-x { min-width: 0; }
-.topo-fwr-n { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.topo-fwb-nm {
-  font-size: 12px; font-weight: 700; min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.nf-pipe {
+  flex: 1 0 auto; display: grid; grid-template-rows: auto 1fr;
+  grid-template-columns: minmax(128px, 1.2fr) minmax(112px, 1fr) minmax(112px, 1fr) minmax(112px, 1fr) minmax(128px, 1.2fr);
+  column-gap: clamp(22px, 4cqw, 72px); margin: 0 -10px;
 }
-.topo-fwr-s {
-  display: block; font-size: 10px; color: var(--tc-dim); margin-top: 1px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.nf-stage { display: flex; align-items: center; gap: 6px; padding: 0 0 8px; min-width: 0; border-bottom: 1px dashed var(--tc-line); }
+.nf-stage.is-in { padding-left: 10px; }
+.nf-stage.is-out { justify-content: flex-end; padding-right: 10px; }
+.nf-stage-n {
+  flex: 0 0 auto; width: 15px; height: 15px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 8.5px; font-weight: 800; color: var(--tc-card); background: color-mix(in srgb, var(--tc-dim) 80%, transparent);
 }
-.topo-fwr-m { font-size: 11.5px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.topo-fwr-m.is-warn { color: var(--tc-warn); }
+.nf-stage-t { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.nf-stage-t b { font-size: 8.5px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--tc-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nf-stage-t em { font-size: 8.5px; font-style: normal; color: var(--tc-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.topo-fwb .topo-fw-dot { width: 8px; height: 8px; }
-.topo-fwb .topo-fw-dot.warn { background: var(--tc-warn); }
-.topo-fwb .topo-fw-dot.bad { background: var(--tc-bad); }
-
-.topo-fwr-i {
-  display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 0 12px 7px 28px;
-  font-size: 10.5px; color: var(--tc-dim);
+.nf-col { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; padding: 14px 0; min-width: 0; }
+/* A zone on a rail: the ports in it, under the name the security policy is written against. */
+.nf-zone {
+  box-sizing: border-box; width: 100%; max-width: 164px; display: flex; flex-direction: column; gap: 6px;
+  padding: 16px 6px 6px; position: relative; border-radius: 8px;
+  border: 1px dashed color-mix(in srgb, var(--tc-dim) 40%, transparent);
+  background: color-mix(in srgb, var(--tc-well) 55%, transparent); transition: opacity var(--tr), border-color var(--tr);
 }
-.topo-fwr-i .is-bad, .topo-dissues .is-bad { color: var(--tc-bad); }
-.topo-fwr-i .is-warn, .topo-dissues .is-warn { color: var(--tc-warn); }
-
-.topo-ha-tag { font-size: 10px; font-weight: 500; color: var(--tc-dim); flex: 0 0 auto; text-transform: capitalize; }
-.topo-hub-tag {
-  font-size: 9px; font-weight: 700; color: var(--tc-bg); background: var(--tc-sc);
-  border-radius: 999px; padding: 1px 7px; flex: 0 0 auto;
+.nf-col.is-in .nf-zone { border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; padding-left: 0; }
+.nf-col.is-out .nf-zone { border-right: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; padding-right: 0; align-items: flex-end; }
+.nf-zone-h {
+  position: absolute; top: 3px; left: 8px; right: 8px; display: flex; gap: 4px; align-items: baseline;
+  font-size: 9px; font-weight: 700; color: var(--tc-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.nf-col.is-out .nf-zone-h { justify-content: flex-end; }
+.nf-zone-h span { font-size: 7.5px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--tc-faint); }
+.nf-zone.is-off { border-color: color-mix(in srgb, var(--tc-dim) 15%, transparent); }
+.nf-zone.is-off .nf-zone-h { opacity: .35; }
+.nf-col.is-in { align-items: flex-start; }
+.nf-col.is-out { align-items: flex-end; }
+.nf-pipe .topo-node { box-sizing: border-box; width: 100%; max-width: 150px; padding: 5px 8px; transition: opacity var(--tr), transform var(--tr), background var(--tr); }
+.nf-pipe .topo-node-ip, .nf-pipe .topo-node-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nf-pipe .topo-node.is-down .topo-node-sub { color: var(--tc-bad); }
+.nf-pipe .topo-node.is-off { opacity: .18; }
+.nf-pipe .nf-zone .topo-node { max-width: none; }
 
-/* Two boxes that are one firewall as far as traffic goes. */
-.topo-hap {
-  display: flex; flex-direction: column; gap: 4px;
-  border: 1px solid var(--tc-line); border-radius: 12px; padding: 4px; margin: 0 -5px;
-}
-.topo-hap-t { font-size: 10px; font-weight: 600; color: var(--tc-dim); padding: 1px 8px 0; }
-/* The standby member, and a box that stopped answering: its figures are not traffic now. */
-.topo-fwb.is-quiet .topo-fwr-m { opacity: .5; }
+/* A port: a jack set into the frame's edge, its solid side the side of the box it is on. */
+.nf-port { border-radius: 4px; }
+.nf-port.is-in  { border-left: 4px solid var(--topo-tone); border-top-left-radius: 2px; border-bottom-left-radius: 2px; }
+.nf-port.is-out { border-right: 4px solid var(--topo-tone); border-top-right-radius: 2px; border-bottom-right-radius: 2px; text-align: right; }
+.nf-port.is-out.nf-gate { grid-template-columns: minmax(0, 1fr) 15px; }
+.nf-port.is-out.nf-gate .nf-ic { grid-column: 2; grid-row: 1 / span 2; }
+.nf-port.is-out.nf-gate .topo-node-ip, .nf-port.is-out.nf-gate .topo-node-sub { grid-column: 1; }
 
-/* ── Interfaces ──────────────────────────────────────────────────────────────
-   The box's two sides, one to a column. */
-.topo-fwb-ports {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 2px 12px 11px 28px;
-}
-.topo-fwb-side { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.topo-fwb-side-t { font-size: 10px; font-weight: 600; color: var(--tc-dim); margin-bottom: 1px; }
-.topo-fwb > .topo-ncol-none { margin: 0 12px 10px 28px; }
+/* A lookup: an icon that says what it decides, then what it decided. */
+.nf-gate { display: grid; grid-template-columns: 15px minmax(0, 1fr); column-gap: 7px; align-items: center; border-radius: 999px; padding-left: 9px; }
+.nf-gate.is-policy { border-width: 1.5px; }
+.nf-gate.is-policy .topo-node-ip { font-family: inherit; font-weight: 700; font-size: 9.5px; letter-spacing: 0; }
+.nf-gate.is-nat.is-none { border-style: dashed; background: transparent; }
+.nf-gate.is-nat.is-none .topo-node-ip { color: var(--tc-dim); font-family: inherit; }
+.nf-flow .nf-pol { display: grid; grid-template-columns: 15px minmax(0, 1fr); column-gap: 7px; align-items: center; }
+.nf-ic { grid-row: 1 / span 2; width: 15px; height: 15px; fill: none; stroke: var(--topo-tone); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.nf-flow .topo-half { min-height: 62px; min-width: 0; }
+.nf-ends { margin-top: 5px; }
+.nf-spare { margin-top: 7px; }
+.nf-spare a { color: var(--accent); }
 
-.topo-port {
-  display: flex; align-items: center; gap: 6px; min-width: 0;
-  border: 1px solid var(--tc-line); border-left: 2px solid var(--tc-faint); border-radius: 5px;
-  padding: 3px 7px; background: var(--tc-card); font-size: 10.5px;
-}
-.topo-port-n { font-weight: 600; color: var(--tc-ink); white-space: nowrap; }
-.topo-port-z { color: var(--tc-dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.topo-port-ip {
-  font-size: 10px; color: var(--tc-dim); margin-left: auto; min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.topo-port.role-wan      { border-left-color: var(--tc-rn); }
-.topo-port.role-edge     { border-left-color: var(--tc-portal); }
-.topo-port.role-lan      { border-left-color: var(--tc-ok); }
-.topo-port.role-loopback { border-left-color: var(--tc-swg); }
-.topo-port.is-down { opacity: .55; }
-.topo-port.is-empty { color: var(--tc-faint); border-style: dashed; }
+.topo-link.kind-partial { stroke: var(--tc-warn); stroke-width: 1.7; opacity: .8; }
+.topo-links .topo-dot.kind-partial { fill: var(--tc-warn); }
+.topo-links .topo-link.is-dimmed, .topo-links .topo-dot.is-dimmed { opacity: .08; }
 
-.topo-port-b { font-size: 9px; font-weight: 700; border-radius: 3px; padding: 0 4px; flex: 0 0 auto; }
-.topo-port-b.b-vpn { color: var(--tc-bg); background: var(--tc-sc); }
-.topo-port-b.b-gp  { color: var(--tc-bg); background: var(--tc-gw); }
-
-.topo-more-n { font-size: 10px; color: var(--tc-dim); padding: 1px 2px; }
-
-/* ── Access edge and destinations ────────────────────────────────────────────
-   The two outer columns share a shape on purpose: both are "somewhere the traffic is", and the
-   middle column is the only thing on the deck that is a device. */
-.topo-acc, .topo-dest {
-  border: 1px solid var(--tc-line); border-radius: 10px; overflow: hidden;
-  background: var(--tc-well);
+/* ── The zone view ───────────────────────────────────────────────────────────
+   Inside zones on the left rail, outside zones on the right, a gate per zone pair between them. */
+.nf-zv {
+  flex: 1 0 auto; display: grid; grid-template-rows: 1fr;
+  grid-template-columns: minmax(170px, 0.9fr) minmax(240px, 1.2fr) minmax(170px, 0.9fr);
+  column-gap: clamp(64px, 9cqw, 160px); margin: 0 -10px;
 }
-.topo-acc-h, .topo-dest-h {
-  display: flex; align-items: center; gap: 8px; padding: 8px 36px 8px 10px; min-height: 36px;
-  border-bottom: 1px solid var(--tc-line);
+.nf-zv-h {
+  font-size: 8.5px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--tc-dim);
+  padding-bottom: 7px; border-bottom: 1px dashed var(--tc-line); text-align: center;
 }
-.topo-acc-ic, .topo-dest-ic { display: flex; flex: 0 0 auto; }
-.topo-acc-ic svg, .topo-dest-ic svg {
-  width: 15px; height: 15px; fill: none; stroke: var(--tc-dim);
-  stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
-}
-.topo-dest-x { min-width: 0; }
-.topo-acc-t, .topo-dest-t { display: block; font-size: 11.5px; font-weight: 700; color: var(--tc-ink); }
-.topo-dest-sub {
-  display: block; font-size: 10px; color: var(--tc-dim);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
+.nf-zv-h.is-left { text-align: left; padding-left: 10px; }
+.nf-zv-h.is-right { text-align: right; padding-right: 10px; }
+.nf-rail { display: flex; flex-direction: column; justify-content: space-evenly; gap: 22px; padding: 18px 0; min-width: 0; }
+.nf-rail.is-right { align-items: flex-end; }
+.nf-rail .nf-zone { max-width: 210px; }
+.nf-rail.is-left .nf-zone { border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; padding-left: 0; }
+.nf-rail.is-right .nf-zone { border-right: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; padding-right: 0; align-items: flex-end; }
+.nf-rail.is-right .nf-zone-h { justify-content: flex-end; }
+.nf-rail .topo-node { box-sizing: border-box; width: 100%; padding: 5px 8px; transition: opacity var(--tr); }
+.nf-rail .topo-node-ip, .nf-rail .topo-node-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nf-rail .topo-node.is-down .topo-node-sub { color: var(--tc-bad); }
+#nf-dp .topo-node.is-off { opacity: .16; }
 
-.topo-acc-b, .topo-dest-b { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; }
-.topo-acc-f, .topo-dest-f { font-size: 10px; color: var(--tc-dim); padding: 5px 10px 7px; border-top: 1px solid var(--tc-line); }
-
-.topo-acc-r, .topo-dest-r { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 10.5px; }
-.topo-dest-k { font-size: 9.5px; font-weight: 700; color: var(--tc-dim); flex: 0 0 auto; }
-.topo-dest-r.kind-sc .topo-dest-k { color: var(--tc-sc); }
-.topo-dest-r.kind-rn .topo-dest-k { color: var(--tc-rn); }
-.topo-acc-nm, .topo-dest-nm {
-  color: var(--tc-ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.nf-gates { display: flex; flex-direction: column; justify-content: space-evenly; align-items: stretch; gap: 12px; padding: 18px 0; min-width: 0; }
+.nf-gw-sec {
+  font-size: 7.5px; font-weight: 800; letter-spacing: .16em; text-transform: uppercase; color: var(--tc-faint);
+  text-align: center; margin-top: 4px;
 }
-.topo-acc-x, .topo-dest-rg { font-size: 10px; color: var(--tc-dim); margin-left: auto; flex: 0 0 auto; font-variant-numeric: tabular-nums; }
-.topo-dest-r .topo-dot { width: 6px; height: 6px; margin-left: auto; }
-.topo-dest-rg + .topo-dot { margin-left: 0; }
+.nf-gw {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 9px;
+  align-items: center; width: 100%; max-width: 320px; align-self: center; box-sizing: border-box;
+  padding: 8px 12px; border-radius: 999px; border-width: 1.5px;
+}
+.nf-gw .nf-ic { grid-row: 1; }
+.nf-gw-sep { height: 10px; flex: 0 0 auto; }
+.nf-gw-z { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 11px; white-space: nowrap; overflow: hidden; }
+.nf-gw-z b { font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
+.nf-gw-z i { font-style: normal; color: var(--topo-tone); font-weight: 800; }
+.nf-gw-r { grid-column: 2; font-size: 8.5px; color: var(--tc-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.nf-gw-r em { font-style: normal; color: var(--tc-faint); }
+.nf-gw-n { grid-column: 3; grid-row: 1; display: flex; align-items: center; gap: 4px; }
+.nf-nat {
+  font-family: var(--font-mono); font-size: 8.5px; font-weight: 600; padding: 1px 6px; border-radius: 4px; white-space: nowrap;
+  color: var(--tc-ink); background: color-mix(in srgb, var(--tc-sc) 22%, transparent); border: 1px solid color-mix(in srgb, var(--tc-sc) 45%, transparent);
+}
+.nf-nat.is-dnat { background: color-mix(in srgb, var(--tc-swg) 20%, transparent); border-color: color-mix(in srgb, var(--tc-swg) 45%, transparent); }
+.nf-nat.is-none { font-family: inherit; color: var(--tc-dim); background: none; border-style: dashed; border-color: var(--tc-line); }
+.topo-link.kind-attach { stroke: var(--tc-dim); stroke-width: 1.2; opacity: .35; }
 
-/* The tenant every firewall attaches to. Promoting it is the star: the picture says "this is the
-   centre" before any line is followed. */
-.topo-dest.is-hub { border-color: var(--tc-sc); box-shadow: 0 0 0 1px color-mix(in srgb, var(--tc-sc) 25%, transparent); }
+/* An interface on a rail: one line — icon, name, state. Its coloured edge is the side the cable
+   leaves the box by, so the rails read as the two faces of one firewall. */
+.nf-if {
+  font: inherit; cursor: pointer; box-sizing: border-box; width: 100%; min-width: 0;
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) 7px; grid-template-rows: auto auto; align-items: center;
+  column-gap: 8px; row-gap: 2px; padding: 7px 10px; border-radius: 7px; color: var(--tc-ink); text-align: left;
+  border: 1px solid color-mix(in srgb, var(--topo-tone) 32%, var(--tc-line));
+  background: linear-gradient(90deg, color-mix(in srgb, var(--topo-tone) 16%, var(--tc-well)), color-mix(in srgb, var(--topo-tone) 6%, var(--tc-well)));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 5%, transparent);
+  transition: opacity var(--tr), border-color var(--tr), transform var(--tr), background var(--tr);
+}
+.nf-if.is-left  { border-left: 3px solid var(--topo-tone); border-top-left-radius: 3px; border-bottom-left-radius: 3px; }
+.nf-if.is-right {
+  border-right: 3px solid var(--topo-tone); border-top-right-radius: 3px; border-bottom-right-radius: 3px;
+  grid-template-columns: 7px minmax(0, 1fr) 15px; text-align: right;
+  background: linear-gradient(270deg, color-mix(in srgb, var(--topo-tone) 16%, var(--tc-well)), color-mix(in srgb, var(--topo-tone) 6%, var(--tc-well)));
+}
+.nf-if.is-right .nf-if-ic { grid-column: 3; grid-row: 1 / span 2; }
+.nf-if.is-right .nf-if-nm { grid-column: 2; grid-row: 1; }
+.nf-if.is-right .nf-if-st { grid-column: 1; grid-row: 1; }
+.nf-if .nf-if-ic { grid-row: 1 / span 2; }
+.nf-if-info {
+  grid-column: 2; grid-row: 2; min-width: 0; font-size: 8.5px; color: var(--tc-dim);
+  font-family: var(--font-mono); letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.nf-if.is-down .nf-if-info { color: var(--tc-bad); }
+.nf-if:hover { border-color: color-mix(in srgb, var(--topo-tone) 65%, var(--tc-line)); transform: translateY(-1px); }
+.nf-if:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.nf-if-ic { width: 15px; height: 15px; fill: none; stroke: var(--topo-tone); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.nf-if-nm { min-width: 0; font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nf-if-nm em { font-style: normal; color: var(--tc-dim); }
+.nf-if-st { width: 7px; height: 7px; border-radius: 50%; background: var(--tc-ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--tc-ok) 22%, transparent); }
+.nf-if.is-down .nf-if-st { background: var(--tc-bad); box-shadow: 0 0 0 2px color-mix(in srgb, var(--tc-bad) 25%, transparent); }
+.nf-if.is-standby { border-style: dashed; }
+.nf-if.is-standby .nf-if-st { background: var(--tc-pending); box-shadow: none; }
+.nf-if.is-down .nf-if-nm { color: color-mix(in srgb, var(--tc-bad) 70%, var(--tc-ink)); }
+#nf-dp .nf-if.is-off { opacity: .2; }
+.nf-rail .nf-zone { gap: 8px; padding-top: 18px; }
+
+/* A group with no zone: said in the warning colour, since a policy cannot be written for it. */
+.nf-zone.is-none { border-color: color-mix(in srgb, var(--tc-warn) 45%, transparent); }
+.nf-zone-h.is-none { color: var(--tc-warn); cursor: help; pointer-events: auto; }
+
+/* ── Moving between the two ──────────────────────────────────────────────────*/
+.nf-ghost { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.nf-box, .nf-card { z-index: 1; }
 
 /* ── Drawer additions ────────────────────────────────────────────────────────
    The peer column the tunnel table could never fill before the IKE gateways were collected. */
@@ -1239,31 +1311,28 @@
 .topo-rl.role-lan { color: var(--tc-ok); border-color: var(--tc-ok); }
 
 /* Arriving on the deck, the estate resolves in rather than appearing all at once. */
-.topo-deck.is-entering .topo-fwb,
-.topo-deck.is-entering .topo-dest,
-.topo-deck.is-entering .topo-acc {
+.topo-deck.is-entering .nf-card {
   animation: topoFwIn .4s cubic-bezier(.34, 1.1, .5, 1) both;
 }
 @keyframes topoFwIn { from { opacity: 0; transform: translateY(6px) scale(.97); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   .topo-deck, .topo-decks, .topo-viewport { transition: none; }
-  .topo-deck.is-entering .topo-fwb,
-  .topo-deck.is-entering .topo-dest,
-  .topo-deck.is-entering .topo-acc { animation: none; }
+  .topo-deck.is-entering .nf-card { animation: none; }
 }
 
-/* A laptop with the sidebar open: the room comes out of the gaps and the cards, not the figures. */
-@media (max-width: 1400px) {
-  .topo-ncols { grid-template-columns: 160px minmax(0, 1fr) 210px; gap: 40px; }
+/* By the width of the deck rather than of the window: the sidebar takes its share of that. The room
+   comes out of the gaps first. */
+@container (max-width: 1180px) {
+  .nf-flow { --topo-side: 186px; gap: 26px; }
+  .nf-pipe { column-gap: 16px; }
+  .nf-stage-t em { display: none; }
 }
 
-/* Below this the three columns stop being three columns. The middle one keeps the width — it holds
-   the devices — and the outer two stack above and below it, which preserves the reading order. */
-@media (max-width: 1000px) {
-  .topo-ncols { grid-template-columns: 1fr; gap: 14px; }
-  .topo-ncol.is-fw { order: -1; }
-  .topo-ncol.is-access, .topo-ncol.is-dest { position: static; }
-  .topo-stage-ngfw .topo-links { display: none; }
+/* Below this the columns stop being columns, and a line has nothing left to cross. */
+@container (max-width: 880px) {
+  .nf-flow { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; gap: 12px; }
+  .nf-body > .nf-flow { max-height: none; }
+  #ngfwLinks { display: none; }
 }
 
 /* ── ZTNA lane ───────────────────────────────────────────────────────────────
@@ -1294,6 +1363,7 @@
 .topo-dtable td { overflow-wrap: anywhere; vertical-align: top; }
 .topo-dtable td:first-child .topo-dot { margin-top: 1px; }
 .topo-dtable .mono { font-family: var(--font-mono); font-size: 10.5px; }
+.topo-sub-z { color: var(--text-muted); font-size: 10px; }
 .topo-dtable .topo-sub { color: var(--text-muted); font-size: 9.5px; }
 .topo-none { color: var(--text-muted); opacity: .65; }
 .topo-none-block {
@@ -1354,3 +1424,54 @@
 
 
 
+
+/* ── Rules view ────────────────────────────────────────────────────────────────
+   Opened from a gate: the firewall's rulebases in their order, what this zone pair meets lit and
+   the rest faded. Built on the app's .modal, so it is the same dialog as everywhere else. */
+.nfr-overlay { --nfr-hit: #f59e0b; }
+.modal.nfr { width: min(1560px, 97vw); max-width: 97vw; max-height: 88vh; }
+.nfr-h { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.nfr-ic { width: 16px; height: 16px; align-self: center; fill: none; stroke: var(--nfr-hit); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.nfr-zones { font-size: 15px; font-weight: 800; }
+.nfr-zones i { font-style: normal; color: var(--nfr-hit); margin: 0 4px; }
+.nfr-fw { font-size: 12px; color: var(--text-muted); }
+.nfr-tabs { display: flex; gap: 4px; padding: 10px 20px 0; border-bottom: 1px solid var(--border); }
+.nfr-tab {
+  font: inherit; font-size: 12px; font-weight: 700; color: var(--text-muted); cursor: pointer;
+  border: 0; background: none; padding: 8px 12px; border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.nfr-tab:hover { color: var(--text); }
+.nfr-tab.on { color: var(--text); border-bottom-color: var(--nfr-hit); }
+.nfr-tab em { font-style: normal; font-weight: 600; font-size: 11px; margin-left: 4px; padding: 1px 6px; border-radius: 999px;
+  background: color-mix(in srgb, var(--nfr-hit) 16%, transparent); color: var(--nfr-hit); }
+.nfr-tab em.is-none { background: var(--surface-2); color: var(--text-muted); }
+.nfr-body { padding: 0; overflow-x: hidden; }
+/* Fixed layout: the columns share the dialog's width and long values wrap inside them, so the
+   table never runs past its right edge. Only the rule list scrolls, and only downwards. */
+.nfr-t { width: 100%; border-collapse: collapse; font-size: 11.5px; table-layout: fixed; }
+.nfr-t td, .nfr-t th { overflow-wrap: anywhere; }
+.nfr-t th {
+  position: sticky; top: 0; z-index: 1; background: var(--surface); text-align: left; font-size: 10px; font-weight: 700;
+  letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted); padding: 9px 10px; border-bottom: 1px solid var(--border);
+}
+.nfr-t td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; line-height: 1.5; }
+.nfr-t .nfr-n { width: 34px; color: var(--text-muted); text-align: right; padding-right: 6px; }
+.nfr-t th:nth-child(2) { width: 17%; }
+.nfr-t tr.is-dim { opacity: .32; }
+.nfr-t tr.is-hit td { background: color-mix(in srgb, var(--nfr-hit) 7%, transparent); }
+.nfr-t tr.is-hit td:first-child { box-shadow: inset 3px 0 0 var(--nfr-hit); }
+.nfr-t tr.is-applied td { background: color-mix(in srgb, var(--nfr-hit) 15%, transparent); }
+.nfr-t .mono { font-family: var(--mono, ui-monospace, monospace); font-size: 11px; }
+.nfr-any { color: var(--text-muted); font-style: italic; }
+.nfr-more { color: var(--text-muted); font-size: 10.5px; }
+.nfr-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 9.5px; font-weight: 700;
+  background: var(--surface-2); color: var(--text-muted); vertical-align: 1px; }
+.nfr-tag.is-applied { background: var(--nfr-hit); color: #1a1205; }
+.nfr-tag.is-off { color: var(--red, #ef4444); }
+.nfr-act { font-weight: 700; text-transform: lowercase; }
+.nfr-act.is-allow { color: var(--green, #22c55e); }
+.nfr-act.is-deny { color: var(--red, #ef4444); }
+.nfr-x { font-size: 9.5px; font-weight: 800; letter-spacing: .04em; color: var(--text-muted); }
+.nfr-empty { padding: 28px 20px; font-size: 12.5px; color: var(--text-muted); line-height: 1.7; }
+.nfr-empty a { color: var(--orange, #f97316); }
+.nfr-cut { padding: 10px 20px; font-size: 11px; color: var(--text-muted); }

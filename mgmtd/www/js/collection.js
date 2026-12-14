@@ -504,10 +504,10 @@
     deviceRanks = new Map(order.map((g, i) => [g.k, i]));
   }
 
+  // Out of the same polls the bars draw, the newest SPARK_POINTS, so the figure and the bars agree.
   function endpointCell(s) {
-    const w = s.window || {};
-    const total = Number(w.total) || 0;
-    const sub = [(s.api_type || '').toUpperCase(), total ? `${Number(w.ok) || 0}/${total} ok` : '']
+    const pts = s.spark || [];
+    const sub = [(s.api_type || '').toUpperCase(), pts.length ? `${pts.filter(p => p.ok).length}/${pts.length} ok` : '']
       .filter(Boolean).join(' · ');
     return (s.endpoint_path
       ? `<div class="cell-clip" title="${esc(s.endpoint_path)}">${esc(s.endpoint_path)}</div>`
@@ -640,12 +640,13 @@
   // leaves the track empty behind it, which is the honest picture. A column dragged narrower crops the
   // oldest bars ("slice", anchored right) instead of squeezing them all.
   const BAR_W = 4, BAR_GAP = 2;
+  const SPARK_POINTS = 20;   // the newest polls the overview sends per stream (kSparkPoints)
 
   function sparkHtml(s) {
     const pts = s.spark || [];
     if (!pts.length) return '<span class="muted">no polls yet</span>';
 
-    const W = 116, H = 26;
+    const W = SPARK_POINTS * (BAR_W + BAR_GAP) - BAR_GAP, H = 26;
     const step = BAR_W + BAR_GAP;
     const fit = Math.max(1, Math.floor((W + BAR_GAP) / step));
     const shown = pts.slice(-fit);                       // newest survive a long history
@@ -662,7 +663,7 @@
                ><title>${esc(title)}</title></rect>`;
     }).join('');
 
-    const title = `${pts.length} poll${pts.length === 1 ? '' : 's'} in the last ${state.windowHours}h`
+    const title = `Last ${pts.length} poll${pts.length === 1 ? '' : 's'}`
       + ` · tallest bar = ${max} ms`;
     return `<svg class="col-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMaxYMid slice"><title>${esc(title)}</title>${bars}</svg>`;
   }
@@ -799,7 +800,7 @@
          <dt>HTTP status</dt><dd>${last.http_status != null ? last.http_status : '<span class="col-null">no reply</span>'}</dd>
          <dt>Latency</dt><dd>${last.latency_ms != null ? last.latency_ms + ' ms' : '—'}</dd>
          <dt>Size</dt><dd>${last.bytes != null ? fmtBytes(last.bytes) : '—'}${
-           last.truncated ? ' <span class="col-state stale">— stored copy was cut at the 64 KB cap</span>' : ''}</dd>
+           last.truncated ? ' <span class="col-state stale">— stored copy was cut at the 512 KB cap</span>' : ''}</dd>
        </dl>` : ''}`;
   }
 
@@ -919,7 +920,7 @@
          <button class="col-btn" id="colCopy" type="button">Copy</button>
          <button class="col-btn" id="colDownload" type="button">Download</button>
          <span class="col-stamp">${esc(fmtTs(m.at))} · ${m.bytes != null ? esc(fmtBytes(m.bytes)) : '—'}${
-           m.truncated ? ' · cut at the 64 KB cap' : ''}${failed}${
+           m.truncated ? ' · cut at the 512 KB cap' : ''}${failed}${
            pretty ? ` · ${pretty.kind}, reflowed` : ''}</span>
        </div>
        <pre class="col-raw" id="colRaw">${esc(shown)}</pre>`;

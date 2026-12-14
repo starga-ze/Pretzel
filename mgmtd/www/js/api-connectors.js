@@ -29,6 +29,7 @@
   let deployed = [];
   let editIdx = null;
   let draftOid = null;
+  let draftItems = [];   // the open editor's endpoints; the endpoint window edits them as one set
 
   // ── Model ────────────────────────────────────────────────────────────────────
   function normalizeItem(i) {
@@ -108,6 +109,15 @@
       window.NMS.draft.clear(DRAFT_KEY);
     },
   });
+
+  // "5m", "1h", and "90s" where no larger unit divides it. An interval is never rounded: the figure
+  // here is the one the collector runs on.
+  function shortInterval(sec) {
+    for (const [size, unit] of [[86400, 'd'], [3600, 'h'], [60, 'm']]) {
+      if (sec >= size && sec % size === 0) return sec / size + unit;
+    }
+    return sec + 's';
+  }
 
   // ── Reference resolution ─────────────────────────────────────────────────────
   const objects = () => (window.NMS.devices && window.NMS.devices.list()) || [];
@@ -194,7 +204,7 @@
     const label = name ? esc(name) : `${esc(i.endpoint)} (missing)`;
     return `<div class="epc-row">`
          + `<span class="epc-name">${label}</span>`
-         + `<span class="epc-int">${esc(i.poll_interval_sec)}s</span>`
+         + `<span class="epc-int">${shortInterval(i.poll_interval_sec)}</span>`
          + `<span class="epc-en${i.enabled ? '' : ' off'}">${i.enabled ? 'Enabled' : 'Disabled'}</span>`
          + `</div>`;
   }
@@ -366,83 +376,52 @@
         </div>
         <div class="slideover-body" id="acBody"></div>
         <div class="slideover-foot" id="acFoot"></div>
-      </aside>`;
+      </aside>
+      <div class="cm-overlay ep-overlay" id="acEpOverlay"></div>`;
 
     wire();
   }
 
   // ── Editor ───────────────────────────────────────────────────────────────────
-  // No gated sequence: a connector is a schedule, and each row's API TEST proves that row
-  // end-to-end (credential exchanged, then the endpoint called) whenever the operator wants to
-  // check. Saving a schedule that has not been tested is allowed — an untested connector simply
-  // reports its failures at collection time, which is where they would surface anyway.
+  // No gated sequence: a connector is a schedule, and an endpoint's Test proves that one end-to-end
+  // (credential exchanged, then the endpoint called) whenever the operator wants to check. Saving a
+  // schedule that has not been tested is allowed — an untested connector simply reports its failures
+  // at collection time, which is where they would surface anyway.
+
   // Only endpoints written for this connector's device type are offered. An endpoint carries its
   // own vendor — a SASE one names a cloud host and authenticates with a bearer token — so pairing
   // one with a firewall would schedule a call that cannot work, and the failure would only surface
   // at collection time as an unexplained sample.
-  function endpointOptsFor(deviceType, selected) {
-    const usable = endpointList().filter(e => (e.device_type || 'ngfw') === (deviceType || 'ngfw'));
-    if (!usable.length) {
-      return `<option value="">— no ${esc((deviceType || 'ngfw').toUpperCase())} endpoint defined —</option>`;
-    }
-    return (selected ? [] : ['<option value="">— select an endpoint —</option>']).concat(
-      usable.map(e => `<option value="${esc(e.oid)}" ${selected === e.oid ? 'selected' : ''}>${esc(e.name)}</option>`)
-    ).join('');
+  const usableEndpoints = (deviceType) => endpointList()
+    .filter(e => (e.device_type || 'ngfw') === deviceType)
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+
+  const selectedDevice = (body) => objectByOid(body.querySelector('[data-devsel]')?.value);
+
+  // The draft's endpoints the chosen device can be asked for. The rest stay in the draft until it is
+  // saved, so picking the wrong device and then the right one again loses nothing.
+  function itemsFor(device) {
+    if (!device) return draftItems;
+    const usable = new Set(usableEndpoints(device.device_type || 'ngfw').map(e => e.oid));
+    return draftItems.filter(i => usable.has(i.endpoint));
   }
 
-  // The device type currently chosen in the open editor — what the endpoint list is filtered by.
-  const selectedDeviceType = (body) =>
-    (objectByOid(body.querySelector('[data-devsel]')?.value) || {}).device_type || 'ngfw';
+  // What the connector will collect, read-only: choosing and scheduling happen in their own window.
+  function paintItems(body) {
+    const device = selectedDevice(body);
+    const items = itemsFor(device);
+    const btn = body.querySelector('#acItemPick');
 
-  // Re-offer every item's endpoints after the device changes. A selection that is still valid for
-  // the new device is kept; one that is not is cleared rather than silently left pointing at an
-  // endpoint this device cannot call.
-  function refreshItemEndpoints(body) {
-    const deviceType = selectedDeviceType(body);
-    body.querySelectorAll('#acItemList .item-row').forEach(row => {
-      const sel = row.querySelector('[data-i="endpoint"]');
-      if (!sel) return;
-      const keep = endpointList().some(e => e.oid === sel.value && (e.device_type || 'ngfw') === deviceType)
-        ? sel.value : '';
-      const wrap = sel.closest('.cs');
-      sel.innerHTML = endpointOptsFor(deviceType, keep);
-      sel.value = keep;
-      sel.dispatchEvent(new Event('change', { bubbles: true }));   // resync the themed label + path
-      if (!wrap) window.NMS.utils.enhanceSelect(sel);
-    });
-  }
-
-  function itemRow(i, deviceType) {
-    const opts = endpointOptsFor(deviceType, i.endpoint);
-
-    return `<div class="item-row">
-        <div class="item-top">
-          <select data-i="endpoint">${opts}</select>
-          <button class="icon-btn danger" data-item-del type="button" title="Remove endpoint">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-          </button>
-        </div>
-        <div class="item-ctl">
-          <label class="item-int-wrap" title="Poll interval in seconds">
-            <span>Every</span>
-            <input data-i="poll_interval_sec" class="item-int" value="${esc(i.poll_interval_sec)}"
-                   placeholder="${DEFAULT_INTERVAL_SEC}"/>
-            <span>sec</span>
-          </label>
-          <label class="item-en" title="Enable collection of this endpoint">
-            <!-- .tgl is the console's own switch. It was defined in main.css and used nowhere, so
-                 every on/off in the app was still an operating-system checkbox. -->
-            <span class="tgl"><input type="checkbox" data-i="enabled" ${i.enabled ? 'checked' : ''}/>
-              <span class="tgl-track"></span></span>
-            <span>Enable</span>
-          </label>
-          <span class="item-ctl-spacer"></span>
-          <button class="btn-sm" data-item-test type="button"
-                  title="Exchange the credential for a key and call this endpoint">API TEST</button>
-        </div>
-        <div class="item-path">${esc(endpointPath(i.endpoint) || '—')}</div>
-        <div class="item-result" data-item-result></div>
-      </div>`;
+    btn.disabled = !device;
+    btn.title = device ? '' : 'Pick a device first';
+    body.querySelector('#acItemCount').textContent = items.length || '';
+    body.querySelector('#acItemList').innerHTML = items.length
+      ? items.map(i => `<div class="ep-sum-r${i.enabled ? '' : ' off'}">
+            <span class="ep-sum-n">${esc(endpointName(i.endpoint) || i.endpoint)}</span>
+            ${i.enabled ? '' : '<span>Disabled</span>'}
+            <span class="ep-sum-i">${shortInterval(i.poll_interval_sec)}</span>
+          </div>`).join('')
+      : `<div class="ep-sum-none">${device ? 'No endpoint selected' : 'Pick a device first'}</div>`;
   }
 
   function editorForm(c) {
@@ -472,11 +451,10 @@
         <select data-f="auth_profile">${profOpts}</select></div>
 
       <div class="item-head">
-        <label class="req">Endpoints</label>
-        <button class="btn-sm" id="acItemAdd" type="button">+ Endpoint</button>
+        <label class="field-label req">Endpoints</label><span class="ep-sum-c" id="acItemCount"></span>
+        <button class="btn-sm" id="acItemPick" type="button">Select Endpoints</button>
       </div>
-      <div class="item-list" id="acItemList">${(c.items.length ? c.items : [normalizeItem({})])
-        .map(i => itemRow(i, (objectByOid(c.object) || {}).device_type)).join('')}</div>`;
+      <div class="ep-sum" id="acItemList"></div>`;
   }
 
   function collect(body) {
@@ -486,19 +464,13 @@
       return el.type === 'checkbox' ? el.checked : el.value.trim();
     };
 
-    const items = Array.from(body.querySelectorAll('.item-row')).map(row => ({
-      endpoint: row.querySelector('[data-i="endpoint"]').value,
-      poll_interval_sec: row.querySelector('[data-i="poll_interval_sec"]').value,
-      enabled: row.querySelector('[data-i="enabled"]').checked,
-    }));
-
     return normalize({
       oid: draftOid,
       name: g('name'),
       description: g('description'),
       object: g('object'),
       auth_profile: g('auth_profile'),
-      items,
+      items: itemsFor(selectedDevice(body)),
     });
   }
 
@@ -529,6 +501,8 @@
     editIdx = idx;
     const c = idx == null ? blank() : normalize(JSON.parse(JSON.stringify(state.connectors[idx])));
     draftOid = c.oid;
+    // One endpoint is polled on one schedule, so a repeated entry is the same entry.
+    draftItems = c.items.filter((i, at) => c.items.findIndex(x => x.endpoint === i.endpoint) === at);
 
     document.getElementById('acTitle').textContent = idx == null ? 'Add Connector' : 'Edit Connector';
     document.getElementById('acBody').innerHTML = editorForm(c);
@@ -547,27 +521,247 @@
     document.getElementById('acPanel').classList.remove('open');
   };
 
-  function wireItemRow(row) {
-    row.querySelector('[data-i="endpoint"]').addEventListener('change', (e) => {
-      row.querySelector('.item-path').textContent = endpointPath(e.target.value) || '—';
-      row.querySelector('[data-item-result]').innerHTML = '';
-      refreshSave();
-    });
+  // ── The endpoint window ─────────────────────────────────────────────────────
+  // Every endpoint the device can be asked for, in one table: tick what to collect, set how often.
+  // A connector polls twenty-odd endpoints, and adding them one dropdown at a time was most of the
+  // work of making one. Nothing reaches the connector until OK, so Cancel undoes all of it.
+  const INTERVALS = [[60, '1 min'], [300, '5 min'], [900, '15 min'], [1800, '30 min'],
+                     [3600, '1 hour'], [21600, '6 hours'], [43200, '12 hours'], [86400, '1 day']];
+  const NEW_ITEM_SEC = 300;
 
-    row.querySelector('[data-i="poll_interval_sec"]').addEventListener('input', refreshSave);
-    row.querySelector('[data-i="enabled"]').addEventListener('change', refreshSave);
-
-    row.querySelector('[data-item-del]').addEventListener('click', () => {
-      row.remove();
-      refreshSave();
-    });
-
-    row.querySelector('[data-item-test]').addEventListener('click', () => {
-      const oid = row.querySelector('[data-i="endpoint"]').value;
-      if (!oid) { window.NMS.notice('Pick an endpoint on this row first.'); return; }
-      runApiTest(row, oid);
-    });
+  // A newly ticked endpoint starts on the interval the other connectors already poll it at, so the
+  // next firewall of ten takes the first one's schedule without anyone copying it across.
+  function usualInterval(endpointOid) {
+    const votes = new Map();
+    state.connectors.forEach(c => c.items.forEach((i) => {
+      if (c.oid !== draftOid && i.endpoint === endpointOid)
+        votes.set(i.poll_interval_sec, (votes.get(i.poll_interval_sec) || 0) + 1);
+    }));
+    return [...votes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || NEW_ITEM_SEC;
   }
+
+  // A dropdown of the usual intervals, with "Custom" opening a seconds field in its place.
+  // `sec` null makes it a command rather than a value: it goes back to its placeholder after use.
+  function intervalPicker(host, sec, onSet) {
+    const command = sec === null;
+    let current = sec;
+
+    host.innerHTML = `<select aria-label="Interval"></select>
+      <span class="ep-custom"><input type="number" min="${MIN_INTERVAL_SEC}" step="1" aria-label="Interval in seconds"/> sec</span>`;
+    const sel = host.querySelector('select');
+    const input = host.querySelector('input');
+
+    const show = (v) => {
+      current = v;
+      host.classList.remove('is-custom');
+      const opts = INTERVALS.slice();
+      if (v !== null && !opts.some(([s]) => s === v)) opts.push([v, shortInterval(v)]);
+      opts.sort((a, b) => a[0] - b[0]);
+      sel.innerHTML = (command ? '<option value="">Set interval</option>' : '')
+        + opts.map(([s, label]) => `<option value="${s}">${label}</option>`).join('')
+        + '<option value="custom">Custom…</option>';
+      sel.value = v === null ? '' : String(v);
+      sel.dispatchEvent(new Event('change'));   // the themed label follows
+    };
+    const set = (v) => { show(command ? null : v); onSet(v); };
+
+    sel.addEventListener('change', () => {
+      if (sel.value === 'custom') {
+        host.classList.add('is-custom');
+        input.value = current || '';
+        // After the dropdown has handed focus back to itself.
+        setTimeout(() => { input.focus(); input.select(); }, 0);
+      } else if (sel.value && Number(sel.value) !== current) {
+        set(Number(sel.value));
+      }
+    });
+    input.addEventListener('blur', () => {
+      const v = parseInt(input.value, 10);
+      if (Number.isInteger(v) && v > 0) set(Math.max(MIN_INTERVAL_SEC, v)); else show(current);
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== 'Escape') return;
+      e.preventDefault();
+      if (e.key === 'Escape') input.value = '';
+      input.blur();
+    });
+
+    show(sec);
+    window.NMS.utils.enhanceSelect(sel);
+    return { show };
+  }
+
+  const endpointsOpen = () => !!document.querySelector('#acEpOverlay.open');
+
+  function closeEndpoints() {
+    const ov = document.getElementById('acEpOverlay');
+    if (!ov) return;
+    ov.classList.remove('open');
+    ov.innerHTML = '';
+  }
+
+  function openEndpoints(body) {
+    const device = selectedDevice(body);
+    if (!device) return;
+
+    const ov = document.getElementById('acEpOverlay');
+    const usable = usableEndpoints(device.device_type || 'ngfw');
+    const had = new Map(draftItems.map(i => [i.endpoint, i]));
+
+    ov.innerHTML = `
+      <div class="cm-dialog" role="dialog" aria-modal="true" aria-labelledby="acEpTitle">
+        <div class="cm-head"><span class="cm-title" id="acEpTitle">Endpoints — ${esc(device.name || device.target)}</span>
+          <button class="cm-close" data-ep-cancel aria-label="Close">&times;</button></div>
+        ${usable.length ? `
+        <div class="ep-bar">
+          <label class="tbl-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" data-ep-q placeholder="Search endpoints…" aria-label="Search endpoints"/></label>
+          <div class="seg">
+            <button class="seg-btn active" type="button" data-ep-view="all">All <span>${usable.length}</span></button>
+            <button class="seg-btn" type="button" data-ep-view="on">Selected <span data-ep-total></span></button>
+          </div>
+          <span class="tbl-spacer"></span>
+          <div class="ep-bulk" data-ep-bulk>
+            <span data-ep-bulk-n></span>
+            <div class="ep-int" data-ep-bulk-int></div>
+            <button class="btn-sm" type="button" data-ep-bulk-en="1">Enable</button>
+            <button class="btn-sm" type="button" data-ep-bulk-en="">Disable</button>
+          </div>
+        </div>
+        <div class="cm-body ep-body">
+          <table class="ep-table">
+            <thead><tr>
+              <th class="ep-c-ck"><input type="checkbox" data-ep-all aria-label="Select all shown"/></th>
+              <th>Endpoint</th><th class="ep-c-type">Type</th><th class="ep-c-int">Interval</th>
+              <th class="ep-c-en">Enabled</th><th class="ep-c-test"></th>
+            </tr></thead>
+            ${usable.map((e, n) => `<tbody data-ep-row="${esc(e.oid)}">
+              <tr>
+                <td class="ep-c-ck"><input type="checkbox" id="acEp${n}" data-ep-on/></td>
+                <td><label for="acEp${n}" title="${esc(endpointPath(e.oid))}">
+                  <span class="ep-n">${esc(e.name)}</span>
+                  <span class="ep-s">${esc(e.description || endpointPath(e.oid))}</span></label></td>
+                <td class="ep-c-type">${esc(e.type_label)}</td>
+                <td class="ep-c-int"><div class="ep-int"></div></td>
+                <td class="ep-c-en"><label class="tgl"><input type="checkbox" data-ep-en aria-label="Enabled"/><span class="tgl-track"></span></label></td>
+                <td class="ep-c-test"><button class="btn-sm" type="button" data-ep-test
+                      title="Call this endpoint on the device now">Test</button></td>
+              </tr>
+              <tr class="ep-result"><td></td><td colspan="5" data-ep-result></td></tr>
+            </tbody>`).join('')}
+          </table>
+          <div class="ep-none" data-ep-none hidden>No endpoint matches.</div>
+        </div>` : `
+        <div class="cm-body"><div class="ep-none">No ${esc((device.device_type || 'ngfw').toUpperCase())} endpoint is defined yet.
+          Add one in <a href="settings?tab=api-endpoint">API Endpoint</a>.</div></div>`}
+        <div class="cm-foot">
+          <button class="btn-sm" type="button" data-ep-cancel>Cancel</button>
+          ${usable.length ? '<button class="btn-primary btn-sm" type="button" data-ep-ok>OK</button>' : ''}
+        </div>
+      </div>`;
+
+    ov.querySelectorAll('[data-ep-cancel]').forEach(b => { b.onclick = closeEndpoints; });
+    ov.classList.add('open');
+    if (!usable.length) return;
+
+    const q = ov.querySelector('[data-ep-q]');
+    const all = ov.querySelector('[data-ep-all]');
+    let view = 'all';
+
+    // The rows are built once and then only shown, hidden and ticked: redrawing them would throw
+    // away a test result the operator is still reading.
+    const rows = usable.map((e) => {
+      const el = [...ov.querySelectorAll('[data-ep-row]')].find(x => x.dataset.epRow === e.oid);
+      const item = had.get(e.oid);
+      const row = {
+        oid: e.oid, el,
+        text: [e.name, e.description, e.type_label, endpointPath(e.oid)].join(' ').toLowerCase(),
+        sec: item ? item.poll_interval_sec : usualInterval(e.oid),
+        on: el.querySelector('[data-ep-on]'),
+        enabled: el.querySelector('[data-ep-en]'),
+      };
+      row.on.checked = !!item;
+      row.enabled.checked = !item || item.enabled;
+      row.picker = intervalPicker(el.querySelector('.ep-int'), row.sec, (v) => { row.sec = v; });
+      row.on.addEventListener('change', refresh);
+      row.enabled.addEventListener('change', refresh);
+      const test = el.querySelector('[data-ep-test]');
+      test.addEventListener('click', () => runApiTest(e.oid, test, el.querySelector('[data-ep-result]')));
+      return row;
+    });
+
+    const shown = () => rows.filter(x => !x.el.hidden);
+    // What the bulk controls act on: ticked and on screen, so a search narrows them too.
+    const target = () => shown().filter(x => x.on.checked);
+
+    function refresh() {
+      rows.forEach((x) => {
+        x.el.classList.toggle('is-on', x.on.checked);
+        x.el.classList.toggle('is-off', x.on.checked && !x.enabled.checked);
+      });
+      const vis = shown(), hit = target();
+      all.checked = !!vis.length && hit.length === vis.length;
+      all.indeterminate = !!hit.length && hit.length < vis.length;
+      all.disabled = !vis.length;
+      ov.querySelector('[data-ep-total]').textContent = rows.filter(x => x.on.checked).length;
+      ov.querySelector('[data-ep-bulk-n]').textContent = `${hit.length} selected`;
+      ov.querySelector('[data-ep-bulk]').classList.toggle('is-idle', !hit.length);
+      ov.querySelector('[data-ep-none]').hidden = !!vis.length;
+    }
+
+    // A row leaves the Selected view when the view or the search is next changed, not the moment it
+    // is unticked: a mistaken click has to be there to click again.
+    function filter() {
+      const needle = q.value.trim().toLowerCase();
+      rows.forEach((x) => {
+        x.el.hidden = !!((needle && x.text.indexOf(needle) < 0) || (view === 'on' && !x.on.checked));
+      });
+      ov.querySelectorAll('[data-ep-view]').forEach(b => b.classList.toggle('active', b.dataset.epView === view));
+      refresh();
+    }
+
+    q.addEventListener('input', filter);
+    ov.querySelectorAll('[data-ep-view]').forEach((b) => {
+      b.onclick = () => { view = b.dataset.epView; filter(); };
+    });
+    all.addEventListener('change', () => {
+      const on = all.checked;
+      shown().forEach((x) => { x.on.checked = on; });
+      refresh();
+    });
+    intervalPicker(ov.querySelector('[data-ep-bulk-int]'), null, (v) => {
+      target().forEach((x) => { x.sec = v; x.picker.show(v); });
+    });
+    ov.querySelectorAll('[data-ep-bulk-en]').forEach((b) => {
+      b.onclick = () => { target().forEach((x) => { x.enabled.checked = !!b.dataset.epBulkEn; }); refresh(); };
+    });
+
+    ov.querySelector('[data-ep-ok]').onclick = () => {
+      // What was already there keeps its place and new ones follow, so the publish review shows the
+      // endpoints that changed rather than a reshuffled list.
+      const chosen = new Map(rows.filter(x => x.on.checked).map(x => [x.oid, normalizeItem({
+        endpoint: x.oid, poll_interval_sec: x.sec, enabled: x.enabled.checked })]));
+      const listed = new Set(rows.map(x => x.oid));
+      const kept = draftItems.filter(i => !listed.has(i.endpoint) || chosen.has(i.endpoint));
+      draftItems = kept.map(i => chosen.get(i.endpoint) || i)
+        .concat([...chosen.values()].filter(i => !had.has(i.endpoint)));
+      closeEndpoints();
+      paintItems(body);
+      refreshSave();
+    };
+
+    refresh();
+    q.focus();
+  }
+
+  // Escape leaves the window by the same door as Cancel, but not while a dropdown or the test
+  // result standing over it is the thing being dismissed.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || !endpointsOpen()) return;
+    if (document.querySelector('#cmOverlay.open')) { window.NMS.modal.close(); return; }
+    closeEndpoints();
+  });
 
   function wireEditor() {
     const body = document.getElementById('acBody');
@@ -575,12 +769,11 @@
     body.querySelectorAll('[data-f]').forEach(el => {
       el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', refreshSave);
     });
-    body.querySelectorAll('.item-row').forEach(wireItemRow);
 
-    // Changing the device changes which endpoints can be collected from it, so the item rows are
-    // re-offered. Bound on the select itself rather than delegated, because the site handler below
-    // re-dispatches 'change' on it and this must run for that too.
-    body.querySelector('[data-devsel]')?.addEventListener('change', () => refreshItemEndpoints(body));
+    // Which endpoints can be collected follows from the device. Bound on the select itself rather
+    // than delegated, because the site handler below re-dispatches 'change' on it and this must run
+    // for that too.
+    body.querySelector('[data-devsel]')?.addEventListener('change', () => paintItems(body));
 
     // Picking a site re-scopes the device list to that site and clears any prior device.
     body.querySelector('[data-sitesel]')?.addEventListener('change', (e) => {
@@ -590,18 +783,11 @@
       dev.dispatchEvent(new Event('change', { bubbles: true }));   // updates the themed label + Save
     });
 
-    // Site, Device, API Key and every endpoint select get the themed dropdown (consistent OS-wide).
+    // Site, Device and API Credential get the themed dropdown (consistent OS-wide).
     window.NMS.utils.enhanceSelects(body);
 
-    document.getElementById('acItemAdd').onclick = () => {
-      const list = document.getElementById('acItemList');
-      list.insertAdjacentHTML('beforeend', itemRow(normalizeItem({}), selectedDeviceType(body)));
-      const row = list.lastElementChild;
-      wireItemRow(row);
-      window.NMS.utils.enhanceSelect(row.querySelector('[data-i="endpoint"]'));
-      row.querySelector('.cs-trigger').focus();
-      refreshSave();
-    };
+    body.querySelector('#acItemPick').onclick = () => openEndpoints(body);
+    paintItems(body);
 
     document.getElementById('acCancel').onclick = closeEditor;
     document.getElementById('acClose').onclick = closeEditor;
@@ -725,14 +911,11 @@
       </div>`);
   }
 
-  async function runApiTest(row, endpointOid) {
-    const body = document.getElementById('acBody');
-    const c = collect(body);
-    const out = row.querySelector('[data-item-result]');
-    const btn = row.querySelector('[data-item-test]');
+  async function runApiTest(endpointOid, btn, out) {
+    const c = collect(document.getElementById('acBody'));
 
-    const missing = !c.object ? 'Pick an object first.'
-                  : (!c.auth_profile ? 'Pick an API key first.' : credentialProblem(c));
+    const missing = !c.object ? 'Pick a device first.'
+                  : (!c.auth_profile ? 'Pick an API Credential first.' : credentialProblem(c));
     if (missing) {
       out.innerHTML = `<div class="test-panel err"><div class="ts-note">${esc(missing)}</div></div>`;
       return;
@@ -778,8 +961,9 @@
     });
     out.querySelector('[data-detail]')?.addEventListener('click', () => showDetail(res));
 
-    // Raise the window straight away — the operator ran the test to see this.
-    if (res.request) showDetail(res);
+    // Raise the window straight away — the operator ran the test to see this, unless they have
+    // closed the list it was run from.
+    if (res.request && out.isConnected) showDetail(res);
   }
 
   // ── Wiring (table) ──────────────────────────────────────────────────────────

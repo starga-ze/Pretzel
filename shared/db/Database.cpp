@@ -228,7 +228,7 @@ CREATE INDEX IF NOT EXISTS api_collection_stream_time
 -- Prisma Browser user requests, projected out of the collected list document.
 --
 -- Why a table rather than reading api_collection's body on demand: that body is a SAMPLE. It is
--- capped at 64 KB, its payload is released once past the body-retention window (body_aged), and it
+-- capped at 512 KB, its payload is released once past the body-retention window (body_aged), and it
 -- holds whatever the last poll happened to return. None of that can answer "which approvals are
 -- more than 24 hours old", which has to look at requests that may have left the list entirely. So
 -- api_collection keeps the vendor's list response exactly as it arrived — it is the record of what

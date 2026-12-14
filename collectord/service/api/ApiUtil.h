@@ -102,11 +102,11 @@ void rejectTest(const std::shared_ptr<ConnectorTest>& ctx, const std::string& me
 //
 // A cut body is not a smaller body — it is a broken one. The stored text stops mid-token, so nothing
 // downstream can parse it and the UI can only offer the raw bytes; the whole Data view is lost to
-// save the tail. 16 KB was under a real PAN-OS answer (a GlobalProtect portal with its client
-// configs runs past 23 KB), so it was cutting responses an operator had every reason to expect to
-// read. 64 KB clears those while staying far below IPC_MAX_FRAME_SIZE (1 MB) and bounding the worst
-// case a broad query can cost — at 50 retained bodies per stream, 3.2 MB.
-inline constexpr std::size_t kMaxSampleBody = 64 * 1024;
+// save the tail. 64 KB was under real PAN-OS answers: `show vpn flow` on a firewall with 200 proxy
+// IDs is 66 KB, a security rulebase 250 KB. 512 KB clears those and, with the escaping JSON adds,
+// still fits IPC_MAX_FRAME_SIZE (1 MB). At 50 retained bodies per stream the worst case is 25 MB,
+// before PostgreSQL compresses it.
+inline constexpr std::size_t kMaxSampleBody = 512 * 1024;
 
 // Builds the api_collection sample document from one device call's outcome — the shape collectord
 // ships to engined. A pure function of its inputs (no timer, no IPC, no config), which is what makes

@@ -4,6 +4,7 @@
 #include "service/topology/NgfwEstate.h"
 #include "service/topology/NgfwModel.h"
 #include "service/topology/NgfwOps.h"
+#include "service/topology/NgfwPaths.h"
 #include "router/TopologydTxRouter.h"
 
 #include "config/Config.h"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -61,6 +63,10 @@ enum class Role
     NgfwTunnelIfs,     // tunnel interface units
     NgfwGpPortals,     // GlobalProtect portals
     NgfwGpGateways,    // GlobalProtect gateways
+    NgfwNat,           // NAT rules
+    NgfwPbf,           // policy-based forwarding rules
+    NgfwSecurity,      // security rules
+    NgfwAddresses,     // address objects, which the rules name
 };
 
 bool contains(const std::string& hay, const char* needle)
@@ -114,6 +120,14 @@ Role roleOf(const json& ep)
         return Role::NgfwGpGateways;
     if (contains(path, "IKEGateway") || contains(path, "ike-gateway"))
         return Role::NgfwIke;
+    if (contains(path, "NatRules"))
+        return Role::NgfwNat;
+    if (contains(path, "PolicyBasedForwardingRules"))
+        return Role::NgfwPbf;
+    if (contains(path, "SecurityRules"))
+        return Role::NgfwSecurity;
+    if (contains(path, "Objects/Addresses"))
+        return Role::NgfwAddresses;
     if (contains(path, "TunnelInterfaces"))
         return Role::NgfwTunnelIfs;
     if (contains(path, "IPSecTunnels") || contains(path, "ipsec"))
@@ -233,6 +247,7 @@ nlohmann::json TopologyService::compose(const std::string& siteOid)
     namespace nm = pz::topologyd::ngfw;
     nm::resolvePeers(out);
     nm::pairHa(out["ngfw"]["devices"]);
+    nm::pairTunnels(out["ngfw"]);
     out["ngfw"]["shape"] = nm::shapeOf(out["ngfw"]);
     sources["ngfw_links"] = out["ngfw"]["links"].size();
     out["sources"] = std::move(sources);
@@ -365,6 +380,8 @@ Collected collect(const std::string& siteOid)
             s.lastOk = (r[5] == "1");
             s.error = r[6];
             s.truncated = (r[7] == "1");
+            if (s.truncated && !s.body.empty() && s.body.front() == '<')
+                s.body = pz::topologyd::ngfw::wholeEntries(s.body);
             out.samples[r[0] + '\x1f' + r[1]] = std::move(s);
         }
     }
@@ -720,13 +737,18 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
         json ike = {{"list", json::array()}, {"total", 0}, {"collected_at", ""}, {"collected", false}};
         json gp = {{"portals", json::array()}, {"gateways", json::array()},
                    {"collected_at", ""},       {"collected", false}};
+        json nat = {{"list", json::array()}, {"total", 0}, {"collected_at", ""}, {"collected", false}};
+        json pbf = nat;
+        json security = nat;
 
         // The raw interface document is needed twice — once to list the interfaces, once to decide
         // which of them are the internet edge, and the second pass needs the IKE and GP documents
         // that may arrive from a different stream. So the documents are gathered first and the
         // model is built afterwards, rather than built as the streams are walked.
-        json ifDoc, tunDoc, ikeDoc, tunIfDoc, portalDoc, gwDoc;
+        json ifDoc, tunDoc, ikeDoc, tunIfDoc, portalDoc, gwDoc, natDoc, pbfDoc, secDoc;
+        nm::Addresses addresses;   // from the firewall's own list and the shared one
         std::map<nm::Op, json> ops;
+        bool emptyRoutes = false;   // asked for, and answered with nothing in it
         int streams = 0;
         json failing = json::array();
         json stale = json::array();
@@ -744,13 +766,14 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
             if (!it->second.lastOk)
                 failing.push_back({{"name", endpointName}, {"error", it->second.error.substr(0, 200)}});
             else if (it->second.truncated)
-                failing.push_back({{"name", endpointName}, {"error", "the response is larger than the stored limit"}});
+                failing.push_back({{"name", endpointName}, {"error", "larger than the stored limit, so the end of the list is missing"}});
             else if (isStale(s, it->second))
                 stale.push_back({{"name", endpointName}, {"collected_at", it->second.at}});
 
             if (const nm::Op op = nm::opOf(s.endpoint); op != nm::Op::None)
             {
                 json facts = it->second.ok ? nm::readOp(op, it->second.body) : json::object();
+                emptyRoutes = emptyRoutes || (op == nm::Op::Routes && it->second.ok && facts.empty());
                 if (!facts.empty())
                 {
                     facts["collected_at"] = it->second.at;
@@ -807,6 +830,24 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
                 if (take(gwDoc) && gp["collected_at"].get<std::string>().empty())
                     gp["collected_at"] = at;
                 break;
+            case Role::NgfwNat:
+                nat["collected"] = true;
+                if (take(natDoc))
+                    nat["collected_at"] = at;
+                break;
+            case Role::NgfwPbf:
+                pbf["collected"] = true;
+                if (take(pbfDoc))
+                    pbf["collected_at"] = at;
+                break;
+            case Role::NgfwSecurity:
+                security["collected"] = true;
+                if (take(secDoc))
+                    security["collected_at"] = at;
+                break;
+            case Role::NgfwAddresses:
+                nm::readAddresses(doc, addresses);
+                break;
             default:
                 break;
             }
@@ -815,26 +856,149 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
         // ── IKE gateways: read first, because the interface roles depend on them ──────────────
         const auto ikeGws = nm::readIkeGateways(ikeDoc);
         const auto portals = nm::readGpPortals(portalDoc);
-        const auto gateways = nm::readGpGateways(gwDoc);
+        auto gateways = nm::readGpGateways(gwDoc);
 
-        // Which interfaces something terminates on. An interface that carries a VPN or fronts
-        // GlobalProtect is an edge whatever its address says — this is the configuration stating a
-        // fact, where the address is only ever an inference.
-        std::unordered_map<std::string, int> vpnOn;   // interface -> IKE gateways terminating there
-        std::unordered_map<std::string, int> gpOn;    // interface -> GP portals/gateways there
+        const auto opList = [&ops](nm::Op op) -> const json&
+        {
+            static const json kNone = json::array();
+            const auto it = ops.find(op);
+            return it == ops.end() ? kNone : it->second["list"];
+        };
+
+        // The running gateway says what its configuration may leave out: a gateway that follows its
+        // portal's address has no local-address of its own to read.
+        for (const auto& run : opList(nm::Op::GpGateways))
+        {
+            gp["collected"] = true;
+            const std::string name = nm::str(run, "name");
+            auto g = std::find_if(gateways.begin(), gateways.end(), [&name](const auto& x) { return x.name == name; });
+            if (g == gateways.end())
+            {
+                nm::GpGateway running;
+                running.name = name;
+                running.tunnelMode = true;
+                running.pools = run["pools"].get<std::vector<std::string>>();
+                g = gateways.insert(gateways.end(), std::move(running));
+            }
+            if (const std::string port = nm::str(run, "interface"); !port.empty())
+            {
+                g->interfaceName = port;
+                g->localIp = nm::str(run, "local_ip");
+            }
+            if (const std::string inner = nm::str(run, "tunnel_interface"); !inner.empty())
+                g->tunnelInterface = inner;
+        }
+
+        // ── IPSec tunnels ─────────────────────────────────────────────────────────────────────
+        // Three documents describe one: its configuration, its IKE gateway (where the peer is) and
+        // what it is doing now. Any of them can be missing, so each tunnel is put together here and
+        // everything below reads the result.
+        struct Tunnel
+        {
+            std::string name, inner, gateway, crypto, monitor;
+            bool enabled{true};
+            json run;               // {state, up, total, peer, local, outer, inner}, empty when unknown
+            nm::Peer peer;
+            std::string outer, localIp, localId, peerId;
+        };
+        std::vector<Tunnel> tuns;
+        const bool live = ops.count(nm::Op::VpnFlow) > 0;
+        const json runs = live ? nm::tunnelRuns(opList(nm::Op::VpnFlow)) : json::object();
+
+        std::unordered_map<std::string, const nm::IkeGateway*> byName;
         for (const auto& g : ikeGws)
-            if (!g.interfaceName.empty())
-                ++vpnOn[g.interfaceName];
-        if (const auto flow = ops.find(nm::Op::VpnFlow); ikeGws.empty() && flow != ops.end())
-            for (const auto& f : flow->second["list"])
-                if (const std::string outer = nm::str(f, "outer"); !outer.empty())
-                    ++vpnOn[outer];
+            byName[g.name] = &g;
+        std::unordered_map<std::string, json> identityOf;   // IKE gateway -> its running addresses and ids
+        for (const auto& g : opList(nm::Op::VpnGateways))
+            identityOf.emplace(nm::str(g, "name"), g);
+
+        for (const auto& e : nm::entriesOf(tunDoc))
+        {
+            if (!e.is_object())
+                continue;
+            Tunnel t;
+            t.name = nm::str(e, "@name");
+            t.inner = nm::str(e, "tunnel-interface");
+            if (e.contains("auto-key") && e["auto-key"].is_object())
+            {
+                const json& ak = e["auto-key"];
+                t.crypto = nm::str(ak, "ipsec-crypto-profile");
+                if (ak.contains("ike-gateway"))
+                    for (const auto& g : nm::entriesOf(ak["ike-gateway"]))
+                        if (const std::string n = nm::str(g, "@name"); !n.empty())
+                            t.gateway += (t.gateway.empty() ? "" : ", ") + n;
+            }
+            const std::string dis = nm::str(e, "disabled");
+            t.enabled = !(dis == "yes" || dis == "true");
+            if (e.contains("tunnel-monitor") && e["tunnel-monitor"].is_object())
+                t.monitor = nm::str(e["tunnel-monitor"], "enable");
+            tuns.push_back(std::move(t));
+        }
+        if (tuns.empty())   // without the configuration, the running list names them
+            for (const auto& [name, run] : runs.items())
+            {
+                Tunnel t;
+                t.name = name;
+                tuns.push_back(std::move(t));
+            }
+
+        for (auto& t : tuns)
+        {
+            if (t.enabled && runs.contains(t.name))
+            {
+                t.run = runs[t.name];
+                t.outer = nm::str(t.run, "outer");
+                t.localIp = nm::str(t.run, "local");
+                if (t.inner.empty())
+                    t.inner = nm::str(t.run, "inner");
+            }
+            if (const auto g = byName.find(t.gateway); g != byName.end())
+            {
+                t.peer = g->second->peer;
+                if (t.outer.empty())
+                    t.outer = g->second->interfaceName;
+                if (t.localIp.empty())
+                    t.localIp = g->second->localIp;
+            }
+            const auto id = identityOf.find(t.gateway);
+            if (id != identityOf.end())
+            {
+                t.localId = nm::str(id->second, "local_id");
+                t.peerId = nm::str(id->second, "peer_id");
+                if (t.localIp.empty())
+                    t.localIp = nm::str(id->second, "local");
+            }
+            if (t.peer.kind == nm::PeerKind::Unknown)
+            {
+                std::string addr = nm::str(t.run, "peer");
+                if (addr.empty() && id != identityOf.end())
+                    addr = nm::str(id->second, "peer");
+                if (addr != "0.0.0.0")
+                    t.peer = nm::classifyPeer(addr);
+            }
+        }
+
+        // What each interface is used for, which together with its address says what side it is on.
+        std::unordered_map<std::string, int> vpnOn;   // interface -> tunnels leaving by it
+        std::unordered_map<std::string, int> gpOn;    // interface -> GP portals/gateways there
+        for (const auto& t : tuns)
+            if (t.enabled && !t.outer.empty())
+                ++vpnOn[t.outer];
+        if (tuns.empty())
+            for (const auto& g : ikeGws)
+                if (!g.interfaceName.empty())
+                    ++vpnOn[g.interfaceName];
         for (const auto& p : portals)
             if (!p.interfaceName.empty())
                 ++gpOn[p.interfaceName];
         for (const auto& g : gateways)
             if (!g.interfaceName.empty())
                 ++gpOn[g.interfaceName];
+        const json routes = ops.count(nm::Op::Routes) ? ops[nm::Op::Routes] : json::object();
+        std::set<std::string> leavesBy;                // interfaces a default route points out of
+        for (const auto& r : routes.value("defaults", json::array()))
+            if (const std::string port = nm::str(r, "interface"); !port.empty())
+                leavesBy.insert(port);
 
         // ── Interfaces ────────────────────────────────────────────────────────────────────────
         // Two documents describe them. The configuration says what was set on a port (mode,
@@ -888,6 +1052,12 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
                         row.addresses = addresses;
                 }
 
+            std::set<std::string> waysOut = leavesBy;
+            for (const Row& row : rows)
+                if (nm::hasPublicAddress(row.addresses) && row.name.rfind("loopback", 0) != 0 &&
+                    row.name.rfind("tunnel", 0) != 0)
+                    waysOut.insert(row.name);
+
             int up = 0, down = 0, withIp = 0;
             std::unordered_map<std::string, int> roles;
             for (const Row& row : rows)
@@ -896,23 +1066,12 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
                 if (!row.addresses.empty())
                     ++withIp;
 
-                // The role. A public address is the internet edge outright; a private one that
-                // nonetheless terminates a VPN or GlobalProtect is `edge` — see IfRole. An
-                // interface with no address at all is left unknown rather than filed as inside,
-                // because a spare port and a LAN port are not the same finding.
-                const bool terminates = vpnOn.count(row.name) || gpOn.count(row.name);
-                nm::IfRole role = nm::IfRole::Unknown;
-                if (row.name.rfind("loopback", 0) == 0)
-                    role = nm::IfRole::Loopback;
-                else if (row.name.rfind("tunnel", 0) == 0)
-                    role = nm::IfRole::Tunnel;
-                else if (std::any_of(row.addresses.begin(), row.addresses.end(),
-                                     [](const std::string& a) { return !nm::isPrivateV4(a); }))
-                    role = nm::IfRole::Wan;
-                else if (terminates)
-                    role = nm::IfRole::Edge;
-                else if (!row.addresses.empty())
-                    role = nm::IfRole::Lan;
+                nm::PortUse use;
+                use.defaultRoute = leavesBy.count(row.name) > 0;
+                use.vpn = vpnOn.count(row.name) > 0;
+                use.globalProtect = gpOn.count(row.name) > 0;
+                use.anotherWayOut = waysOut.size() > waysOut.count(row.name);
+                const nm::IfRole role = nm::interfaceRole(row.name, row.addresses, use);
                 ++roles[nm::ifRoleName(role)];
 
                 std::string joined;
@@ -942,168 +1101,140 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
             interfaces["lan"] = roles["lan"];
         }
 
-        // ── IPSec tunnels, now joined to their gateway's peer ─────────────────────────────────
-        std::unordered_map<std::string, const nm::IkeGateway*> byName;
-        for (const auto& g : ikeGws)
-            byName[g.name] = &g;
-
-        // Which tunnel rides which gateway, so a link can name the tunnel that carries it.
-        std::unordered_map<std::string, std::string> tunnelOfGateway;
-        std::unordered_map<std::string, std::string> stateOfTunnel;
-
+        // ── The tunnel list, and the links it implies ─────────────────────────────────────────
+        const auto peerJson = [](const nm::Peer& p)
         {
-            int enabled = 0, disabled = 0, tunnelsUp = 0;
-            const auto flow = ops.find(nm::Op::VpnFlow);
-            for (const auto& e : nm::entriesOf(tunDoc))
-            {
-                if (!e.is_object())
-                    continue;
-
-                std::string gateway;
-                std::string crypto;
-                if (e.contains("auto-key") && e["auto-key"].is_object())
-                {
-                    const json& ak = e["auto-key"];
-                    crypto = nm::str(ak, "ipsec-crypto-profile");
-                    if (ak.contains("ike-gateway"))
-                    {
-                        for (const auto& g : nm::entriesOf(ak["ike-gateway"]))
-                        {
-                            const std::string n = nm::str(g, "@name");
-                            if (n.empty())
-                                continue;
-                            gateway += (gateway.empty() ? "" : ", ") + n;
-                        }
-                    }
-                }
-
-                const std::string dis = nm::str(e, "disabled");
-                const bool off = (dis == "yes" || dis == "true");
-                off ? ++disabled : ++enabled;
-
-                std::string monitor;
-                if (e.contains("tunnel-monitor") && e["tunnel-monitor"].is_object())
-                    monitor = nm::str(e["tunnel-monitor"], "enable");
-
-                const std::string tunName = nm::str(e, "@name");
-                if (!gateway.empty())
-                    tunnelOfGateway[gateway] = tunName;
-
-                // The peer, resolved through the gateway. This is the join the old model could not
-                // make, and it is the whole reason a tunnel row can now say where it goes.
-                json peer = nullptr;
-                const auto g = byName.find(gateway);
-                if (g != byName.end())
-                    peer = {{"kind", nm::peerKindName(g->second->peer.kind)},
-                            {"addr", g->second->peer.addr},
-                            {"label", g->second->peer.label},
-                            {"region", g->second->peer.region},
-                            {"tenant", g->second->peer.tenant}};
-
-                // The tunnel as it runs. One with proxy IDs is listed once per ID, "name:id".
-                std::string state;
-                json running = nullptr;
-                if (flow != ops.end() && !off)
-                {
-                    int total = 0, live = 0;
-                    for (const auto& f : flow->second["list"])
-                    {
-                        const std::string n = nm::str(f, "name");
-                        if (n != tunName && n.rfind(tunName + ":", 0) != 0)
-                            continue;
-                        ++total;
-                        live += f["up"].get<bool>() ? 1 : 0;
-                        running = f;
-                    }
-                    state = total == 0 ? "" : live == 0 ? "down" : live == total ? "up" : "partial";
-                    tunnelsUp += live > 0 ? 1 : 0;
-                }
-
-                // Without the gateway document the running tunnel still says who it talks to.
-                const std::string runningPeer = nm::str(running, "peer");
-                if (peer.is_null() && !runningPeer.empty() && runningPeer != "0.0.0.0")
-                {
-                    const nm::Peer p = nm::classifyPeer(runningPeer);
-                    peer = {{"kind", nm::peerKindName(p.kind)}, {"addr", p.addr}, {"label", p.label},
-                            {"region", p.region},               {"tenant", p.tenant}};
-                    out["links"].push_back({{"device", oid},
-                                            {"device_name", fw["name"]},
-                                            {"site", devSite},
-                                            {"interface", nm::str(running, "outer")},
-                                            {"local_ip", nm::str(running, "local")},
-                                            {"gateway", gateway},
-                                            {"tunnel", tunName},
-                                            {"state", state},
-                                            {"kind", nm::peerKindName(p.kind)},
-                                            {"peer", p.addr},
-                                            {"label", p.label},
-                                            {"region", p.region},
-                                            {"tenant", p.tenant}});
-                }
-                stateOfTunnel[tunName] = state;
-
-                tunnels["list"].push_back({{"name", tunName},
-                                           {"state", state},
-                                           {"interface", nm::str(e, "tunnel-interface")},
-                                           {"gateway", gateway},
-                                           {"crypto", crypto},
-                                           {"monitor", monitor},
-                                           {"peer", peer},
-                                           {"enabled", !off}});
-            }
-            tunnels["total"] = tunnels["list"].size();
-            tunnels["live"] = flow != ops.end();
-            tunnels["up"] = tunnelsUp;
-            tunnels["enabled"] = enabled;
-            tunnels["disabled"] = disabled;
-        }
-
-        // ── IKE gateways, and the links they imply ────────────────────────────────────────────
-        for (const auto& g : ikeGws)
+            return json{{"kind", nm::peerKindName(p.kind)}, {"addr", p.addr}, {"label", p.label},
+                        {"region", p.region},               {"tenant", p.tenant}};
+        };
+        const auto linkTo = [&](const std::string& interfaceName, const std::string& localIp, const nm::Peer& p)
         {
-            json row = {{"name", g.name},
-                        {"interface", g.interfaceName},
-                        {"local_ip", g.localIp},
-                        {"version", g.version},
-                        {"peer", {{"kind", nm::peerKindName(g.peer.kind)},
-                                  {"addr", g.peer.addr},
-                                  {"label", g.peer.label},
-                                  {"region", g.peer.region},
-                                  {"tenant", g.peer.tenant}}}};
-            ike["list"].push_back(std::move(row));
+            return json{{"device", oid},
+                        {"device_name", fw["name"]},
+                        {"site", devSite},
+                        {"interface", interfaceName},
+                        {"local_ip", localIp},
+                        {"gateway", ""},
+                        {"tunnel", ""},
+                        {"state", ""},
+                        {"kind", nm::peerKindName(p.kind)},
+                        {"peer", p.addr},
+                        {"label", p.label},
+                        {"region", p.region},
+                        {"tenant", p.tenant}};
+        };
 
-            if (g.peer.kind == nm::PeerKind::Unknown || g.peer.addr.empty())
+        int enabled = 0, tunnelsUp = 0;
+        for (const auto& t : tuns)
+        {
+            enabled += t.enabled ? 1 : 0;
+            const std::string state = nm::str(t.run, "state");
+            const int up = t.run.is_object() ? t.run.value("up", 0) : 0;
+            const int total = t.run.is_object() ? t.run.value("total", 0) : 0;
+            tunnelsUp += up > 0 ? 1 : 0;
+
+            const bool known = t.peer.kind != nm::PeerKind::Unknown;
+            tunnels["list"].push_back({{"name", t.name},
+                                       {"state", state},
+                                       {"up", up},
+                                       {"total", total},
+                                       {"interface", t.inner},
+                                       {"outer", t.outer},
+                                       {"gateway", t.gateway},
+                                       {"crypto", t.crypto},
+                                       {"monitor", t.monitor},
+                                       {"peer", known ? peerJson(t.peer) : json(nullptr)},
+                                       {"enabled", t.enabled}});
+
+            if (!t.enabled || (!known && state.empty() && t.peerId.empty()))
                 continue;
+            json l = linkTo(t.outer, t.localIp, t.peer);
+            l["gateway"] = t.gateway;
+            l["tunnel"] = t.name;
+            l["tunnel_interface"] = t.inner;
+            l["state"] = state;
+            l["up"] = up;
+            l["total"] = total;
+            if (!t.localId.empty())
+                l["local_id"] = t.localId;
+            if (!t.peerId.empty())
+                l["peer_id"] = t.peerId;
+            if (!known)
+                l["kind"] = "dynamic";   // the far end dials in, from an address nobody wrote down
+            out["links"].push_back(std::move(l));
+        }
+        tunnels["collected"] = tunnels["collected"].get<bool>() || live;
+        if (tunnels["collected_at"].get<std::string>().empty() && live)
+            tunnels["collected_at"] = ops[nm::Op::VpnFlow]["collected_at"];
+        tunnels["total"] = tunnels["list"].size();
+        tunnels["live"] = live;
+        tunnels["up"] = tunnelsUp;
+        tunnels["enabled"] = enabled;
+        tunnels["disabled"] = static_cast<int>(tuns.size()) - enabled;
 
-            const auto tun = tunnelOfGateway.find(g.name);
-            out["links"].push_back({{"device", oid},
-                                    {"device_name", fw["name"]},
-                                    {"site", devSite},
-                                    {"interface", g.interfaceName},
-                                    {"local_ip", g.localIp},
-                                    {"gateway", g.name},
-                                    {"tunnel", tun == tunnelOfGateway.end() ? std::string() : tun->second},
-                                    {"state", tun == tunnelOfGateway.end() ? std::string() : stateOfTunnel[tun->second]},
-                                    {"kind", nm::peerKindName(g.peer.kind)},
-                                    {"peer", g.peer.addr},
-                                    {"label", g.peer.label},
-                                    {"region", g.peer.region},
-                                    {"tenant", g.peer.tenant}});
+        for (const auto& g : ikeGws)
+        {
+            ike["list"].push_back({{"name", g.name},
+                                   {"interface", g.interfaceName},
+                                   {"local_ip", g.localIp},
+                                   {"version", g.version},
+                                   {"peer", peerJson(g.peer)}});
+
+            // Read without its tunnels, a gateway is still the only word on where this box connects.
+            // With them, one no tunnel uses carries nothing.
+            if (!tuns.empty() || g.peer.kind == nm::PeerKind::Unknown || g.peer.addr.empty())
+                continue;
+            json l = linkTo(g.interfaceName, g.localIp, g.peer);
+            l["gateway"] = g.name;
+            out["links"].push_back(std::move(l));
         }
         ike["total"] = ike["list"].size();
 
         // ── GlobalProtect ─────────────────────────────────────────────────────────────────────
+        nat["list"] = nm::readNatRules(natDoc, addresses);
+        nat["total"] = nat["list"].size();
+        nat["unresolved"] = nm::unresolvedTargets(nat["list"]);
+        std::vector<std::string> outsideZones;
+        std::unordered_map<std::string, std::string> addressOf;
+        for (const auto& i : fw["interfaces"]["list"])
+        {
+            const std::string role = nm::str(i, "role");
+            if (const std::string zone = nm::str(i, "zone"); (role == "wan" || role == "edge") && !zone.empty())
+                outsideZones.push_back(zone);
+            if (!i["addresses"].empty())
+                addressOf[nm::str(i, "name")] = i["addresses"][0].get<std::string>();
+        }
+        // On an inside address, people outside come to it by another one.
+        const auto published = [&](json& row)
+        {
+            const std::string local = nm::str(row, "local_ip");
+            json at = nm::publishedAs(nat["list"], local.empty() ? addressOf[nm::str(row, "interface")] : local, outsideZones);
+            if (!at.is_null())
+                row["published"] = std::move(at);
+        };
         for (const auto& p : portals)
+        {
             gp["portals"].push_back({{"name", p.name},
                                      {"interface", p.interfaceName},
                                      {"local_ip", p.localIp},
                                      {"gateways", p.gateways}});
+            published(gp["portals"].back());
+        }
+        const auto stats = ops.find(nm::Op::GpStats);
         for (const auto& g : gateways)
-            gp["gateways"].push_back({{"name", g.name},
-                                      {"interface", g.interfaceName},
-                                      {"local_ip", g.localIp},
-                                      {"tunnel_mode", g.tunnelMode},
-                                      {"pools", g.pools}});
+        {
+            json row = {{"name", g.name},
+                        {"interface", g.interfaceName},
+                        {"local_ip", g.localIp},
+                        {"tunnel_interface", g.tunnelInterface},
+                        {"tunnel_mode", g.tunnelMode},
+                        {"pools", g.pools}};
+            if (stats != ops.end() && stats->second.contains("gp_gateway_users"))
+                if (const auto& users = stats->second["gp_gateway_users"]; users.contains(g.name))
+                    row["users"] = users[g.name];
+            published(row);
+            gp["gateways"].push_back(std::move(row));
+        }
 
         // ── How it is running ─────────────────────────────────────────────────────────────────
         json health = json::object();
@@ -1128,6 +1259,57 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
         fw["tunnels"] = std::move(tunnels);
         fw["ike"] = std::move(ike);
         fw["gp"] = std::move(gp);
+
+        // ── How traffic leaves ────────────────────────────────────────────────────────────────
+        pbf["list"] = nm::readPbfRules(pbfDoc, addresses);
+        pbf["total"] = pbf["list"].size();
+        nm::PathInputs paths{fw["interfaces"]["list"], routes, nat["list"], pbf["list"], {}, {}};
+        for (const auto& t : tuns)
+            if (t.enabled && !t.inner.empty() && !t.outer.empty())
+                paths.outerOf.emplace(t.inner, t.outer);
+        for (const auto& g : gateways)
+            if (!g.tunnelInterface.empty())
+                paths.gpTunnels.push_back(g.tunnelInterface);
+        // People whose app sends only some networks here do not go to the Internet through here.
+        std::vector<std::string> online;
+        for (std::size_t n = 0; n < gateways.size(); ++n)
+        {
+            const auto& g = gateways[n];
+            if (g.tunnelInterface.empty())
+                continue;
+            std::vector<std::string> access;
+            for (const auto& a : g.access)
+                access.push_back(addresses.count(a) ? addresses[a] : a);
+            json reach = nm::reachOf(paths, g.tunnelInterface, g.everything, access);
+            if (reach["internet"])
+                online.push_back(g.tunnelInterface);
+            json& row = fw["gp"]["gateways"][n];
+            row["split"] = !g.everything;
+            row["access"] = std::move(access);
+            row["reach"] = std::move(reach);
+        }
+        paths.gpTunnels = std::move(online);
+        fw["paths"] = nm::pathsOut(paths);
+
+        json routing = {{"collected", !routes.empty()},
+                        {"empty", emptyRoutes && routes.empty()},
+                        {"advanced", routes.value("advanced", false)},
+                        {"collected_at", routes.value("collected_at", std::string())},
+                        {"defaults", routes.value("defaults", json::array())},
+                        {"networks", routes.value("networks", json::object())}};
+        for (auto& n : routing["networks"])   // the count is what is drawn, the list is for the panel
+            if (n["list"].size() > 60)
+                n["list"].erase(n["list"].begin() + 60, n["list"].end());
+        fw["routing"] = std::move(routing);
+        fw["nat"] = std::move(nat);
+        fw["pbf"] = std::move(pbf);
+        // Read for the rules view only: nothing drawn depends on it. A rulebase runs to thousands on
+        // a big box, and the page carries every firewall, so past a limit the rest is counted.
+        security["list"] = nm::readSecurityRules(secDoc, addresses);
+        security["total"] = security["list"].size();
+        if (security["list"].size() > 1500)
+            security["list"].erase(security["list"].begin() + 1500, security["list"].end());
+        fw["security"] = std::move(security);
         out["devices"].push_back(std::move(fw));
     }
 

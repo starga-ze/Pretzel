@@ -33,9 +33,8 @@ std::string intFieldAsText(const nlohmann::json& root, const char* key)
 constexpr int kRetentionDays = 14;
 
 // How many samples per stream keep their raw response body. Everything older keeps its row but
-// releases the payload (body_aged). At the 64 KB collectord keeps and a 60-second poll, retaining
-// every body for the full window would be ~1.3 GB per stream; retaining the newest 50 is ~3 MB, and
-// 50 covers the only question a body is ever opened to answer — "what is this endpoint returning
+// releases the payload (body_aged). At a 60 KB answer and a 60-second poll, retaining every body for
+// the full window would be ~1.2 GB per stream; retaining the newest 50 is ~3 MB, and 50 covers the only question a body is ever opened to answer — "what is this endpoint returning
 // right now".
 constexpr int kBodiesPerStream = 50;
 

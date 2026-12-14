@@ -3276,13 +3276,13 @@ body.is-col-resizing { cursor: col-resize; user-select: none; }
 .lbl-sub { font-weight: 400; color: var(--text-muted); }
 
 /* Selects default to the platform widget, which ignores the surrounding design entirely. */
-.field-row select, .item-top select {
+.field-row select {
   appearance: none; -webkit-appearance: none; -moz-appearance: none;
   padding-right: 30px; cursor: pointer;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 9px center; background-size: 15px;
 }
-.field-row select:hover, .item-top select:hover { border-color: var(--text-muted); }
+.field-row select:hover { border-color: var(--text-muted); }
 
 /* ══════════════════════════════════════
    CONFIGURATION TABLES — search · sort · per-column filter   (see www/js/table-tools.js)
@@ -3608,26 +3608,79 @@ body.is-col-resizing { cursor: col-resize; user-select: none; }
 .param-row .icon-btn svg { width: 13px; height: 13px; }
 
 /* ── API Connector: the collected-endpoint schedule ─────────────────────────────────────
-   A connector is a policy, so its editor is a list of rows: which endpoint, how often, on/off,
-   and a test that proves that one row end to end. */
-.item-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+   The editor lists what is collected; choosing and scheduling happen in a window of their own. */
+.item-head { display: flex; align-items: center; gap: 7px; margin: 18px 0 6px; }
 .item-head label { font-size: 12px; color: var(--text-muted); font-weight: 600; }
-.item-list { display: flex; flex-direction: column; gap: 12px; margin-bottom: 8px; }
+.item-head .btn-sm { margin-left: auto; }
+.item-head .btn-sm:disabled, .ep-bulk .btn-sm:disabled { opacity: .5; cursor: not-allowed; }
 
-.item-row { border: 1px solid var(--border); border-radius: 10px; padding: 12px; background: var(--surface); }
-
-/* Row 1: the endpoint itself gets the full width, plus its own remove control. */
-.item-top { display: flex; align-items: center; gap: 8px; }
-.item-top select {
-  flex: 1 1 auto; min-width: 0;
-  height: 42px; padding: 0 36px 0 13px;
-  font-family: var(--font-ui); font-size: 13.5px; font-weight: 500; letter-spacing: -0.01em;
-  color: var(--text); background-color: var(--surface-2);
-  border: 1px solid var(--border); border-radius: 10px;
-  transition: border-color .15s ease, box-shadow .15s ease;
+.ep-sum { border: 1px solid var(--border); border-radius: 8px; max-height: 320px; overflow-y: auto; }
+.ep-sum-c { font-size: 12px; color: var(--text-muted); }
+.ep-sum-r {
+  display: flex; align-items: center; gap: 10px; padding: 7px 11px;
+  font-size: 12px; color: var(--text);
 }
-.item-top select:hover { border-color: var(--text-muted); }
-.item-top select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(249,115,22,.14); }
+.ep-sum-r + .ep-sum-r { border-top: 1px solid var(--border); }
+.ep-sum-r.off { color: var(--text-muted); }
+.ep-sum-n { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ep-sum-i { color: var(--text-muted); min-width: 30px; text-align: right; }
+.ep-sum-none { padding: 16px 11px; font-size: 12px; color: var(--text-muted); text-align: center; }
+
+/* Over the slide-over it was opened from (501), under the shared dialog (600) that shows a test. */
+.cm-overlay.ep-overlay { z-index: 560; }
+.ep-overlay .cm-dialog { height: 86vh; }
+.ep-bar {
+  flex: 0 0 auto; display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+  padding: 11px 20px; border-bottom: 1px solid var(--border);
+}
+.ep-bar .seg { padding: 2px; border-radius: 8px; }
+.ep-bar .seg-btn { padding: 3px 11px; font-size: 12px; border-radius: 6px; }
+.ep-bulk { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-muted); }
+.ep-bulk.is-idle { visibility: hidden; }
+.ep-int { width: 118px; }
+.ep-int .cs-trigger { padding: 4px 10px; font-size: 12px; }
+.ep-custom { display: none; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
+.ep-int.is-custom .cs { display: none; }
+.ep-int.is-custom .ep-custom { display: flex; }
+.ep-custom input {
+  width: 78px; padding: 4px 8px; font: inherit; color: var(--text);
+  background: var(--surface); border: 1px solid var(--accent); border-radius: 8px; outline: none;
+}
+
+.cm-body.ep-body { padding: 0; }
+.ep-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.ep-table th {
+  position: sticky; top: 0; z-index: 1; background: var(--surface-2); text-align: left;
+  font-size: 11px; font-weight: 600; color: var(--text-muted); padding: 8px 10px;
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+.ep-table td { padding: 7px 10px; color: var(--text); vertical-align: middle; }
+.ep-table tbody { border-bottom: 1px solid var(--border); }
+.ep-table tbody:hover { background: var(--surface-hover); }
+.ep-table tbody.is-on { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.ep-table .ep-c-ck { width: 48px; padding-left: 20px; }
+.ep-table .ep-c-type { width: 150px; color: var(--text-muted); }
+.ep-table .ep-c-int { width: 138px; }
+.ep-table .ep-c-en { width: 76px; }
+.ep-table .ep-c-test { width: 78px; padding-right: 20px; text-align: right; }
+.ep-table .ep-c-ck input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; vertical-align: middle; }
+.ep-table label:not(.tgl) { display: block; cursor: pointer; }
+.ep-table .tgl { vertical-align: middle; }
+.ep-n, .ep-s { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ep-n { font-weight: 600; }
+.ep-s { font-size: 11px; color: var(--text-muted); margin-top: 1px; }
+.ep-table tbody.is-off .ep-n { color: var(--text-muted); }
+/* A schedule belongs to an endpoint that is collected; the space is kept so ticking moves nothing. */
+.ep-table tbody:not(.is-on) td :is(.ep-int, .tgl) { visibility: hidden; }
+.ep-result:has(> [data-ep-result]:empty) { display: none; }
+.ep-result td { padding-top: 0; }
+.ep-result .test-panel { margin: 0 0 4px; }
+.ep-none { padding: 28px 20px; text-align: center; font-size: 12px; color: var(--text-muted); }
+.ep-none a { color: var(--accent); }
+
+@media (max-width: 760px) {
+  .ep-table .ep-c-type { display: none; }
+}
 
 /* Custom select (window.NMS.utils.enhanceSelect) — one dropdown design on Windows, macOS and Linux.
    The native <select> is hidden but kept in the DOM as the value store, so wiring is unaffected. */
@@ -3821,7 +3874,6 @@ body.is-col-resizing { cursor: col-resize; user-select: none; }
 .nav-flyout-item.active .nav-flyout-note { color: color-mix(in srgb, var(--accent) 70%, var(--text-muted)); }
 
 .cs { position: relative; display: block; width: 100%; }
-.item-top .cs { flex: 1 1 auto; min-width: 0; }
 .cs > select { display: none; }
 .cs-trigger {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 11px;
@@ -3857,28 +3909,6 @@ body.is-col-resizing { cursor: col-resize; user-select: none; }
 .cs-opt.sel.active, .cs-opt.sel:hover { background: rgba(249,115,22,.14); }
 .cs-opt.disabled { color: var(--text-muted); opacity: .5; cursor: not-allowed; }
 .cs-opt.disabled:hover { background: transparent; }
-
-/* Row 2: how often, whether it's live, and the test — spaced out, not crammed. */
-.item-ctl { display: flex; align-items: center; gap: 14px; margin-top: 10px; }
-.item-ctl-spacer { flex: 1 1 auto; }
-.item-int-wrap { display: flex; align-items: center; gap: 6px; font-size: 11px;
-  color: var(--text-muted); white-space: nowrap; }
-.item-int {
-  width: 62px; padding: 6px 8px; font-size: 12px; text-align: right; font-family: var(--font-mono);
-  border: 1px solid var(--border); border-radius: 7px; background: var(--surface-2); color: var(--text);
-}
-.item-int:focus { outline: none; border-color: var(--accent); }
-.item-en { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--text-muted);
-  white-space: nowrap; cursor: pointer; }
-/* The switch reads as on or off by itself, so the word beside it follows the state rather than
-   sitting at one weight over both. */
-.item-en:has(input:checked) { color: var(--text); }
-.item-row .icon-btn { width: 28px; height: 28px; flex: 0 0 auto; }
-.item-row .icon-btn svg { width: 14px; height: 14px; }
-
-.item-path { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-muted);
-  margin-top: 11px; padding-top: 10px; border-top: 1px dashed var(--border); word-break: break-all; }
-.item-result:not(:empty) { margin-top: 8px; }
 
 /* endpoint-count summary in the connector list (the "Collection Rule" column) */
 /* Endpoint Control — one row style (.epc-row) shared by the inline cell and the hover card, so

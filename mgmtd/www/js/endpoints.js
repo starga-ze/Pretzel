@@ -330,7 +330,8 @@
   // ── Cross-module surface ─────────────────────────────────────────────────────
   window.NMS.apiEndpoints = {
     list: () => state.endpoints.map(e => ({
-      oid: e.oid, name: e.name, device_type: e.device_type, subtype: e.subtype,
+      oid: e.oid, name: e.name, description: e.description || '', device_type: e.device_type,
+      subtype: e.subtype, type_label: (SUBTYPES[e.subtype] || {}).label || '',
       path: effectivePath(e), url: effectiveUrl(e),
     })),
     byOid: (oid) => state.endpoints.find(e => e.oid === oid) || null,

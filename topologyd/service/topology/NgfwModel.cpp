@@ -99,6 +99,24 @@ const char* ifRoleName(IfRole r)
     return "unknown";
 }
 
+IfRole interfaceRole(const std::string& name, const std::vector<std::string>& addresses, const PortUse& use)
+{
+    if (name.rfind("loopback", 0) == 0)
+        return IfRole::Loopback;
+    if (name.rfind("tunnel", 0) == 0)
+        return IfRole::Tunnel;
+    if (addresses.empty())
+        return IfRole::Unknown;
+    if (hasPublicAddress(addresses))
+        return IfRole::Wan;
+    return use.defaultRoute || use.vpn || (use.globalProtect && !use.anotherWayOut) ? IfRole::Edge : IfRole::Lan;
+}
+
+bool hasPublicAddress(const std::vector<std::string>& addresses)
+{
+    return std::any_of(addresses.begin(), addresses.end(), [](const std::string& a) { return !isPrivateV4(a); });
+}
+
 const char* peerKindName(PeerKind k)
 {
     switch (k)
@@ -265,6 +283,11 @@ std::string resourcePath(const json& endpoint)
         {"/network/interface/tunnel/units", "/Network/TunnelInterfaces"},
         {"/network/tunnel/ipsec", "/Network/IPSecTunnels"},
         {"/network/ike/gateway", "/Network/IKEGatewayNetworkProfiles"},
+        {"/vsys/entry/address", "/Objects/Addresses"},
+        {"/shared/address", "/Objects/Addresses"},
+        {"/rulebase/nat/rules", "/Policies/NatRules"},
+        {"/rulebase/pbf/rules", "/Policies/PolicyBasedForwardingRules"},
+        {"/rulebase/security/rules", "/Policies/SecurityRules"},
         {"/global-protect/global-protect-portal", "/Network/GlobalProtectPortals"},
         {"/global-protect/global-protect-gateway", "/Network/GlobalProtectGateways"},
     };
@@ -309,6 +332,43 @@ json fromConfigXml(const std::string& body)
                         entries.push_back(elementToJson(inner));
         }
     return json{{"result", {{"entry", std::move(entries)}}}};
+}
+
+std::string wholeEntries(const std::string& cutBody)
+{
+    static const std::string kEnd = "</entry>";
+    const auto last = cutBody.rfind(kEnd);
+    if (last == std::string::npos)
+        return {};
+    std::string out = cutBody.substr(0, last + kEnd.size());
+
+    std::vector<std::string> open;
+    for (std::size_t at = out.find('<'); at != std::string::npos; at = out.find('<', at))
+    {
+        if (out.compare(at, 9, "<![CDATA[") == 0)
+        {
+            const auto end = out.find("]]>", at);
+            if (end == std::string::npos)
+                return {};
+            at = end;
+            continue;
+        }
+        const auto end = out.find('>', at);
+        if (end == std::string::npos)
+            return {};
+        if (out[at + 1] == '/')
+        {
+            if (open.empty())
+                return {};
+            open.pop_back();
+        }
+        else if (out[at + 1] != '?' && out[at + 1] != '!' && out[end - 1] != '/')
+            open.push_back(out.substr(at + 1, out.find_first_of(" \t\r\n>", at) - at - 1));
+        at = end;
+    }
+    for (auto tag = open.rbegin(); tag != open.rend(); ++tag)
+        out += "</" + *tag + ">";
+    return out;
 }
 
 json entriesOf(const json& doc)
@@ -533,27 +593,39 @@ std::vector<GpGateway> readGpGateways(const json& doc)
 
         // The client IP pools, which are the only part of a gateway that shows up as routing on the
         // LAN side — worth carrying because "where do VPN users appear from" is a real question.
+        g.tunnelInterface = str(e, "remote-user-tunnel");
         if (e.contains("remote-user-tunnel-configs"))
         {
+            const auto membersOf = [](const json& o, const char* key)
+            {
+                std::vector<std::string> list;
+                const auto at = o.find(key);
+                if (at == o.end() || !at->is_object() || !at->contains("member"))
+                    return list;
+                const json& m = (*at)["member"];
+                for (const auto& v : m.is_array() ? m : json::array({m}))
+                    if (v.is_string())
+                        list.push_back(v.get<std::string>());
+                return list;
+            };
+            std::size_t groups = 0, split = 0;
             for (const auto& c : entriesOf(e["remote-user-tunnel-configs"]))
             {
-                if (!c.is_object() || !c.contains("ip-pool"))
+                if (!c.is_object())
                     continue;
-                const json& pool = c["ip-pool"];
-                if (!pool.is_object() || !pool.contains("member"))
-                    continue;
-                const json& m = pool["member"];
-                if (m.is_array())
-                {
-                    for (const auto& v : m)
-                        if (v.is_string())
-                            g.pools.push_back(v.get<std::string>());
-                }
-                else if (m.is_string())
-                {
-                    g.pools.push_back(m.get<std::string>());
-                }
+                ++groups;
+                for (auto& p : membersOf(c, "ip-pool"))
+                    g.pools.push_back(std::move(p));
+
+                const auto st = c.find("split-tunneling");
+                const auto routes = st != c.end() && st->is_object() ? membersOf(*st, "access-route") : std::vector<std::string>{};
+                if (!routes.empty() && std::find(routes.begin(), routes.end(), "0.0.0.0/0") == routes.end())
+                    ++split;
+                for (const auto& r : routes)
+                    if (std::find(g.access.begin(), g.access.end(), r) == g.access.end())
+                        g.access.push_back(r);
             }
+            g.everything = groups == 0 || split < groups;
         }
 
         out.push_back(std::move(g));

@@ -31,6 +31,13 @@ void resolvePeers(nlohmann::json& model);
 // Point each member of an HA pair at the other when both are in scope (ha.peer_device).
 void pairHa(nlohmann::json& devices);
 
+// The tunnels that run between two firewalls in scope, each once with both of its ends:
+// ngfw.pairs = [{"a": end, "b": end}], an end being {device, device_name, interface, local_ip,
+// tunnel, tunnel_interface, state, up, total}. The far end's `tunnel` is empty when that firewall
+// does not report one. A link whose far end is found this way becomes "managed" like the ones
+// resolvePeers finds by address.
+void pairTunnels(nlohmann::json& ngfw);
+
 // Which end is the hub; see the definition.
 nlohmann::json shapeOf(const nlohmann::json& ngfw);
 

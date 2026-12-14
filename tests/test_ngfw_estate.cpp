@@ -2,6 +2,7 @@
 // (NgfwEstate).
 
 #include "service/topology/NgfwEstate.h"
+#include "service/topology/NgfwModel.h"
 #include "service/topology/NgfwOps.h"
 
 #include <gtest/gtest.h>
@@ -82,6 +83,16 @@ TEST(ReadOp, SystemLeavesOutWhatTheDeviceDoesNotKnow)
     EXPECT_EQ(s["version"], "11.1.13");
     EXPECT_EQ(s["mgmt_ip"], "192.168.1.189");
     EXPECT_FALSE(s.contains("serial"));
+}
+
+TEST(ReadOp, GpAppVersionIsLeftOutUntilOneIsActivated)
+{
+    const auto app = [](const std::string& version) {
+        return readOp(Op::System, ok("<system><hostname>FW</hostname><global-protect-client-package-version>" + version +
+                                     "</global-protect-client-package-version></system>"));
+    };
+    EXPECT_EQ(app("6.2.8-c263")["gp_version"], "6.2.8-c263");
+    EXPECT_FALSE(app("0.0.0").contains("gp_version"));
 }
 
 TEST(ReadOp, ManagementCpuIsWhatTopDoesNotCallIdle)
@@ -168,6 +179,93 @@ TEST(ReadOp, VpnFlowListsIpsecTunnelsWithTheirPeer)
     EXPECT_EQ(f["list"][1]["up"], false);
 }
 
+TEST(ReadOp, InterfacesLeaveOutWhatCarriesNoTraffic)
+{
+    const json r = readOp(Op::Interfaces, ok(
+        "<hw/><ifnet><entry><name>ha1-a</name><fwd>ha</fwd><ip>N/A</ip></entry><entry><name>hsci</name></entry>"
+        "<entry><name>loopback</name><fwd>N/A</fwd></entry><entry><name>tunnel</name></entry>"
+        "<entry><name>loopback.1</name><zone>LAN</zone><fwd>vr:default</fwd><ip>172.16.19.1/32</ip></entry></ifnet>"));
+    ASSERT_EQ(r["list"].size(), 1u);
+    EXPECT_EQ(r["list"][0]["name"], "loopback.1");
+}
+
+// A bare interface someone configured is a port like any other: here the firewall's only loopback is
+// "loopback" itself, in zone Trust, and dropping it put a GlobalProtect gateway on it in no zone.
+TEST(ReadOp, InterfacesKeepABareInterfaceThatWasConfigured)
+{
+    const json r = readOp(Op::Interfaces, ok(
+        "<hw/><ifnet><entry><name>loopback</name><zone>Trust</zone><fwd>lr:Default</fwd><ip>172.16.129.1/32</ip></entry>"
+        "<entry><name>tunnel</name><fwd>N/A</fwd><ip>N/A</ip></entry><entry><name>vlan</name></entry></ifnet>"));
+    ASSERT_EQ(r["list"].size(), 1u);
+    EXPECT_EQ(r["list"][0]["name"], "loopback");
+    EXPECT_EQ(r["list"][0]["zone"], "Trust");
+    EXPECT_EQ(r["list"][0]["router"], "Default");
+}
+
+TEST(ReadOp, GpGatewayStatusSaysWhichPortUsersArriveOn)
+{
+    EXPECT_EQ(opOf(op("<show><global-protect-gateway><gateway/></global-protect-gateway></show>")), Op::GpGateways);
+    const json r = readOp(Op::GpGateways, ok("<entry><gateway-name>GW</gateway-name><tunnel-interface>tunnel.14</tunnel-interface>"
+        "<local-address-ip>211.0.0.1</local-address-ip><encap-interface>ethernet1/2</encap-interface><configs>"
+        "<entry><ip-pool><member>172.16.1.1 - 172.16.1.20</member></ip-pool></entry>"
+        "<entry><ip-pool><member>172.16.2.1 - 172.16.2.20</member></ip-pool></entry></configs></entry>"));
+    ASSERT_EQ(r["list"].size(), 1u);
+    EXPECT_EQ(r["list"][0], (json{{"name", "GW"}, {"interface", "ethernet1/2"}, {"local_ip", "211.0.0.1"},
+                                  {"tunnel_interface", "tunnel.14"},
+                                  {"pools", {"172.16.1.1 - 172.16.1.20", "172.16.2.1 - 172.16.2.20"}}}));
+}
+
+TEST(ReadOp, GpUsersAreAlsoCountedPerGateway)
+{
+    const json r = readOp(Op::GpStats, ok("<Gateway><name>a</name><CurrentUsers>2</CurrentUsers></Gateway>"
+                                          "<Gateway><name>b</name><CurrentUsers>0</CurrentUsers></Gateway>"
+                                          "<TotalCurrentUsers>2</TotalCurrentUsers>"));
+    EXPECT_EQ(r["gp_gateway_users"], (json{{"a", 2}, {"b", 0}}));
+}
+
+TEST(ReadOp, VpnGatewaysSplitTheAddressFromTheIdentity)
+{
+    EXPECT_EQ(opOf(op("<show><vpn><gateway></gateway></vpn></show>")), Op::VpnGateways);
+    const json r = readOp(Op::VpnGateways, ok("<entries>"
+        "<entry><name>VINA2</name><v1><peer-id>103.0.0.5(ipaddr:172.31.13.5)</peer-id><local-id>211.0.0.1</local-id></v1></entry>"
+        "<entry><name>Dev</name><v1><peer-id>(email:a@b.c)</peer-id><local-id>211.0.0.1(email:d@b.c)</local-id></v1></entry>"
+        "</entries>"));
+    ASSERT_EQ(r["list"].size(), 2u);
+    EXPECT_EQ(r["list"][0], (json{{"name", "VINA2"}, {"peer", "103.0.0.5"}, {"peer_id", "172.31.13.5"}, {"local", "211.0.0.1"}}));
+    EXPECT_FALSE(r["list"][1].contains("peer"));
+    EXPECT_EQ(r["list"][1]["peer_id"], "a@b.c");
+}
+
+TEST(TunnelRuns, ProxyIdsAreOneTunnel)
+{
+    const auto flow = [](const std::string& name, const std::string& state) {
+        return json{{"name", name}, {"state", state}, {"up", state == "active"}, {"peer", "1.1.1.1"}, {"outer", "ethernet1/2"}};
+    };
+    const json r = tunnelRuns(json::array({flow("hq:A", "active"), flow("hq:B", "init"), flow("up", "active"),
+                                           flow("backup:A", "init"), flow("backup:B", "init"),
+                                           flow("broken:A", "init"), flow("broken:B", "inactive")}));
+    ASSERT_EQ(r.size(), 4u);
+    EXPECT_EQ(r["hq"]["state"], "partial");
+    EXPECT_EQ(r["hq"]["up"], 1);
+    EXPECT_EQ(r["hq"]["total"], 2);
+    EXPECT_EQ(r["hq"]["outer"], "ethernet1/2");
+    EXPECT_EQ(r["up"]["state"], "up");
+    EXPECT_EQ(r["backup"]["state"], "idle");
+    EXPECT_EQ(r["broken"]["state"], "down");
+}
+
+TEST(CutBody, KeepsEveryCompleteEntry)
+{
+    const std::string whole = "<?xml version=\"1.0\"?><response status=\"success\"><result><IPSec>"
+                              "<entry><name>a</name><state>active</state><x/></entry>"
+                              "<entry><name>b</name><note><![CDATA[1 < 2]]></note><state>init</state></entry></IPSec></result></response>";
+    const std::string cut = whole.substr(0, whole.find("<entry><name>b") + 20);
+    EXPECT_EQ(readOp(Op::VpnFlow, wholeEntries(cut))["list"].size(), 1u);
+    EXPECT_EQ(readOp(Op::VpnFlow, wholeEntries(whole.substr(0, whole.size() - 12)))["list"].size(), 2u);
+    EXPECT_EQ(wholeEntries("<response status=\"success\"><result><IPSec><ent"), "");
+    EXPECT_EQ(wholeEntries(""), "");
+}
+
 // ── Across firewalls ──────────────────────────────────────────────────────────────────────────
 
 TEST(Peers, AnAddressOnAnotherFirewallIsThatFirewall)
@@ -208,6 +306,83 @@ TEST(Peers, AServiceConnectionOnlyPrismaReportsIsAddedOnce)
                         {link("a", "service_connection", "hq.kr.sc.tok.gpcloudservice.com", "tok")}, {tenant});
     resolvePeers(known);
     EXPECT_EQ(known["ngfw"]["links"].size(), 1u);
+}
+
+namespace
+{
+
+json tunnel(const std::string& device, const std::string& name, const std::string& local, const std::string& peer,
+            const std::string& inner = "")
+{
+    return {{"device", device}, {"device_name", "fw-" + device}, {"kind", "external"}, {"tunnel", name},
+            {"local_ip", local}, {"peer", peer}, {"label", peer}, {"tunnel_interface", inner}, {"state", "up"}};
+}
+
+json pairsOf(json& m)
+{
+    resolvePeers(m);
+    pairTunnels(m["ngfw"]);
+    return m["ngfw"]["pairs"];
+}
+
+}
+
+TEST(Pairs, TwoReportsOfOneTunnelAreOneTunnel)
+{
+    json m = estate({firewall("a", "", "203.0.113.1/28"), firewall("b", "", "203.0.113.2/28")},
+                    {tunnel("a", "to-b", "203.0.113.1", "203.0.113.2"), tunnel("b", "to-a", "203.0.113.2", "203.0.113.1"),
+                     tunnel("a", "partner", "203.0.113.1", "198.51.100.9")});
+    const json p = pairsOf(m);
+    ASSERT_EQ(p.size(), 1u);
+    EXPECT_EQ(p[0]["a"]["tunnel"], "to-b");
+    EXPECT_EQ(p[0]["b"]["tunnel"], "to-a");
+    EXPECT_EQ(m["ngfw"]["links"][2]["kind"], "external");
+}
+
+// a (public) and b (behind a NAT, so a knows it as 198.51.100.5).
+TEST(Pairs, ANatIsSeenThroughByTunnelSubnetOrByIdentity)
+{
+    json a = firewall("a", "", "203.0.113.1/28"), b = firewall("b", "", "172.31.13.5/29");
+    const json links = {tunnel("a", "to-b", "203.0.113.1", "198.51.100.5", "tunnel.5"),
+                        tunnel("b", "to-a", "172.31.13.5", "203.0.113.1", "tunnel.22")};
+
+    json unknown = estate({a, b}, links);
+    const json alone = pairsOf(unknown);
+    ASSERT_EQ(alone.size(), 1u);   // b dials a, and which of a's tunnels answers is not known
+    EXPECT_EQ(alone[0]["a"]["device"], "b");
+    EXPECT_EQ(alone[0]["b"]["interface"], "ethernet1/1");
+    EXPECT_EQ(alone[0]["b"]["tunnel"], "");
+    EXPECT_EQ(unknown["ngfw"]["links"][0]["kind"], "external");
+
+    json numberedA = a, numberedB = b;
+    numberedA["interfaces"]["list"].push_back({{"name", "tunnel.5"}, {"addresses", {"169.254.12.2/30"}}});
+    numberedB["interfaces"]["list"].push_back({{"name", "tunnel.22"}, {"addresses", {"169.254.12.1/30"}}});
+    json numbered = estate({numberedA, numberedB}, links);
+    const json bySubnet = pairsOf(numbered);
+    ASSERT_EQ(bySubnet.size(), 1u);
+    EXPECT_EQ(numbered["ngfw"]["links"][0]["kind"], "managed");
+    EXPECT_EQ(numbered["ngfw"]["links"][0]["peer_device"], "b");
+    EXPECT_EQ(numbered["ngfw"]["links"][0]["label"], "fw-b");
+
+    json identified = links;
+    identified[0]["peer_id"] = "172.31.13.5";
+    json withId = estate({a, b}, identified);
+    const json byId = pairsOf(withId);
+    ASSERT_EQ(byId.size(), 1u);
+    EXPECT_FALSE(byId[0]["b"]["tunnel"].get<std::string>().empty());
+}
+
+TEST(Pairs, AStandbyMemberIsNotAnEnd)
+{
+    json active = firewall("a1", "", "203.0.113.1/28"), standby = firewall("a2", "", "203.0.113.1/28");
+    standby["ha"] = {{"enabled", true}, {"state", "passive"}};
+    json m = estate({standby, active, firewall("b", "", "203.0.113.2/28")},
+                    {tunnel("a2", "to-b", "203.0.113.1", "203.0.113.2"), tunnel("a1", "to-b", "203.0.113.1", "203.0.113.2"),
+                     tunnel("b", "to-a", "203.0.113.2", "203.0.113.1")});
+    const json p = pairsOf(m);
+    ASSERT_EQ(p.size(), 1u);
+    EXPECT_EQ(p[0]["a"]["device"], "a1");
+    EXPECT_EQ(p[0]["b"]["device"], "b");
 }
 
 TEST(HaPair, MembersPointAtEachOtherByManagementAddress)

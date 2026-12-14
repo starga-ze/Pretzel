@@ -50,9 +50,10 @@ constexpr const char* kTs = "YYYY-MM-DD\"T\"HH24:MI:SSOF";
 constexpr int kDefaultWindowHours = 24;
 constexpr int kMaxWindowHours = 24 * 14;   // engined's metadata retention — asking for more is empty
 
-// Points in a stream's spark series. Enough to read a rhythm at a glance; small enough that a few
-// hundred streams stay a modest response.
-constexpr int kSparkPoints = 30;
+// Points in a stream's spark series: its newest polls, however far back they go. A time window drew a
+// daily endpoint as one bar next to an hourly one's twenty-four; a count draws every stream's rhythm
+// at the same length. Bounded by engined's retention, nothing else.
+constexpr int kSparkPoints = 20;
 
 int intParam(const std::string& target, const char* key, int fallback, int lo, int hi)
 {
@@ -272,7 +273,8 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
             window[streamKey(r[0], r[1])] = Window{r[2], r[3], r[4], r[5], r[6], r[7], r[8]};
         }
 
-        // Spark: the newest kSparkPoints per stream, oldest first so the series reads left to right.
+        // Spark: the newest kSparkPoints per stream whenever they were taken, oldest first so the
+        // series reads left to right.
         // The inner select names its columns rather than `*` — `body` must not be dragged through a
         // window function it is not needed by.
         std::unordered_map<std::string, json> spark;
@@ -282,11 +284,10 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
                        "  SELECT connector_oid, endpoint_oid, collected_at, ok, latency_ms, "
                        "         row_number() OVER (PARTITION BY connector_oid, endpoint_oid "
                        "                            ORDER BY collected_at DESC) AS rn "
-                       "  FROM api_collection "
-                       "  WHERE collected_at > now() - ($1 || ' hours')::interval"
-                       ") ranked WHERE rn <= $2::int "
+                       "  FROM api_collection"
+                       ") ranked WHERE rn <= $1::int "
                        "ORDER BY connector_oid, endpoint_oid, collected_at",
-                 {windowArg, std::to_string(kSparkPoints)}))
+                 {std::to_string(kSparkPoints)}))
         {
             if (r.size() < 5)
                 continue;
