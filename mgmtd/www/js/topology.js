@@ -943,7 +943,7 @@
   // Past this many firewalls there is something to search.
   const SEARCH_FROM = 6;
   // How many tunnels a card lists, and how many inside networks; the panels have them all.
-  const PEER_ROWS = 14;
+  const PEER_ROWS = 8;   // the rest are "+N more", which opens the full list in the panel
   const LAN_ROWS = 8;
   // Inside zones drawn as a lane each, and the ports or ways out one lane names.
   const ZONE_LANES = 8;
@@ -1394,7 +1394,7 @@
     const flow = (src, lane, ins, leg) => {
       // An interface in no zone passes nothing in PAN-OS: there is no policy for it to match. Such a
       // way is not drawn; fwIssues says which interfaces they are.
-      if (!ins.zone || (!leg.out.zone && leg.out.kind !== 'unrouted')) return;
+      if (!ins.zone || !leg.out.zone) return;
       const pl = node('pl', (ins.zone || '?') + '>' + (leg.out.zone || '?'), () => ({ from: ins.zone, to: leg.out.zone }));
       const steps = [ins, leg.rt, leg.nt, pl, leg.out];
       const key = src + '|' + steps.map(s => s.id).join('>') + '>' + leg.dest;
@@ -1524,11 +1524,10 @@
       const ins = markDown(portNode('in', inPort));
       ins.tags.add('src-' + src).add(ins.id);
       const outPort = portFor(d, r.dnat.address);
-      // Where it leads not known: the rule names an address object that was not collected, or no
-      // route covers the address. The session still comes in, so it is drawn, to a destination
-      // that says it is not known rather than left out as if there were none.
-      const why = ipNum(r.dnat.address) === null ? 'object' : 'route';
-      const out = outPort ? markDown(portNode('out', outPort)) : node('out', 'unrouted|' + why, () => ({ kind: 'unrouted', why, zone: '' }));
+      // Where it leads not known (an address object not collected, or no route covers it): not drawn.
+      // The note under the data plane counts them, and the rules view lists them.
+      if (!outPort) return;
+      const out = markDown(portNode('out', outPort));
       const router = ifaceOf(d, inPort).router || '';
       const rt = node('rt', 'own|' + router, () => ({ kind: 'own', router, zones: new Set() }));
       (r.to || []).forEach(z => rt.zones.add(z));
@@ -1682,7 +1681,7 @@
     });
     const keyOf = (n) => (n.kind === 'tunnel' || n.kind === 'tunnels') && (tunnelsIn.get(n.zone || '') || new Set()).size > 2
       ? 'vpn|' + (n.zone || '') : n.kind === 'port' ? 'p|' + n.name : n.kind === 'tunnel' ? 't|' + n.tunnel : n.kind === 'gp' ? 'gp|' + n.lane.name
-      : n.kind === 'tunnels' ? 'ts|' + n.list.map(i => i.tunnel).join(',') : n.kind === 'unrouted' ? 'u|' + n.why : n.kind;
+      : n.kind === 'tunnels' ? 'ts|' + n.list.map(i => i.tunnel).join(',') : n.kind;
     const ifaceOfNode = (n) => {
       const key = keyOf(n);
       if (!ifaces.has(key)) {
@@ -1956,8 +1955,7 @@
         return `${i.tunnel}${outer(i.tunnel) ? ' (' + outer(i.tunnel) + ')' : ''}${l ? ' · ' + (l.tunnel || l.label) + ' · ' + tunnelWord(l) : ''}`;
       });
     } else {
-      name = 'Destination not known'; icon = 'port'; tone = 'warn';
-      info = n.why === 'object' ? 'address object not collected' : 'no route covers it';
+      name = 'not routed'; icon = 'port'; tone = 'other';
     }
     const standby = allStandby(n);
     return `<button class="nf-if is-${n.side} ${n.down ? 'is-down' : ''} ${standby ? 'is-standby' : ''}" type="button" id="${n.id}" data-hl="${n.id}"
@@ -1984,7 +1982,6 @@
   function zoneHtml(d, view, pipe) {
     const head = (z) => {
       if (z.name) return `<span class="nf-zone-h"><span>zone</span>${esc(z.name)}</span>`;
-      if (z.list.every(i => i.kind === 'unrouted')) return '<span class="nf-zone-h is-none"><span>zone</span>not known</span>';
       const w = zonelessWord(d, z);
       return `<span class="nf-zone-h is-none"><span>zone</span>${esc(w.label)}</span>`;
     };
@@ -2026,7 +2023,7 @@
     return endCard('nf-in', 'ok', ICONS.lan, 'Internal Network', 'users and servers inside', lan.map((z) => {
       const nets = z.list.reduce((a, i) => a + (i.kind === 'port' ? behind(d, i.name).total + addressesOf(ifaceOf(d, i.name)).length : 0), 0);
       return `<div class="topo-lane" id="nf-zr-${esc(z.name)}" data-hl="zone-${esc(z.name)}">
-          <span class="topo-mini-dot"></span><span class="topo-lane-nm">${esc(z.name || 'Destination not known')}</span>
+          <span class="topo-mini-dot"></span><span class="topo-lane-nm">${esc(z.name || 'not known')}</span>
           ${nets ? `<span class="nf-st">${plural(nets, 'network')}</span>` : ''}<span class="topo-lane-l">zone</span></div>`;
     }).join('') + (servers ? `<div class="topo-end-line">Published servers <b>${servers}</b></div>` : ''));
   }
@@ -2217,25 +2214,31 @@
 
     state.focus = oid;
     lit = '';
+    const oldZoom = zoomOf(before);
     deck.innerHTML = ngfwDeck();
     deck.scrollTop = oid ? 0 : siteScroll;
+    fitNgfw();         // the new view at the size it will stay, before anything is measured
     drawNgfwLinks();   // measured now, while nothing is on the move
     const next = document.getElementById(oid ? 'ngfwBack' : cardId);
     if (next) next.focus({ preventScroll: true });
-    if (moving) slide(before, box, cardId, was);
+    if (moving) slide(before, box, cardId, was, oldZoom);
   }
 
-  function slide(before, box, cardId, was) {
+  // Every distance here is measured on screen and written into a zoomed element, where it is
+  // multiplied by that element's zoom: so each is divided by the zoom it is written under. The view
+  // being left keeps the zoom it had (oldZoom), inside a stage that may now have another.
+  function slide(before, box, cardId, was, oldZoom) {
     const stage = document.getElementById('ngfwStage');
     const at = stage.getBoundingClientRect();
+    const newZoom = zoomOf(stage);
     const runs = [];
     const run = (el, frames, o) => runs.push(el.animate(frames, Object.assign({ easing: EASE, fill: 'both' }, o)));
     // Away from the card that travels, which is also where things come back from.
-    const away = (rect, hub, far) => {
+    const away = (rect, hub, far, z) => {
       const x = rect.left + rect.width / 2 - hub.left - hub.width / 2;
       const y = rect.top + rect.height / 2 - hub.top - hub.height / 2;
       const n = Math.hypot(x, y) || 1;
-      return `translate(${(x / n * far).toFixed(1)}px, ${(y / n * far).toFixed(1)}px)`;
+      return `translate(${(x / n * far / z).toFixed(1)}px, ${(y / n * far / z).toFixed(1)}px)`;
     };
     const parts = (root) => [...root.querySelectorAll('.nf-card, .nf-box, .nf-flow > .topo-col > .topo-end')];
 
@@ -2243,8 +2246,9 @@
     const ghost = document.createElement('div');
     ghost.className = 'nf-ghost';
     ghost.setAttribute('aria-hidden', 'true');
-    Object.assign(before.style, { position: 'absolute', left: box.left - at.left + 'px', top: box.top - at.top + 'px',
-                                  width: box.width + 'px', height: box.height + 'px' });
+    Object.assign(before.style, { position: 'absolute', zoom: String(oldZoom / newZoom),
+                                  left: (box.left - at.left) / oldZoom + 'px', top: (box.top - at.top) / oldZoom + 'px',
+                                  width: box.width / oldZoom + 'px', height: box.height / oldZoom + 'px' });
     ghost.appendChild(before);
     const arriving = parts(stage);
     stage.appendChild(ghost);
@@ -2252,7 +2256,7 @@
     run(before.querySelector('.topo-links'), [{ opacity: 1 }, { opacity: 0 }], { duration: 140 });
     parts(before).map(el => [el, el.getBoundingClientRect()]).forEach(([el, rect]) => {
       if (el.id === cardId) { el.style.visibility = 'hidden'; return; }
-      run(el, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: away(rect, was || box, 70) }], { duration: 320 });
+      run(el, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: away(rect, was || box, 70, oldZoom) }], { duration: 320 });
     });
     before.removeAttribute('id');
     before.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
@@ -2262,14 +2266,14 @@
     const now = card ? card.getBoundingClientRect() : at;
     if (card && was) {
       const size = was.width / now.width || 1;
-      run(card, [{ transformOrigin: 'top left', transform: `translate(${was.left - now.left}px, ${was.top - now.top}px) scale(${size.toFixed(3)})` },
+      run(card, [{ transformOrigin: 'top left', transform: `translate(${(was.left - now.left) / newZoom}px, ${(was.top - now.top) / newZoom}px) scale(${size.toFixed(3)})` },
                  { transformOrigin: 'top left', transform: 'none' }], { duration: SLIDE_MS });
       card.querySelectorAll(':scope > :not(.topo-hd, .topo-pa-zone-t)').forEach(el =>
         run(el, [{ opacity: 0 }, { opacity: 1 }], { duration: 220, delay: SLIDE_MS - 180 }));
     }
     const wait = card && was ? SLIDE_MS - 140 : 60;
     arriving.filter(el => el !== card || !was).map(el => [el, el.getBoundingClientRect()]).forEach(([el, rect], i) =>
-      run(el, [{ opacity: 0, transform: away(rect, now, el.classList.contains('nf-card') ? 70 : -36) },
+      run(el, [{ opacity: 0, transform: away(rect, now, el.classList.contains('nf-card') ? 70 : -36, newZoom) },
                { opacity: 1, transform: 'none' }], { duration: 300, delay: wait + Math.min(i, 8) * 35 }));
     // The wires wait for the cards. Drawn while the cards are still sliding in, a line ends where a
     // card WILL be, not where it is, and the picture reads as broken until it settles. So they stay
@@ -2598,7 +2602,7 @@
       const box = document.getElementById('ngfwSearch');
       if (box) { box.focus(); box.setSelectionRange(typing, typing); }
     }
-    requestAnimationFrame(() => { syncDeck(false); drawLinks(); drawNgfwLinks(); });
+    requestAnimationFrame(() => { syncDeck(false); drawLinks(); drawNgfwLinks(true); });
   }
 
   // Both decks are laid out at all times, stacked; the viewport shows one and slides to the other.
@@ -2648,7 +2652,7 @@
 
     // Links are measured from laid-out cards, and an inactive deck is scaled — so they are only
     // worth redrawing once the fabric deck is the one on screen and settled.
-    setTimeout(view === 'fabric' ? drawLinks : drawNgfwLinks, 560);
+    setTimeout(() => (view === 'fabric' ? drawLinks() : drawNgfwLinks(true)), 560);
   }
 
   // ── Links + packets ─────────────────────────────────────────────────────────
@@ -2786,16 +2790,17 @@
     };
   }
 
-  // The fabric deck fits its screen, as the firewall deck does: a drawing taller than the deck is
-  // zoomed down until it is not, rather than scrolled. Only while the regions are folded: opening
-  // every region is asking for the long list, and that one scrolls. Never below 60%, past which the
-  // addresses stop being readable.
-  function fitFabric() {
-    const deck = document.getElementById('deck-fabric');
-    const stage = document.getElementById('topoStage');
+  // A deck fits its screen: a drawing taller than the deck is zoomed down until it is not, rather
+  // than scrolled, so every card and every line is in view at once on a laptop as on a monitor. Never
+  // below 60%, past which the addresses stop being readable; beyond that it scrolls. The fabric deck
+  // fits while its regions are folded (opening every region is asking for the long list), the
+  // firewall deck while one firewall is open (the estate grid is a list, and lists scroll).
+  function fitDeck(deckId, stageId, on) {
+    const deck = document.getElementById(deckId);
+    const stage = document.getElementById(stageId);
     if (!deck || !stage) return;
     stage.style.zoom = '';
-    if (state.planeOpen || !deck.clientHeight) return;
+    if (!on || !deck.clientHeight) return;
     // Measured again after each step: what the deck adds around the stage does not shrink with the
     // drawing, so one ratio leaves it a few pixels over and the scrollbar stays.
     let f = 1;
@@ -2806,6 +2811,10 @@
       stage.style.zoom = f.toFixed(3);
     }
   }
+  const fitFabric = () => fitDeck('deck-fabric', 'topoStage', !state.planeOpen);
+  // Not while a firewall is sliding in or out: its moves are measured against the zoom it started with.
+  const fitNgfw = () => !document.querySelector('#ngfwStage .nf-ghost') && fitDeck('deck-ngfw', 'ngfwStage', !!focused());
+  const zoomOf = (el) => parseFloat((el && el.style.zoom) || '') || 1;
 
   // Draw a computed link set into an SVG layer, packets and all. Shared by both decks: what a link
   // looks like and how a packet rides it is the page's visual language, not one deck's, and having
@@ -2955,11 +2964,12 @@
   // The row, port or card the pointer is on: its lines keep their strength, the others step back.
   let lit = '';
 
-  function drawNgfwLinks() {
+  function drawNgfwLinks(refit) {
     if (state.view !== 'ngfw') return;
     const stage = document.getElementById('ngfwStage');
     const svg = document.getElementById('ngfwLinks');
     if (!stage || !svg) return;
+    if (refit === true) fitNgfw();
 
     const rectOf = rectReader(stage);
     const drawn = [];
@@ -3711,11 +3721,11 @@
     const redraw = () => {
       if (pending) return;
       pending = true;
-      requestAnimationFrame(() => { pending = false; drawLinks(); drawNgfwLinks(); });
+      requestAnimationFrame(() => { pending = false; drawLinks(); drawNgfwLinks(true); });
     };
 
     if (root && window.ResizeObserver) new ResizeObserver(redraw).observe(root);
-    else window.addEventListener('resize', debounce(() => { drawLinks(); drawNgfwLinks(); }, 120));
+    else window.addEventListener('resize', debounce(() => { drawLinks(); drawNgfwLinks(true); }, 120));
 
     // The regions list scrolls inside its own frame now, and scrolling moves cards without resizing
     // anything — no resize event, no observer callback, and the wires would stay pinned where the

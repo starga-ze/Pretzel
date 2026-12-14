@@ -158,6 +158,10 @@
 :root[data-theme="light"] .topo-link.kind-swg,
 :root[data-theme="light"] .topo-link.kind-egress { opacity: .7; }
 :root[data-theme="light"] .topo-link.kind-internal { opacity: .5; }
+/* The light theme's softer lines are more specific than "dimmed", so dimming says so again here: a
+   filter that fades the other sessions has to fade them in both themes. */
+:root[data-theme="light"] .topo-link.is-dimmed,
+:root[data-theme="light"] .topo-dot.is-dimmed { opacity: .08; }
 
 /* The stage fills the deck rather than shrink-wrapping its content. Every card in it is sized by
    what it holds, so a tenant with one region used to leave half the frame empty and a tenant with
