@@ -21,15 +21,6 @@ namespace pz::collectord
 
 namespace
 {
-
-// Seal one plaintext field into the state document, or say why it could not be.
-//
-// Empty is not a failure — nothing to store for a field the caller did not have. `sealedAny`, when
-// given, is set once anything actually went in, which is how the caller below tells "stored
-// nothing because there was nothing" from "stored nothing because sealing is unavailable".
-//
-// This was two `[&]` closures, one per function, differing only in their return type. The capture
-// hid that both wrote to `state` and read `keyOid`; as parameters that is on the line.
 bool sealInto(nlohmann::json& state, const char* field, const std::string& plain, const std::string& keyOid,
               bool* sealedAny = nullptr)
 {
@@ -39,7 +30,8 @@ bool sealInto(nlohmann::json& state, const char* field, const std::string& plain
     const auto sealed = pz::util::secret::encrypt(plain);
     if (!sealed)
     {
-        LOG_WARN("credential store unavailable — {} not persisted (oid={})", field, keyOid);
+        LOG_ERROR("Credential not persisted: secret store unavailable — check credentials.key (field={}, oid={})",
+                  field, keyOid);
         return false;
     }
 
@@ -52,9 +44,6 @@ bool sealInto(nlohmann::json& state, const char* field, const std::string& plain
 }
 
 using json = nlohmann::json;
-
-// ── Palo Alto cloud ───────────────────────────────────────────────────────────────────────
-
 
 HostPath splitHostPath(const std::string& urlish, const std::string& defaultHost, const std::string& defaultPath)
 {
@@ -82,7 +71,6 @@ HostPath splitHostPath(const std::string& urlish, const std::string& defaultHost
         }
         catch (const std::exception&)
         {
-            // Not a port — leave the host as typed and keep the default.
         }
     }
 
@@ -97,8 +85,6 @@ pz::http::ClientRequest buildOAuthTokenRequest(const HostPath& hp, const std::st
     pz::http::ClientRequest req;
     req.host = hp.host;
     req.port = hp.port;
-    // A public CA endpoint, not a customer device: verify the chain and the hostname rather than
-    // pinning a self-signed certificate the way a device exchange does.
     req.verifyCa = true;
     req.method = "POST";
     req.target = hp.path;
@@ -110,8 +96,6 @@ pz::http::ClientRequest buildOAuthTokenRequest(const HostPath& hp, const std::st
     return req;
 }
 
-// ── Connector-test helpers ────────────────────────────────────────────────────────────────
-
 json stepJson(bool ok, std::string detail)
 {
     return {{"ok", ok}, {"detail", std::move(detail)}};
@@ -122,7 +106,6 @@ TestTarget parseTestTarget(const json& body)
     TestTarget t;
     t.host = body.value("target", std::string());
 
-    // A target may carry an explicit port ("10.0.0.1:8443"); IPv6 literals are bracketed.
     if (!t.host.empty() && t.host.front() != '[')
     {
         const auto colon = t.host.rfind(':');
@@ -141,8 +124,6 @@ TestTarget parseTestTarget(const json& body)
 
     t.fingerprint = body.value("fingerprint", std::string());
 
-    // is_object() is checked rather than assumed: nlohmann's value() throws when called on a
-    // non-object, and a malformed payload must fail the test, not the daemon.
     const auto secrets = body.value("secrets", json::object());
     if (secrets.is_object())
     {
@@ -197,7 +178,6 @@ bool recordTlsStep(const pz::http::ClientResponse& r, bool hadPin, json& out)
     return true;
 }
 
-// PAN-OS answers keygen with <response status="success"><result><key>…</key></result></response>.
 std::string extractXmlTag(const std::string& xml, const std::string& tag)
 {
     const std::string open = "<" + tag + ">";
@@ -214,7 +194,6 @@ std::string extractXmlTag(const std::string& xml, const std::string& tag)
 
 std::string xmlErrorMessage(const std::string& xml)
 {
-    // The message is either text or a list of <line> elements; only the words are wanted.
     std::string msg;
     bool inTag = false;
     for (const char c : extractXmlTag(xml, "msg"))
@@ -238,7 +217,6 @@ std::string xmlErrorMessage(const std::string& xml)
 bool xmlRejected(const std::string& body)
 {
     const auto open = body.find("<response");
-    // Only as the document's own root, so a payload that happens to quote one is not misread.
     if (open == std::string::npos || (open != 0 && body.compare(0, 5, "<?xml") != 0))
         return false;
 
@@ -252,8 +230,6 @@ pz::http::ClientRequest buildKeygenRequest(const TestTarget& t)
 {
     auto req = baseRequest(t);
 
-    // The key-generation path comes from the API Key record; customer estates differ, so it is
-    // stated rather than assumed. Credentials are appended as query parameters.
     const std::string base = t.keygenEndpoint.empty() ? std::string("/api/?type=keygen") : t.keygenEndpoint;
     req.target = base + (base.find('?') == std::string::npos ? "?" : "&") + "user=" + pz::http::urlEncode(t.username) +
                  "&password=" + pz::http::urlEncode(t.password);
@@ -267,8 +243,6 @@ std::string readKeygenKey(const pz::http::ClientResponse& res, bool hadPin, nloh
 
     if (res.status != 200)
     {
-        // The credential exchange the operator most needs to see fail — a wrong password or an
-        // unauthorised account surfaces as a device 403 here.
         out["steps"]["auth"] = stepJson(false, "HTTP " + std::to_string(res.status) + " — " + xmlErrorMessage(res.body));
         out["message"] = xmlErrorMessage(res.body);
         return {};
@@ -308,7 +282,7 @@ void sendApiCredentialState(CollectordServiceManager& sm, const std::string& key
                             const std::string& pw, const std::string& key, const std::string& expiresAt, bool ok,
                             const std::string& note)
 {
-    LOG_DEBUG("persisting api key state to engined (oid={}, ok={}, has_key={}, has_cred={}, expires={})", keyOid, ok,
+    LOG_DEBUG("API credential state sent to engined (oid={}, ok={}, has_key={}, has_cred={}, expires={})", keyOid, ok,
               !key.empty(), !id.empty() || !pw.empty(), expiresAt.empty() ? "none" : expiresAt);
 
     json state;
@@ -318,8 +292,6 @@ void sendApiCredentialState(CollectordServiceManager& sm, const std::string& key
     if (!expiresAt.empty())
         state["expires_at"] = expiresAt;
 
-    // The account (id/pw) is the durable credential — for sase the bearer token expires, so the
-    // credential is what lets a later session re-issue without re-prompting the operator.
     sealInto(state, "id_enc", id, keyOid);
     sealInto(state, "pw_enc", pw, keyOid);
     sealInto(state, "key_enc", key, keyOid);
@@ -341,8 +313,6 @@ bool sendApiCredentialStore(CollectordServiceManager& sm, const std::string& key
 {
     json state;
     state["oid"] = keyOid;
-    // Deliberately no "ok"/"note": engined reads their absence as "no test ran" and keeps the
-    // last_test_* columns as they were.
 
     bool sealedAny = false;
 
@@ -350,7 +320,7 @@ bool sendApiCredentialStore(CollectordServiceManager& sm, const std::string& key
         || !sealInto(state, "pw_enc", pw, keyOid, &sealedAny))
         return false;
     if (!sealedAny)
-        return false;   // caller asked to store nothing
+        return false;
 
     const std::string payload = state.dump();
 
@@ -367,15 +337,13 @@ bool sendApiCredentialStore(CollectordServiceManager& sm, const std::string& key
 
 void rejectTest(const std::shared_ptr<ConnectorTest>& ctx, const std::string& message)
 {
-    LOG_DEBUG("connector test rejected (seq={}, reason={})", ctx->seqNo, message);
+    LOG_DEBUG("Connector test rejected (seq={}, reason={})", ctx->seqNo, message);
     json out;
     out["ok"] = false;
     out["steps"] = json::object();
     out["message"] = message;
     sendTestResponse(*ctx->sm, ctx->seqNo, out);
 }
-
-// ── Collection sample ─────────────────────────────────────────────────────────────────────
 
 json buildCollectionSample(const std::string& connectorOid, const std::string& endpointOid,
                            const pz::http::ClientResponse& res, long long latencyMs, std::size_t maxBody)
@@ -390,7 +358,6 @@ json buildCollectionSample(const std::string& connectorOid, const std::string& e
     sample["latency_ms"] = latencyMs;
     sample["bytes"] = static_cast<std::int64_t>(res.body.size());
 
-    // Only meaningful when the request left the machine; a pin gate refusal never got a status.
     if (res.requestSent)
         sample["http_status"] = res.status;
 

@@ -1,23 +1,8 @@
-/* api-connectors.js — Configuration ▸ API Connector.
- *
- * The last step of the configuration flow (Site → Inventory → Authentication → API Endpoint →
- * API Connector). A connector is the collection POLICY for one inventory object: which
- * credential to use against it, and which endpoints to poll how often. One connector per
- * object, so a device's whole schedule is in one place; an object without a connector is
- * monitored by ICMP only.
- *
- * It holds no paths and no query parameters. An endpoint defined on the API Endpoint page is a
- * complete request, so two firewalls needing different arguments are two endpoints — which is
- * what makes a PAN-OS upgrade a re-point here rather than an edit everywhere.
- *
- * Committed under pretzel.connector.connectors.
- */
 (function () {
   'use strict';
 
   window.NMS = window.NMS || {};
 
-  // Read live (not once): settings tabs switch client-side without a page load (see core/topbar.js).
   const activeTab = () => new URLSearchParams(location.search).get('tab') || window.NMS.settingsDefaultTab;
   const DRAFT_KEY = 'api_connectors';
   const DEFAULT_INTERVAL_SEC = 60;
@@ -29,9 +14,8 @@
   let deployed = [];
   let editIdx = null;
   let draftOid = null;
-  let draftItems = [];   // the open editor's endpoints; the endpoint window edits them as one set
+  let draftItems = [];
 
-  // ── Model ────────────────────────────────────────────────────────────────────
   function normalizeItem(i) {
     const interval = parseInt(i && i.poll_interval_sec, 10);
     return {
@@ -44,31 +28,17 @@
 
   function normalize(c) {
     return {
-      // `uuid` = legacy key; a numeric oid predates the merge and is replaced.
       oid: (typeof c.oid === 'string' && c.oid) ? c.oid : (c.uuid || newUuid()),
       name: c.name || '',
       description: c.description || '',
-      object: c.object || '',              // inventory object oid
-      auth_profile: c.auth_profile || '',  // API Key profile oid
-      // What this device is collected for, each entry on its own schedule.
+      object: c.object || '',
+      auth_profile: c.auth_profile || '',
       items: (Array.isArray(c.items) ? c.items : []).map(normalizeItem).filter(i => i.endpoint),
     };
   }
 
   const blank = () => normalize({});
 
-  // ── Cross-module surface ─────────────────────────────────────────────────────
-  // The only one of the five inventory modules that published nothing, which is why the
-  // "N connectors still reference this" confirmation never appeared: api-keys.js and
-  // endpoints.js both guarded on `window.NMS.apiConnectors` and it has never existed, so
-  // `usedByCount()` was a constant zero and a credential could be deleted out from under the
-  // connector collecting with it, silently.
-  //
-  // It answers the question rather than handing out rows to be filtered. The two callers were
-  // also matching on `api_key` / `api_endpoint` / `endpoints`, field names this module stopped
-  // using when a connector gained its `items` list — so even once the object existed they would
-  // have gone on counting zero. A reference question belongs to the module that owns the
-  // reference; it is the only one that cannot get the field name wrong.
   window.NMS.apiConnectors = {
     list: () => state.connectors.map(c => ({ oid: c.oid, name: c.name })),
     usingCredential: (oid) => state.connectors.filter(c => c.auth_profile === oid).map(c => c.name),
@@ -76,7 +46,6 @@
       state.connectors.filter(c => c.items.some(i => i.endpoint === oid)).map(c => c.name),
   };
 
-  // ── Staging ──────────────────────────────────────────────────────────────────
   const stage = () => { window.NMS.draft.set(DRAFT_KEY, state.connectors); refreshPending(); };
   const refreshPending = () => window.NMS.staging.refresh();
 
@@ -110,8 +79,6 @@
     },
   });
 
-  // "5m", "1h", and "90s" where no larger unit divides it. An interval is never rounded: the figure
-  // here is the one the collector runs on.
   function shortInterval(sec) {
     for (const [size, unit] of [[86400, 'd'], [3600, 'h'], [60, 'm']]) {
       if (sec >= size && sec % size === 0) return sec / size + unit;
@@ -119,23 +86,16 @@
     return sec + 's';
   }
 
-  // ── Reference resolution ─────────────────────────────────────────────────────
   const objects = () => (window.NMS.devices && window.NMS.devices.list()) || [];
   const profiles = () => (window.NMS.apiKeys && window.NMS.apiKeys.list()) || [];
   const sites = () => (window.NMS.sites && window.NMS.sites.list()) || [];
   const objectByOid = (oid) => objects().find(o => o.oid === oid) || null;
   const siteName = (oid) => (window.NMS.sites && window.NMS.sites.label(oid)) || '';
 
-  // Devices are picked Site-first: choose a site, then only that site's devices are offered. Keeps
-  // the list short on a large estate and stops a device being bound to the wrong customer.
   function deviceOptsForSite(siteOid, selectedOid, selfOid) {
     if (!siteOid) return '<option value="">— select a site first —</option>';
     const inSite = objects().filter(o => o.site === siteOid);
     if (!inSite.length) return '<option value="">— no devices in this site —</option>';
-    // The "nothing chosen yet" row, and only while nothing is chosen. Kept because a select with no
-    // such row has no way to be unset — it would open on the first item and an operator could save a
-    // choice they never made — and dropped once there IS a choice, where it is a line that says what
-    // the closed select already shows.
     return (selectedOid ? [] : ['<option value="">— select a device —</option>']).concat(
       inSite.map(o => {
         const taken = boundElsewhere(o.oid, selfOid);
@@ -149,8 +109,6 @@
   const endpointByOid = (oid) => (window.NMS.apiEndpoints && window.NMS.apiEndpoints.byOid(oid)) || null;
   const endpointName = (oid) => { const e = endpointByOid(oid); return e ? e.name : ''; };
 
-  // The path with the endpoint's own parameters applied: as it is read on screen, or — with
-  // encodeURIComponent — as the test sends it.
   function endpointPath(oid, enc = (s) => s) {
     const e = endpointByOid(oid);
     if (!e) return '';
@@ -166,13 +124,11 @@
   const endpointApiType = (oid) => {
     const e = endpointByOid(oid);
     if (!e) return 'rest';
-    // Stored on the endpoint now; fall back to the path for records that predate the field.
     return (e.api_type === 'xml' || e.api_type === 'rest')
       ? e.api_type
       : (String(e.path || '').indexOf('/restapi/') === 0 ? 'rest' : 'xml');
   };
 
-  // Bindable = not already taken by another connector (one collector per object).
   const boundElsewhere = (oid, selfOid) =>
     state.connectors.some(c => c.object === oid && c.oid !== selfOid);
 
@@ -193,12 +149,8 @@
 
   const anyEnabled = (c) => (c.items || []).some(i => i.enabled);
 
-  // Up to this many endpoints are shown inline in the cell; beyond it, a "+N items" hint and a
-  // hover card carry the rest.
   const EPC_INLINE_LIMIT = 2;
 
-  // One endpoint line: name | interval | state. Shared by the cell and the hover card so the two
-  // read identically — same font, same colours.
   function epRowHtml(i) {
     const name = endpointName(i.endpoint);
     const label = name ? esc(name) : `${esc(i.endpoint)} (missing)`;
@@ -227,10 +179,6 @@
       </div>`;
   }
 
-  // ── Column accessors ─────────────────────────────────────────────────────────
-  // Plain text for search, filtering and ordering. A reference that no longer resolves reads as
-  // "missing" here exactly as it does in the cell, so filtering for the broken ones is possible.
-  // The site is derived from the bound device, not stored on the connector.
   const siteText = (c) => {
     const o = objectByOid(c.object);
     return o ? (siteName(o.site) || '') : '';
@@ -244,13 +192,9 @@
     if (!c.auth_profile) return 'none';
     return (window.NMS.apiKeys && window.NMS.apiKeys.label(c.auth_profile)) || 'missing';
   };
-  // What the cell lists — the endpoint names — so searching for an endpoint finds every connector
-  // that polls it. The column itself is ordered by how much this connector collects.
   const collectionText = (c) => (c.items || [])
     .map(i => endpointName(i.endpoint) || i.endpoint).filter(Boolean).join(' ');
 
-  // Hover card: the full list, using the exact same row markup as the cell. A single shared,
-  // body-mounted element positioned by the cell so the table's overflow never crops it.
   function epPopEl() {
     let el = document.getElementById('acEpPop');
     if (!el) {
@@ -269,15 +213,12 @@
 
   function showEpPop(cell) {
     const c = state.connectors[+cell.dataset.ep];
-    // A hover card appears only when the cell can't show everything — i.e. more than the inline
-    // limit; at or below it, every endpoint is already visible.
     if (!c || (c.items || []).length <= EPC_INLINE_LIMIT) return;
 
     const pop = epPopEl();
     pop.innerHTML = epPopHtml(c);
     pop.classList.add('open');
 
-    // Directly below the cell, left edges aligned; flip above only if it would leave the viewport.
     const r = cell.getBoundingClientRect();
     const pw = pop.offsetWidth, ph = pop.offsetHeight;
     let left = r.left;
@@ -293,10 +234,8 @@
     if (el) el.classList.remove('open');
   }
 
-  // ── Table (sort / filter / search) ───────────────────────────────────────────
-  // Rebuilt on every render because it names what is still missing.
   let tableEmpty = '';
-  let addBlocker = '';   // what has to be defined before a connector can be added
+  let addBlocker = '';
 
   const table = window.NMS.table.create({
     id: 'cfg.connectors',
@@ -320,8 +259,6 @@
       { key: 'collection', label: 'Endpoint Control', cls: 'col-ep', width: 33, min: 200, filter: 'text',
         text: collectionText,
         sortValue: (c) => (c.items || []).length,
-        // The hover card is anchored to this element, so the index rides on it rather than on the
-        // td — the cell markup is the tab's, the td is the table module's.
         cell: (c, i) => `<div data-ep="${i}">${collectionCell(c)}</div>` },
       { key: 'description', label: 'Description', cls: 'col-desc', width: 20, filter: 'text',
         text: (c) => c.description },
@@ -336,15 +273,10 @@
     ],
   });
 
-  // ── Render ───────────────────────────────────────────────────────────────────
   function render() {
     const el = document.getElementById('contentBody');
     if (!el || activeTab() !== 'api-connector') return;
 
-    // A connector binds three things together, so all three have to exist before one can be added.
-    // Name the missing ones: the same reasoning as saveBlocker below — a greyed-out button with no
-    // stated reason just leaves the operator guessing, and the empty-table hint is invisible once
-    // there is at least one connector in the table.
     const missingParts = [
       objects().length ? '' : 'a device',
       profiles().length ? '' : 'an API key',
@@ -359,8 +291,6 @@
          <a href="settings?tab=api-key">API key</a> and an
          <a href="settings?tab=api-endpoint">API endpoint</a> first, then bind them here.`;
 
-    // The empty state names what is missing, so it is rebuilt on every render rather than fixed at
-    // table-construction time.
     tableEmpty = `<div class="cfg-empty">No API connectors yet — ${emptyHint}</div>`;
 
     el.innerHTML = `
@@ -382,31 +312,18 @@
     wire();
   }
 
-  // ── Editor ───────────────────────────────────────────────────────────────────
-  // No gated sequence: a connector is a schedule, and an endpoint's Test proves that one end-to-end
-  // (credential exchanged, then the endpoint called) whenever the operator wants to check. Saving a
-  // schedule that has not been tested is allowed — an untested connector simply reports its failures
-  // at collection time, which is where they would surface anyway.
-
-  // Only endpoints written for this connector's device type are offered. An endpoint carries its
-  // own vendor — a SASE one names a cloud host and authenticates with a bearer token — so pairing
-  // one with a firewall would schedule a call that cannot work, and the failure would only surface
-  // at collection time as an unexplained sample.
   const usableEndpoints = (deviceType) => endpointList()
     .filter(e => (e.device_type || 'ngfw') === deviceType)
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 
   const selectedDevice = (body) => objectByOid(body.querySelector('[data-devsel]')?.value);
 
-  // The draft's endpoints the chosen device can be asked for. The rest stay in the draft until it is
-  // saved, so picking the wrong device and then the right one again loses nothing.
   function itemsFor(device) {
     if (!device) return draftItems;
     const usable = new Set(usableEndpoints(device.device_type || 'ngfw').map(e => e.oid));
     return draftItems.filter(i => usable.has(i.endpoint));
   }
 
-  // What the connector will collect, read-only: choosing and scheduling happen in their own window.
   function paintItems(body) {
     const device = selectedDevice(body);
     const items = itemsFor(device);
@@ -425,7 +342,6 @@
   }
 
   function editorForm(c) {
-    // Site is derived from the bound device when editing an existing connector.
     const curSite = (objectByOid(c.object) || {}).site || '';
     const siteOpts = (curSite ? [] : ['<option value="">— select a site —</option>']).concat(
       sites().map(s => `<option value="${esc(s.oid)}" ${curSite === s.oid ? 'selected' : ''}>${esc(s.name)}</option>`)
@@ -474,12 +390,7 @@
     });
   }
 
-  // Save is blocked only by what makes a connector meaningless, and the reason is shown rather
-  // than left for the operator to guess at a greyed-out button.
   function saveBlocker(c) {
-    // A connector is a row in a list and a name in a log line; without one there is nothing to call
-    // it. Every other object in Configuration requires a name — site, API Credential, endpoint — and
-    // this one was the exception by omission rather than by design.
     if (!c.name) return 'Give this connector a name.';
     if (!c.object) return 'Pick the device this connector collects from.';
     if (!c.auth_profile) return 'Pick the API key used against it.';
@@ -501,7 +412,6 @@
     editIdx = idx;
     const c = idx == null ? blank() : normalize(JSON.parse(JSON.stringify(state.connectors[idx])));
     draftOid = c.oid;
-    // One endpoint is polled on one schedule, so a repeated entry is the same entry.
     draftItems = c.items.filter((i, at) => c.items.findIndex(x => x.endpoint === i.endpoint) === at);
 
     document.getElementById('acTitle').textContent = idx == null ? 'Add Connector' : 'Edit Connector';
@@ -521,16 +431,10 @@
     document.getElementById('acPanel').classList.remove('open');
   };
 
-  // ── The endpoint window ─────────────────────────────────────────────────────
-  // Every endpoint the device can be asked for, in one table: tick what to collect, set how often.
-  // A connector polls twenty-odd endpoints, and adding them one dropdown at a time was most of the
-  // work of making one. Nothing reaches the connector until OK, so Cancel undoes all of it.
   const INTERVALS = [[60, '1 min'], [300, '5 min'], [900, '15 min'], [1800, '30 min'],
                      [3600, '1 hour'], [21600, '6 hours'], [43200, '12 hours'], [86400, '1 day']];
   const NEW_ITEM_SEC = 300;
 
-  // A newly ticked endpoint starts on the interval the other connectors already poll it at, so the
-  // next firewall of ten takes the first one's schedule without anyone copying it across.
   function usualInterval(endpointOid) {
     const votes = new Map();
     state.connectors.forEach(c => c.items.forEach((i) => {
@@ -540,8 +444,6 @@
     return [...votes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || NEW_ITEM_SEC;
   }
 
-  // A dropdown of the usual intervals, with "Custom" opening a seconds field in its place.
-  // `sec` null makes it a command rather than a value: it goes back to its placeholder after use.
   function intervalPicker(host, sec, onSet) {
     const command = sec === null;
     let current = sec;
@@ -561,7 +463,7 @@
         + opts.map(([s, label]) => `<option value="${s}">${label}</option>`).join('')
         + '<option value="custom">Custom…</option>';
       sel.value = v === null ? '' : String(v);
-      sel.dispatchEvent(new Event('change'));   // the themed label follows
+      sel.dispatchEvent(new Event('change'));
     };
     const set = (v) => { show(command ? null : v); onSet(v); };
 
@@ -569,7 +471,6 @@
       if (sel.value === 'custom') {
         host.classList.add('is-custom');
         input.value = current || '';
-        // After the dropdown has handed focus back to itself.
         setTimeout(() => { input.focus(); input.select(); }, 0);
       } else if (sel.value && Number(sel.value) !== current) {
         set(Number(sel.value));
@@ -669,8 +570,6 @@
     const all = ov.querySelector('[data-ep-all]');
     let view = 'all';
 
-    // The rows are built once and then only shown, hidden and ticked: redrawing them would throw
-    // away a test result the operator is still reading.
     const rows = usable.map((e) => {
       const el = [...ov.querySelectorAll('[data-ep-row]')].find(x => x.dataset.epRow === e.oid);
       const item = had.get(e.oid);
@@ -692,7 +591,6 @@
     });
 
     const shown = () => rows.filter(x => !x.el.hidden);
-    // What the bulk controls act on: ticked and on screen, so a search narrows them too.
     const target = () => shown().filter(x => x.on.checked);
 
     function refresh() {
@@ -710,8 +608,6 @@
       ov.querySelector('[data-ep-none]').hidden = !!vis.length;
     }
 
-    // A row leaves the Selected view when the view or the search is next changed, not the moment it
-    // is unticked: a mistaken click has to be there to click again.
     function filter() {
       const needle = q.value.trim().toLowerCase();
       rows.forEach((x) => {
@@ -738,8 +634,6 @@
     });
 
     ov.querySelector('[data-ep-ok]').onclick = () => {
-      // What was already there keeps its place and new ones follow, so the publish review shows the
-      // endpoints that changed rather than a reshuffled list.
       const chosen = new Map(rows.filter(x => x.on.checked).map(x => [x.oid, normalizeItem({
         endpoint: x.oid, poll_interval_sec: x.sec, enabled: x.enabled.checked })]));
       const listed = new Set(rows.map(x => x.oid));
@@ -755,8 +649,6 @@
     q.focus();
   }
 
-  // Escape leaves the window by the same door as Cancel, but not while a dropdown or the test
-  // result standing over it is the thing being dismissed.
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || e.defaultPrevented || !endpointsOpen()) return;
     if (document.querySelector('#cmOverlay.open')) { window.NMS.modal.close(); return; }
@@ -770,20 +662,15 @@
       el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', refreshSave);
     });
 
-    // Which endpoints can be collected follows from the device. Bound on the select itself rather
-    // than delegated, because the site handler below re-dispatches 'change' on it and this must run
-    // for that too.
     body.querySelector('[data-devsel]')?.addEventListener('change', () => paintItems(body));
 
-    // Picking a site re-scopes the device list to that site and clears any prior device.
     body.querySelector('[data-sitesel]')?.addEventListener('change', (e) => {
       const dev = body.querySelector('[data-devsel]');
       dev.innerHTML = deviceOptsForSite(e.target.value, '', draftOid);
       dev.value = '';
-      dev.dispatchEvent(new Event('change', { bubbles: true }));   // updates the themed label + Save
+      dev.dispatchEvent(new Event('change', { bubbles: true }));
     });
 
-    // Site, Device and API Credential get the themed dropdown (consistent OS-wide).
     window.NMS.utils.enhanceSelects(body);
 
     body.querySelector('#acItemPick').onclick = () => openEndpoints(body);
@@ -811,20 +698,12 @@
     refreshSave();
   }
 
-  // ── API test ────────────────────────────────────────────────────────────────
-  // One button, one round trip: mgmtd hands the request to collectord, which exchanges the
-  // credential for a key and then calls the endpoint with it. The browser cannot reach a
-  // customer's firewall, and neither daemon blocks its loop on a slow device — hence the ticket.
   const POLL_MS = 700;
   const POLL_LIMIT = 40;
 
-  // Dispatch-and-poll lives in NMS.utils: three pages were carrying a copy of it, and only one of
-  // them redirected to login when the session had expired mid-test.
   const runDeviceTest = (path, payload) =>
     window.NMS.utils.runConnectorTest(path, payload, { everyMs: POLL_MS, tries: POLL_LIMIT });
 
-  // The device coordinates: host from the object, username and keygen path from the API Key
-  // record, and the password from the browser-held store.
   function testPayload(c) {
     const o = objectByOid(c.object);
     const p = window.NMS.apiKeys ? window.NMS.apiKeys.byOid(c.auth_profile) : null;
@@ -833,20 +712,11 @@
       fingerprint: o ? o.fingerprint : '',
       username: p ? p.username : '',
       keygen_endpoint: p ? (p.endpoint || '') : '',
-      // Lets collectord use the key already issued for this profile instead of asking for the
-      // password again — see ApiService::issuedKey.
       api_key_oid: c.auth_profile,
       secrets: window.NMS.apiKeySecrets ? window.NMS.apiKeySecrets.for(c.auth_profile) : {},
     };
   }
 
-  // Checked here rather than left to the backend, which can only answer "no username/password"
-  // without knowing WHICH key or where it is kept.
-  //
-  // The password is held in sessionStorage, per browser tab, and is never committed — so it is
-  // gone after the tab is closed, in a second tab, and after `pretzel reset` (the config version
-  // goes backwards and every draft is dropped). The API Key record still shows a username, which
-  // is why this reads as "the credentials are right there" when the test says otherwise.
   function credentialProblem(c) {
     const key = window.NMS.apiKeys ? window.NMS.apiKeys.byOid(c.auth_profile) : null;
     if (!key) return 'That API Credential no longer exists — pick another.';
@@ -856,18 +726,11 @@
       return `API Credential "${name}" has no username. Set it on the API Credential page.`;
     }
 
-    // Nothing else is checked here. Whether a key was already issued is collectord's to know — it
-    // holds the ones it could open from api_key_state — and second-guessing that in the browser
-    // is how this ended up blocking a test that would have worked. `stored` is only a hint from
-    // the last generation in this tab; its absence proves nothing.
     return '';
   }
 
   const stepRow = (label, st) => window.NMS.testPanel.step(label, st);
 
-  // A device we have never pinned stops the test at the certificate: HttpClient will not put a
-  // credential on the wire to an unverified peer. The operator confirms the fingerprint, it is
-  // stored on the object, and the test is run again.
   function trustPrompt(res, c) {
     if (!res.fingerprint || res.fingerprint_trusted) return '';
     return `<div class="fp-prompt">
@@ -879,7 +742,6 @@
       </div>`;
   }
 
-  // Pretty-print when the body is JSON; XML and error text are shown as returned.
   function formatBody(raw) {
     const text = String(raw == null ? '' : raw).trim();
     if (!text || (text[0] !== '{' && text[0] !== '[')) return text;
@@ -928,12 +790,10 @@
 
     let res;
     try {
-      // collectord runs the test statelessly — the endpoint may not be committed yet, so the
-      // reference is resolved here and the finished path is sent.
       const payload = testPayload(c);
       payload.api_type = endpointApiType(endpointOid);
       payload.endpoint = endpointPath(endpointOid, encodeURIComponent);
-      payload.params = [];   // an endpoint carries its own parameters
+      payload.params = [];
       res = await runDeviceTest('/api/connector/endpoint-test', payload);
     } catch (e) {
       run.stop();
@@ -961,14 +821,9 @@
     });
     out.querySelector('[data-detail]')?.addEventListener('click', () => showDetail(res));
 
-    // Raise the window straight away — the operator ran the test to see this, unless they have
-    // closed the list it was run from.
     if (res.request && out.isConnected) showDetail(res);
   }
 
-  // ── Wiring (table) ──────────────────────────────────────────────────────────
-  // Re-run after every body paint — a sort, a filter or a full render() all replace the rows these
-  // controls live in.
   function wireRows(scope) {
     scope.querySelectorAll('[data-edit]').forEach(b =>
       b.addEventListener('click', () => openEditor(+b.dataset.edit)));
@@ -986,7 +841,6 @@
     table.mount(document.getElementById('acTable'), state.connectors);
   }
 
-  // ── Init ─────────────────────────────────────────────────────────────────────
   const connectorRefresh = async () => { await load(); render(); };
 
   function activate() {
@@ -1004,7 +858,6 @@
     if (e.detail.tab === 'api-connector') activate();
   });
 
-  // Object/profile/endpoint names come from the other tabs' data, which loads independently.
   document.addEventListener('nms:devices-ready', () => { if (activeTab() === 'api-connector') render(); });
   document.addEventListener('nms:sites-ready', () => { if (activeTab() === 'api-connector') render(); });
   document.addEventListener('nms:api-keys-ready', () => { if (activeTab() === 'api-connector') render(); });

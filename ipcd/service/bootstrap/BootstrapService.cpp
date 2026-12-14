@@ -25,7 +25,7 @@ void BootstrapService::handleEvent(IpcdServiceManager& serviceManager, const Boo
 {
     if (!m_actionFactory)
     {
-        LOG_ERROR("action factory is not initialized");
+        LOG_ERROR("Bootstrap event dropped: action factory is not wired");
         return;
     }
 
@@ -36,11 +36,11 @@ void BootstrapService::handleEvent(IpcdServiceManager& serviceManager, const Boo
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("received empty ClientHello");
+            LOG_WARN("Bootstrap ClientHello dropped: event carries no message");
             return;
         }
 
-        LOG_DEBUG("ReceiveClientHello (src={})", pz::ipc::IpcProtocol::daemonToStr(msg->getSrc()));
+        LOG_DEBUG("Bootstrap ClientHello received (src={})", pz::ipc::IpcProtocol::daemonToStr(msg->getSrc()));
 
         auto action = std::make_unique<BootstrapAction>(BootstrapActionType::SendServerHello,
                                                         std::make_unique<pz::ipc::IpcMessage>(*msg));
@@ -54,11 +54,11 @@ void BootstrapService::handleEvent(IpcdServiceManager& serviceManager, const Boo
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("received empty SyncRequest");
+            LOG_WARN("Bootstrap SyncRequest dropped: event carries no message");
             return;
         }
 
-        LOG_TRACE("ReceiveSyncRequest (src={})", pz::ipc::IpcProtocol::daemonToStr(msg->getSrc()));
+        LOG_TRACE("Bootstrap SyncRequest received (src={})", pz::ipc::IpcProtocol::daemonToStr(msg->getSrc()));
 
         auto action = std::make_unique<BootstrapAction>(BootstrapActionType::SendSyncResponse,
                                                         std::make_unique<pz::ipc::IpcMessage>(*msg));
@@ -72,7 +72,7 @@ void BootstrapService::handleEvent(IpcdServiceManager& serviceManager, const Boo
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("received empty RuntimeReady");
+            LOG_WARN("Bootstrap RuntimeReady dropped: event carries no message");
             return;
         }
 
@@ -88,8 +88,8 @@ void BootstrapService::handleEvent(IpcdServiceManager& serviceManager, const Boo
             }
         }
 
-        LOG_TRACE("ReceiveRuntimeReady (src={}, applied_version={})", pz::ipc::IpcProtocol::daemonToStr(msg->getSrc()),
-                  appliedVersion);
+        LOG_TRACE("Bootstrap RuntimeReady received (src={}, applied_version={})",
+                  pz::ipc::IpcProtocol::daemonToStr(msg->getSrc()), appliedVersion);
 
         if (m_ipcServerHandler)
         {
@@ -100,7 +100,7 @@ void BootstrapService::handleEvent(IpcdServiceManager& serviceManager, const Boo
     }
 
     default:
-        LOG_WARN("unhandled event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Bootstrap event dropped: unhandled type (type={})", static_cast<std::uint32_t>(event.type()));
         break;
     }
 }
@@ -114,7 +114,7 @@ void BootstrapService::handleAction(IpcdServiceManager& serviceManager, const Bo
         const auto* req = action.request();
         if (!req)
         {
-            LOG_WARN("SendServerHello — no pending request");
+            LOG_WARN("Bootstrap ServerHello not sent: action carries no request");
             return;
         }
 
@@ -128,7 +128,7 @@ void BootstrapService::handleAction(IpcdServiceManager& serviceManager, const Bo
         const auto* req = action.request();
         if (!req)
         {
-            LOG_WARN("SendSyncResponse — no pending request");
+            LOG_WARN("Bootstrap SyncResponse not sent: action carries no request");
             return;
         }
 
@@ -138,7 +138,7 @@ void BootstrapService::handleAction(IpcdServiceManager& serviceManager, const Bo
     }
 
     default:
-        LOG_WARN("unhandled action (type={})", static_cast<std::uint32_t>(action.type()));
+        LOG_WARN("Bootstrap action dropped: unhandled type (type={})", static_cast<std::uint32_t>(action.type()));
         break;
     }
 }

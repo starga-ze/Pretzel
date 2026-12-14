@@ -35,8 +35,6 @@ std::string randomHex(std::size_t nBytes)
 
     std::vector<std::uint8_t> buf(nBytes);
 
-    // RAND_bytes rather than a seeded PRNG: the output of a Mersenne Twister reveals its state, so
-    // a token minted from one is guessable by anyone who has seen a few of its siblings.
     if (RAND_bytes(buf.data(), static_cast<int>(buf.size())) != 1)
         return {};
 

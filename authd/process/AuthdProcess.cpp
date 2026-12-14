@@ -15,13 +15,13 @@ bool AuthdProcess::start()
 {
     if (!m_ipcClient)
     {
-        LOG_ERROR("IpcClient is not initialized");
+        LOG_ERROR("authd process not started: IPC client is not wired");
         return false;
     }
 
     if (!m_serviceManager)
     {
-        LOG_ERROR("ServiceManager is not initialized");
+        LOG_ERROR("authd process not started: service manager is not wired");
         return false;
     }
 

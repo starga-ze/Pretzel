@@ -56,7 +56,7 @@ bool HttpServer::initTlsContext()
 
     if (m_certFile.empty() || m_keyFile.empty())
     {
-        LOG_ERROR("certificate or key path is not configured");
+        LOG_ERROR("HTTPS disabled: certificate or key path is not configured; HTTP server not started");
         return false;
     }
 
@@ -70,7 +70,7 @@ bool HttpServer::initTlsContext()
 
     if (ec)
     {
-        LOG_ERROR("HTTPS set_options failed (error={})", ec.message());
+        LOG_ERROR("HTTPS TLS context setup failed; HTTP server not started (error={})", ec.message());
         return false;
     }
 
@@ -80,7 +80,7 @@ bool HttpServer::initTlsContext()
     m_sslContext->use_certificate_chain_file(certPath, ec);
     if (ec)
     {
-        LOG_ERROR("HTTPS load cert failed (path={}, error={})", certPath, ec.message());
+        LOG_ERROR("HTTPS certificate load failed; HTTP server not started (cert={}, error={})", certPath, ec.message());
         return false;
     }
 
@@ -88,11 +88,11 @@ bool HttpServer::initTlsContext()
 
     if (ec)
     {
-        LOG_ERROR("HTTPS load key failed (path={}, error={})", keyPath, ec.message());
+        LOG_ERROR("HTTPS private key load failed; HTTP server not started (key={}, error={})", keyPath, ec.message());
         return false;
     }
 
-    LOG_INFO("HTTPS enabled (cert={}, key={})", certPath, keyPath);
+    LOG_INFO("HTTPS TLS context loaded (cert={})", certPath);
     return true;
 }
 
@@ -102,7 +102,8 @@ bool HttpServer::init()
     const auto address = boost::asio::ip::make_address(m_listenAddress, ec);
     if (ec)
     {
-        LOG_ERROR("invalid listen address (address={}, error={})", m_listenAddress, ec.message());
+        LOG_ERROR("HTTP server not started: listen address is invalid (address={}, error={})", m_listenAddress,
+                  ec.message());
         return false;
     }
 

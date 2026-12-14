@@ -42,12 +42,8 @@ bool checkApiReferences(const json& api, std::string& error)
         if (!c.is_object())
             continue;
 
-        // Named, not just identified: an operator deleting an endpoint needs to know which
-        // connector is blocking them, or the refusal is unactionable.
         const std::string label = c.value("name", c.value("oid", std::string("unnamed")));
 
-        // A connector collects several endpoints, each on its own schedule; every one of them
-        // is a reference that has to resolve.
         const json items = c.value("items", json::array());
         if (items.is_array())
         {

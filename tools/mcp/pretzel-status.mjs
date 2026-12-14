@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Minimal MCP server (stdio, zero dependencies) exposing pretzel daemon state.
-// Protocol: JSON-RPC 2.0 over stdin/stdout, one message per line.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
@@ -32,7 +30,6 @@ const TOOLS = [
 
 async function daemonStatus() {
   const units = [...DAEMONS.map((d) => `pz-${d}.service`), "pretzel-ai.service"];
-  // is-active exits non-zero when any unit is down, so capture output either way.
   const out = await run("systemctl", ["is-active", ...units]).catch((e) => ({ stdout: e.stdout ?? "" }));
   const states = out.stdout.trim().split("\n");
   return units.map((u, i) => `${(states[i] ?? "unknown").padEnd(10)} ${u}`).join("\n");
@@ -42,7 +39,6 @@ async function tailLog({ daemon, lines = 50 }) {
   if (!DAEMONS.includes(daemon)) throw new Error(`unknown daemon: ${daemon}`);
   const n = Math.min(Math.max(Number(lines) || 50, 1), 500);
   const text = await readFile(`${LOG_DIR}/${daemon}.log`, "utf8");
-  // Strip ANSI color codes that spdlog writes into the file.
   return text.replace(/\x1b\[[0-9;]*m/g, "").trimEnd().split("\n").slice(-n).join("\n");
 }
 
@@ -69,7 +65,7 @@ async function handle(msg) {
     case "ping":
       return {};
     default:
-      return null; // unsupported -> method-not-found
+      return null;
   }
 }
 
@@ -91,7 +87,7 @@ process.stdin.on("data", async (chunk) => {
     } catch {
       continue;
     }
-    if (msg.id === undefined) continue; // notification: nothing to answer
+    if (msg.id === undefined) continue;
 
     try {
       const result = await handle(msg);

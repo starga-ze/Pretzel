@@ -49,14 +49,14 @@ void BootstrapService::start()
     m_startedAt = std::chrono::steady_clock::now();
     m_lastClientHelloSentAt = {};
 
-    LOG_INFO("bootstrap started");
+    LOG_DEBUG("Bootstrap started: sending ClientHello to ipcd");
 }
 
 std::unique_ptr<MgmtdEvent> BootstrapService::schedule(std::chrono::steady_clock::time_point now)
 {
     if (!m_eventFactory)
     {
-        LOG_ERROR("event factory is not initialized");
+        LOG_ERROR("Bootstrap stalled: event factory is not wired");
         return nullptr;
     }
 
@@ -72,7 +72,7 @@ std::unique_ptr<MgmtdEvent> BootstrapService::schedule(std::chrono::steady_clock
         m_state = State::WaitServerHello;
         m_lastClientHelloSentAt = now;
 
-        LOG_DEBUG("scheduling ClientHello");
+        LOG_DEBUG("Bootstrap ClientHello scheduled");
 
         return m_eventFactory->create(MgmtdEventDomain::Bootstrap,
                                       static_cast<std::uint32_t>(BootstrapEventType::SendClientHello));
@@ -89,7 +89,7 @@ std::unique_ptr<MgmtdEvent> BootstrapService::schedule(std::chrono::steady_clock
         {
             m_lastClientHelloSentAt = now;
 
-            LOG_DEBUG("retrying ClientHello");
+            LOG_DEBUG("Bootstrap ClientHello re-sent: no ServerHello yet");
 
             return m_eventFactory->create(MgmtdEventDomain::Bootstrap,
                                           static_cast<std::uint32_t>(BootstrapEventType::SendClientHello));
@@ -101,7 +101,7 @@ std::unique_ptr<MgmtdEvent> BootstrapService::schedule(std::chrono::steady_clock
     case State::Ready:
     {
         m_state = State::Running;
-        LOG_INFO("bootstrap complete (state=Running)");
+        LOG_DEBUG("Bootstrap state Ready -> Running");
         return m_eventFactory->create(MgmtdEventDomain::Bootstrap,
                                       static_cast<std::uint32_t>(BootstrapEventType::Ready));
     }
@@ -123,7 +123,7 @@ void BootstrapService::handleEvent(MgmtdServiceManager& serviceManager, const Bo
 {
     if (!m_actionFactory)
     {
-        LOG_ERROR("action factory is not initialized");
+        LOG_ERROR("Bootstrap event dropped: action factory is not wired");
         return;
     }
 
@@ -143,7 +143,7 @@ void BootstrapService::handleEvent(MgmtdServiceManager& serviceManager, const Bo
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("received empty ServerHello");
+            LOG_WARN("Bootstrap ServerHello dropped: event carries no message");
             return;
         }
 
@@ -156,7 +156,7 @@ void BootstrapService::handleEvent(MgmtdServiceManager& serviceManager, const Bo
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("received empty RuntimeStart");
+            LOG_WARN("Bootstrap RuntimeStart dropped: event carries no message");
             return;
         }
 
@@ -166,10 +166,6 @@ void BootstrapService::handleEvent(MgmtdServiceManager& serviceManager, const Bo
 
     case BootstrapEventType::Ready:
     {
-        // Whatever this appliance is configured to serve, handed over as soon as there is a
-        // transport to hand it over on. Fires on every start of this daemon, which is what makes a
-        // lone mgmtd restart deliver the assistant config too — RuntimeStart only arrives when the
-        // whole fleet reconverges.
         pushAiConfig(serviceManager, "mgmtd ready");
         break;
     }
@@ -179,7 +175,7 @@ void BootstrapService::handleEvent(MgmtdServiceManager& serviceManager, const Bo
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("received empty SettingsCommitResponse");
+            LOG_WARN("Commit result dropped: event carries no message");
             return;
         }
 
@@ -188,17 +184,11 @@ void BootstrapService::handleEvent(MgmtdServiceManager& serviceManager, const Bo
     }
 
     default:
-        LOG_WARN("unhandled event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Bootstrap event dropped: unhandled type (type={})", static_cast<std::uint32_t>(event.type()));
         break;
     }
 }
 
-// engined answers this whether the fleet converged or not, and the two are not the same outcome.
-// The failure carries IpcFlag::Error and {"ok":false}; the browser is holding a progress bar open on
-// the result, so reporting a failed reload as "Published" is the one thing this must not do.
-//
-// The flag is the authority and the payload is a courtesy — a message that lost its body still has a
-// header, so a missing payload is read as whatever the flag says rather than as success.
 void BootstrapService::onSettingsCommitResponse(MgmtdServiceManager& serviceManager,
                                                 const pz::ipc::IpcMessage& msg)
 {
@@ -215,25 +205,20 @@ void BootstrapService::onSettingsCommitResponse(MgmtdServiceManager& serviceMana
         }
         catch (const std::exception& e)
         {
-            LOG_WARN("SettingsCommitResponse payload was not JSON ({}) — trusting the header flag", e.what());
+            LOG_DEBUG("Commit result payload is not JSON; using the header flag (error={})", e.what());
         }
     }
 
     if (ok)
     {
-        LOG_INFO("config reload acknowledged by engined");
+        LOG_DEBUG("Commit result from engined: applied");
         serviceManager.completeReload();
         pushAiConfig(serviceManager, "settings commit");
         return;
     }
 
-    LOG_ERROR("config reload FAILED — the fleet did not converge onto the committed configuration");
+    LOG_DEBUG("Commit result from engined: failed (engined logs the cause)");
     serviceManager.failReload();
-    // Pushed on a failure too, for the reason failReload() invalidates the cache: engined commits
-    // the new running_config BEFORE asking the fleet to converge, so it is the deployed intent
-    // either way. pretzel-ai was never part of that convergence, and withholding the section it
-    // owns because some other daemon stalled would leave the assistant on a configuration nobody
-    // is running any more.
     pushAiConfig(serviceManager, "settings commit (fleet did not converge)");
 }
 
@@ -247,17 +232,18 @@ void BootstrapService::handleAction(MgmtdServiceManager& serviceManager, const B
     {
         if (m_state != State::WaitServerHello)
         {
-            LOG_DEBUG("skip SendClientHello (state={})", static_cast<int>(m_state));
+            LOG_DEBUG("Bootstrap ClientHello skipped: not waiting for ServerHello (state={})",
+                      static_cast<int>(m_state));
             return;
         }
 
-        LOG_INFO("sent ClientHello, awaiting ServerHello");
+        LOG_DEBUG("Bootstrap ClientHello sent; awaiting ServerHello");
         msg = buildClientHelloMessage();
         break;
     }
 
     default:
-        LOG_WARN("unhandled action (type={})", static_cast<std::uint32_t>(action.type()));
+        LOG_WARN("Bootstrap action dropped: unhandled type (type={})", static_cast<std::uint32_t>(action.type()));
         return;
     }
 
@@ -270,7 +256,8 @@ void BootstrapService::onServerHello(MgmtdServiceManager& serviceManager, const 
 
     if (m_state != State::WaitServerHello)
     {
-        LOG_WARN("ServerHello in unexpected state (state={})", static_cast<int>(m_state));
+        LOG_DEBUG("Bootstrap ServerHello ignored: handshake already past that step (state={})",
+                  static_cast<int>(m_state));
         return;
     }
 
@@ -278,18 +265,14 @@ void BootstrapService::onServerHello(MgmtdServiceManager& serviceManager, const 
 
     m_state = State::Ready;
 
-    LOG_INFO("sent RuntimeReady; handshake complete (state=Ready)");
+    LOG_INFO("Bootstrap complete: registered with ipcd and reported RuntimeReady");
 }
 
 void BootstrapService::onRuntimeStart(MgmtdServiceManager& serviceManager, const pz::ipc::IpcMessage& msg)
 {
     (void)msg;
 
-    // mgmtd is not gated on fleet convergence, so RuntimeStart decides nothing here. It is still
-    // the right moment to hand the assistant its deployment: it is the first point at which the
-    // running config this appliance booted onto is known to be the one everyone agreed on, and
-    // pretzel-ai — being off the IPC fabric — was not among those who converged onto it.
-    LOG_TRACE("RuntimeStart: not gated on it, but it is when the assistant's config is due");
+    LOG_TRACE("Bootstrap RuntimeStart received: not gated on it, used only to time the assistant config push");
     pushAiConfig(serviceManager, "fleet runtime start");
 }
 
@@ -305,7 +288,9 @@ bool BootstrapService::checkTimeout(std::chrono::steady_clock::time_point now, c
         return false;
     }
 
-    LOG_ERROR("bootstrap timed out (state={})", stateName);
+    LOG_ERROR(
+        "Bootstrap timed out; mgmtd stays up but IPC-backed features may not work — check ipcd/engined (state={})",
+        stateName);
 
     m_state = State::Failed;
     return true;

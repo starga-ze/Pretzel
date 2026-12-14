@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -44,7 +45,7 @@ private:
     struct ProbeTarget
     {
         std::string ip;
-        std::vector<std::string> configured;   // device targets at this address, port included
+        std::vector<std::string> configured;
         std::uint16_t sequence = 0;
         bool alive = false;
     };
@@ -64,9 +65,6 @@ private:
 
     static std::uint32_t ipv4ToHostU32(const std::string& ip);
 
-    // Sort order for the alive set: numeric, so 10.0.0.9 comes before 10.0.0.10. A named
-    // comparator rather than a lambda at the std::sort call — the direction of a comparator is
-    // the whole meaning of the sort, and it is the easiest thing in one to read backwards.
     static bool byNumericAddress(const std::string& lhs, const std::string& rhs);
 
 private:
@@ -89,6 +87,10 @@ private:
 
     std::uint16_t m_identifier = 0;
     std::uint32_t m_lastAliveCount = 0;
+
+    std::optional<std::uint32_t> m_reportedAliveCount;
+    std::size_t m_reportedTargetCount = 0;
+    bool m_noTargetsReported = false;
 };
 
 }

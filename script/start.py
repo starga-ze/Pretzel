@@ -18,7 +18,6 @@ from script.utils import (
     PGADMIN_VENV, PGADMIN_SETUP_EMAIL, PGADMIN_SETUP_PASSWORD,
 )
 
-# List of child systemd services targeted for start/restart
 DAEMONS = [
     "pz-db-ready.service",
     "pz-ipcd.service", "pz-engined.service", "pz-authd.service", "pz-mgmtd.service",
@@ -26,13 +25,7 @@ DAEMONS = [
     "pz-pgadmin.service",
 ]
 
-# Defines source and destination paths for deployment
 BUILD_BIN_DIR = os.path.join(BUILD_DIR, "bin")
-# Two source directories, split by destination rather than by file type:
-#   service/ → /etc/systemd/system   unit files, nothing else
-#   bin/     → /opt/pretzel/bin      runtime scripts that ship beside the compiled daemons
-# Keeping a shell script in service/ made deploy_files' "install every .service" loop skip it, and
-# left a file in a directory whose whole contents were otherwise systemd's.
 SERVICE_DIR = os.path.join(os.path.dirname(__file__), "service")
 SCRIPT_BIN_DIR = os.path.join(os.path.dirname(__file__), "bin")
 SYSTEMD_DIR = "/etc/systemd/system"
@@ -46,21 +39,12 @@ CREDENTIALS_KEY_PATH = os.path.join(ETC_ROOT_DIR, CREDENTIALS_KEY_NAME)
 
 TARGET = "pretzel.target"
 
-# pgAdmin: canonical config lives under config/pgadmin/ (consistent with
-# pgadmin). It is deployed both into the venv package dir (where pgAdmin
-# reads it) and into /etc/pretzel/pgadmin/ (for parity). PGADMIN_WRAPPER_PATH is the
-# generated launcher that pz-pgadmin.service execs.
 PGADMIN_CONFIG_SRC = os.path.join(ROOT_DIR, "config", "pgadmin", "config_local.py")
 PGADMIN_CONFIG_INSTALL_DIR = os.path.join(ETC_ROOT_DIR, "pgadmin")
 PGADMIN_WRAPPER_PATH = os.path.join(INSTALL_BIN_DIR, "pz-pgadmin")
 
-# pz daemons read the baseline startup-config from /etc/pretzel/startup-config.json
-# (deployed by deploy_startup_config) for DB connection params + factory seed, then
-# adopt the live config from the DB. Runtime state lives under /var/lib/pretzel/<daemon>/.
 STATE_ROOT_DIR = "/var/lib/pretzel"
 
-# Static web frontend assets served by mgmtd, installed read-only alongside the
-# binaries (see pz::mgmtd::HttpServer — overridable via PRETZEL_SHARE_DIR).
 SHARE_INSTALL_DIR = "/opt/pretzel/share"
 MGMTD_WWW_INSTALL_DIR = os.path.join(SHARE_INSTALL_DIR, "mgmtd", "www")
 
@@ -84,7 +68,7 @@ def ensure_credentials_key() -> None:
 
     try:
         with open(key, "wb") as f:
-            f.write(os.urandom(32))          # AES-256
+            f.write(os.urandom(32))
         os.chmod(key, 0o600)
     except OSError as e:
         sys.exit(f"[FATAL] failed to create credential-store key {key}: {e}")
@@ -114,13 +98,10 @@ def deploy_startup_config() -> None:
     except (OSError, ValueError) as e:
         sys.exit(f"[FATAL] failed to read startup-config {src}: {e}")
 
-    # Drop the template's "//"-prefixed comment keys (present only in the seeded
-    # example) so the deployed config stays clean.
     if isinstance(cfg, dict):
         for k in [k for k in cfg if isinstance(k, str) and k.startswith("//")]:
             cfg.pop(k)
 
-    # Inject the canonical DB password — single source of truth.
     try:
         cfg["pretzel"]["database"]["password"] = PG_DB_PASSWORD
     except (KeyError, TypeError):
@@ -132,9 +113,9 @@ def deploy_startup_config() -> None:
     tmp = dst + ".tmp"
     try:
         with open(tmp, "w") as f:
-            json.dump(cfg, f, indent=2)   # carries the injected DB password -> 0600
+            json.dump(cfg, f, indent=2)
         os.chmod(tmp, 0o600)
-        os.replace(tmp, dst)              # atomic swap
+        os.replace(tmp, dst)
     except OSError as e:
         sys.exit(f"[FATAL] failed to install startup-config: {e}")
     print(f"[*] Installed startup-config: {dst}")
@@ -154,8 +135,6 @@ def ensure_certificates() -> None:
     key = os.path.join(CERT_DIR, "server.key")
     if os.path.isfile(crt) and os.path.isfile(key):
         return
-    # openssl is chatty (key-gen progress dots, banners) — capture its output and
-    # surface it only on failure, so a successful run is a single clean log line.
     r = subprocess.run([
         "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
         "-keyout", key, "-out", crt, "-days", "825",
@@ -173,15 +152,12 @@ def pre_flight_checks():
     Validates that all required files (built binaries, external dependencies, etc.) 
     are ready before service deployment.
     """
-    # 1. Validate built binaries
     if not os.path.isdir(BUILD_BIN_DIR) or not os.listdir(BUILD_BIN_DIR):
         sys.exit("[ERROR] build/bin not found or empty. Run build first.")
         
-    # 5. Validate PostgreSQL is installed (server + client). Provisioned by install.
     if shutil.which("psql") is None:
         sys.exit("[ERROR] PostgreSQL not found. Install first: ./pretzel install")
 
-    # 6. Validate pgAdmin virtualenv (gunicorn launcher present). Provisioned by install.
     if not os.path.isfile(os.path.join(PGADMIN_VENV, "bin", "gunicorn")):
         sys.exit("[ERROR] pgAdmin venv not found. Install first: ./pretzel install")
 
@@ -194,9 +170,6 @@ def ensure_postgresql():
     `./pretzel stop` and every deploy cycle (the DB must persist across restarts).
     """
     print("[*] Ensuring PostgreSQL is up...")
-    # Only enable when not already enabled — `systemctl enable` re-prints a noisy
-    # "Synchronizing state ..." block every time on this SysV-compat unit. Starting
-    # an already-running service is a quiet no-op.
     already_enabled = subprocess.run(
         ["systemctl", "is-enabled", "--quiet", PG_SERVICE], check=False).returncode == 0
     if already_enabled:
@@ -204,7 +177,6 @@ def ensure_postgresql():
     else:
         run_cmd(["systemctl", "enable", "--now", PG_SERVICE], msg=f"Enabling {PG_SERVICE}")
 
-    # Wait until the cluster accepts TCP connections (pz-mgmtd connects via localhost).
     for _ in range(30):
         ready = subprocess.run(
             ["pg_isready", "-q", "-h", PG_DB_HOST, "-p", str(PG_DB_PORT)],
@@ -257,9 +229,6 @@ def deploy_pgadmin():
          a literal executable)
     Idempotent: re-running overwrites config/wrapper and syncs the admin password.
     """
-    # Explicit opt-out: PZ_SKIP_PGADMIN=1 skips the whole pgAdmin deploy (config +
-    # the slow setup-db migration + wrapper). Only safe once pgAdmin has been
-    # deployed at least once before — the launcher/config from the prior run remain.
     if os.environ.get("PZ_SKIP_PGADMIN"):
         print("[*] PZ_SKIP_PGADMIN set; skipping pgAdmin deploy.")
         return
@@ -276,23 +245,13 @@ def deploy_pgadmin():
     os.makedirs(cfg["data_dir"], exist_ok=True)
     os.makedirs(os.path.dirname(cfg["log_file"]), exist_ok=True)
 
-    # 1. Deploy the canonical config: into the package dir (pgAdmin reads
-    #    config_local from there) and into /etc/pretzel/pgadmin for parity.
     install_file(PGADMIN_CONFIG_SRC, os.path.join(web_dir, "config_local.py"), quiet=True)
     os.makedirs(PGADMIN_CONFIG_INSTALL_DIR, exist_ok=True)
     install_file(PGADMIN_CONFIG_SRC, os.path.join(PGADMIN_CONFIG_INSTALL_DIR, "config_local.py"), quiet=True)
     print("[*] Deployed pgAdmin config_local.py")
 
-    # 2. Bootstrap the SQLite config DB + admin account. pgAdmin's setup.py is noisy
-    #    on every call (a Python FutureWarning, a banner, a "User already exists"
-    #    line and a user-details table), so run it quietly: silence warnings via
-    #    PYTHONWARNINGS and capture output, surfacing it only when a command fails.
     py = os.path.join(PGADMIN_VENV, "bin", "python")
     setup_py = os.path.join(web_dir, "setup.py")
-    # PGADMIN_SETUP_EMAIL/PASSWORD make `setup-db` non-interactive: without them it
-    # prompts on stdin for the initial admin account and — since we capture output and
-    # give no stdin — blocks forever. We also pass stdin=DEVNULL below as a belt-and-
-    # suspenders guard so any unexpected prompt gets EOF and fails fast instead of hanging.
     env = dict(os.environ, PYTHONWARNINGS="ignore",
                PGADMIN_SETUP_EMAIL=PGADMIN_SETUP_EMAIL,
                PGADMIN_SETUP_PASSWORD=PGADMIN_SETUP_PASSWORD)
@@ -305,20 +264,11 @@ def deploy_pgadmin():
             print(f"[WARN] pgAdmin {why} failed:\n{(r.stdout + r.stderr).rstrip()}")
         return r.returncode
 
-    # setup-db (schema init/migration) is the slow step and only needs to run on a
-    # fresh DB or after a pgAdmin version bump. Once the SQLite config DB exists the
-    # account is already provisioned, so skip the whole bootstrap by default to keep
-    # re-deploys fast. Force it with PZ_PGADMIN_FORCE_SETUP=1 (e.g. after upgrading
-    # PGADMIN_VERSION, to run pending migrations / resync the admin password).
     sqlite_db = os.path.join(cfg["data_dir"], "pgadmin4.db")
     if os.path.isfile(sqlite_db) and not os.environ.get("PZ_PGADMIN_FORCE_SETUP"):
         print(f"[*] pgAdmin already initialized ({sqlite_db}); skipping setup-db. "
               f"Set PZ_PGADMIN_FORCE_SETUP=1 to re-run migrations / resync admin.")
     else:
-        # setup-db initialises/migrates the schema. add-user creates the account on a
-        # fresh DB; "User already exists" (non-zero) is expected on re-deploys, so its
-        # result is ignored — update-user below is authoritative and enforces the
-        # password/active/admin state so credentials stay in sync.
         _setup(["setup-db"], "setup-db")
         _setup(["add-user", PGADMIN_SETUP_EMAIL, PGADMIN_SETUP_PASSWORD, "--admin"],
                "add-user", warn=False)
@@ -327,8 +277,6 @@ def deploy_pgadmin():
                   "update-user") == 0:
             print(f"[*] pgAdmin admin account ready: {PGADMIN_SETUP_EMAIL}")
 
-    # 3. Generate the gunicorn launcher (bind from the canonical config; paths quoted).
-    #    When TLS is enabled, gunicorn terminates HTTPS itself with mgmtd's cert/key.
     gunicorn = os.path.join(PGADMIN_VENV, "bin", "gunicorn")
     tls_lines = ""
     scheme = "http"
@@ -365,7 +313,6 @@ def stop_services():
     """
     print("[*] Stopping existing services...")
     subprocess.run(["systemctl", "stop", TARGET], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-    # Delay to ensure processes fully terminate and file locks are released
     time.sleep(2)
 
 
@@ -389,8 +336,6 @@ def deploy_coredump():
     """
     print("[*] Configuring core dumps...")
 
-    # The handler lives beside the binaries it serves; core_pattern runs it as root with the core
-    # on stdin. It also owns the naming and retention — see the script for why both are needed.
     install_file(os.path.join(SCRIPT_BIN_DIR, "pz-core-handler"),
                  os.path.join(INSTALL_BIN_DIR, "pz-core-handler"), 0o755, quiet=True)
 
@@ -399,11 +344,8 @@ def deploy_coredump():
         shutil.chown(CORE_DIR, user="root", group="adm")
         os.chmod(CORE_DIR, 0o750)
     except (LookupError, PermissionError) as e:
-        # A system without an `adm` group still gets cores; they are simply root-only.
         print(f"[!] Could not set {CORE_DIR} to root:adm ({e}) — leaving it root-owned")
 
-    # A sysctl drop-in rather than a live `sysctl -w`, so the setting survives a reboot. Applied
-    # immediately too: the daemons are about to start and the first crash may be one of them.
     with open(SYSCTL_CORE_FILE, "w") as f:
         f.write(
             "# Cores for the pretzel daemons go through pz-core-handler, which names them by\n"
@@ -423,25 +365,19 @@ def deploy_files():
     """
     print("[*] Deploying files...")
 
-    # Create required destination directories
     os.makedirs(INSTALL_BIN_DIR, exist_ok=True)
 
-    # Files are copied quietly and reported as one summary line per group (the
-    # per-file detail is noise; counts are enough to confirm a successful deploy).
 
-    # 1. Deploy self-compiled Pretzel binaries (Execution permission 755)
     pz_bins = os.listdir(BUILD_BIN_DIR)
     for f in pz_bins:
         install_file(os.path.join(BUILD_BIN_DIR, f), os.path.join(INSTALL_BIN_DIR, f), 0o755, quiet=True)
     print(f"[*] Deployed {len(pz_bins)} pretzel binaries -> {INSTALL_BIN_DIR}")
 
-    # 5. Deploy Systemd daemon service files
     units = [f for f in os.listdir(SERVICE_DIR) if f.endswith((".service", ".target"))]
     for f in units:
         install_file(os.path.join(SERVICE_DIR, f), os.path.join(SYSTEMD_DIR, f), quiet=True)
     print(f"[*] Deployed {len(units)} systemd units -> {SYSTEMD_DIR}")
 
-    # 6. Deploy certificate files (Private key files (.key) are strictly set to 600 permission)
     if os.path.isdir(CERT_DIR):
         os.makedirs(CERT_INSTALL_DIR, exist_ok=True)
         certs = os.listdir(CERT_DIR)
@@ -450,26 +386,19 @@ def deploy_files():
             install_file(os.path.join(CERT_DIR, f), os.path.join(CERT_INSTALL_DIR, f), mode, quiet=True)
         print(f"[*] Deployed TLS cert/key -> {CERT_INSTALL_DIR}")
 
-    # 6b. Deploy the credential-store master key (0600: it decrypts stored device credentials).
     src_key = os.path.join(SECRET_DIR, CREDENTIALS_KEY_NAME)
     if os.path.isfile(src_key):
         install_file(src_key, CREDENTIALS_KEY_PATH, 0o600, quiet=True)
         print(f"[*] Deployed credential-store key -> {CREDENTIALS_KEY_PATH}")
 
-    # 7. Install the baseline startup-config to /etc/pretzel/startup-config.json.
-    #    mgmtd syncs it into the DB at boot; all daemons read it for DB conn params.
     deploy_startup_config()
 
-    # 8. Create the runtime-state root. Each daemon creates its own
-    # <daemon>/ subdirectory on first write (see Config::saveStateSnapshot).
     os.makedirs(STATE_ROOT_DIR, exist_ok=True)
 
-    # 9. Deploy the mgmtd web frontend (static, read-only — always overwritten).
     if os.path.isdir(MGMTD_WWW_INSTALL_DIR):
         shutil.rmtree(MGMTD_WWW_INSTALL_DIR)
     shutil.copytree(os.path.join(ROOT_DIR, "mgmtd", "www"), MGMTD_WWW_INSTALL_DIR)
 
-    # 10. Configure pgAdmin (server mode) and generate its systemd launcher.
     deploy_pgadmin()
 
 
@@ -478,15 +407,12 @@ def start_services():
     Reloads the Systemd daemon and restarts the services after file deployment is complete.
     """
     print("[*] Starting services...")
-    # Reload daemon so systemd recognizes newly copied service files
     run_cmd(["systemctl", "daemon-reload"], msg="Reloading systemd")
     
-    # Register for automatic start on OS boot (Enable)
     run_cmd(["systemctl", "enable", TARGET], msg=f"Enabling {TARGET}")
     for svc in DAEMONS:
         run_cmd(["systemctl", "enable", svc], msg=f"Enabling {svc}")
         
-    # Restart the service target and check status
     run_cmd(["systemctl", "restart", TARGET], msg=f"Restarting {TARGET}")
     subprocess.run(["systemctl", "status", TARGET, "-n", "0", "--no-pager"], check=False)
 
@@ -495,14 +421,9 @@ def run():
     """Main orchestration logic for the deployment pipeline."""
     pre_flight_checks()
 
-    # Both keys are gitignored, so a fresh checkout has neither — create them before
-    # deploy_files copies cert/ and secret/ into /etc/pretzel.
     ensure_certificates()
     ensure_credentials_key()
 
-    # [CRITICAL ORDER] stop -> overwrite files (+startup-config) -> DB up -> start
-    # daemons. mgmtd seeds the DB from the startup-config at boot, so PostgreSQL must
-    # be accepting connections before the daemons start.
     stop_services()
     deploy_files()
     deploy_coredump()

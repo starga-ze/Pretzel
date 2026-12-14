@@ -8,8 +8,6 @@ target_include_directories(pz-probed PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-# Vendor HTTPS: probed runs the connector tests and credential auto-refresh, so it pulls in
-# pz::http's outbound client (in shared) — hence OpenSSL and Boost.Asio, as collectord does.
 target_link_libraries(pz-probed PRIVATE
     pz-shared
     spdlog::spdlog

@@ -14,13 +14,13 @@ void ProbedRxRouter::handleIpcMessage(std::unique_ptr<pz::ipc::IpcMessage> msg)
 {
     if (!m_serviceManager)
     {
-        LOG_ERROR("ServiceManager is not initialized");
+        LOG_ERROR("IPC message dropped: service manager is not wired");
         return;
     }
 
     if (!msg)
     {
-        LOG_WARN("received empty IPC message — skipping");
+        LOG_WARN("IPC message dropped: null message");
         return;
     }
 
@@ -33,7 +33,7 @@ void ProbedRxRouter::handleIcmpPacket(const std::string& srcIp, std::unique_ptr<
 {
     if (!packet)
     {
-        LOG_WARN("ICMP packet is nullptr (src={})", srcIp);
+        LOG_DEBUG("ICMP packet dropped: null packet (src={})", srcIp);
         return;
     }
 

@@ -1,9 +1,11 @@
 #include "ipc/IpcClient.h"
 
 #include "config/Config.h"
+#include "util/LogThrottle.h"
 #include "util/Logger.h"
 
 #include <cerrno>
+#include <cstring>
 #include <chrono>
 #include <thread>
 #include <unistd.h>
@@ -61,8 +63,8 @@ bool IpcClient::init()
         {
             m_initialized = true;
 
-            LOG_INFO("IpcClient initialized (path={}, self={}, attempt={})", m_cfg.socketPath,
-                     IpcProtocol::daemonToStr(m_selfId), attempt);
+            LOG_INFO("IPC link to ipcd established (self={}, path={}, attempt={})", IpcProtocol::daemonToStr(m_selfId),
+                     m_cfg.socketPath, attempt);
             return true;
         }
 
@@ -71,14 +73,14 @@ bool IpcClient::init()
         if (attempt == maxAttempts)
             break;
 
-        LOG_WARN("connect attempt failed, retrying (attempt={}/{}, path={}, self={}, retry_ms={})", attempt,
-                 maxAttempts, m_cfg.socketPath, IpcProtocol::daemonToStr(m_selfId), retryDelayMs);
+        LOG_WARN("IPC connect to ipcd failed; will retry in {}ms (self={}, attempt={}/{}, path={})", retryDelayMs,
+                 IpcProtocol::daemonToStr(m_selfId), attempt, maxAttempts, m_cfg.socketPath);
 
         std::this_thread::sleep_for(std::chrono::milliseconds(retryDelayMs));
     }
 
-    LOG_ERROR("failed to connect (attempts={}, path={}, self={})", maxAttempts, m_cfg.socketPath,
-              IpcProtocol::daemonToStr(m_selfId));
+    LOG_ERROR("IPC connect to ipcd gave up after {} attempts — is ipcd running? (self={}, path={})", maxAttempts,
+              IpcProtocol::daemonToStr(m_selfId), m_cfg.socketPath);
     return false;
 }
 
@@ -92,7 +94,11 @@ bool IpcClient::poll(int timeoutMs)
             return true;
         }
 
-        LOG_WARN("epoll wait failed (errno={})", errno);
+        static pz::util::LogThrottle s_waitThrottle{std::chrono::seconds(60)};
+        if (s_waitThrottle.allow())
+            LOG_ERROR("IPC client epoll_wait failed; IPC events not processed this tick (errno={}, error={}, "
+                      "suppressed={})",
+                      errno, std::strerror(errno), s_waitThrottle.suppressed());
         return false;
     }
 
@@ -109,27 +115,34 @@ bool IpcClient::poll(int timeoutMs)
 
 bool IpcClient::enqueueFrame(std::vector<std::uint8_t> frame)
 {
+    static pz::util::LogThrottle s_notConnectedThrottle{std::chrono::seconds(60)};
+    static pz::util::LogThrottle s_txFullThrottle{std::chrono::seconds(60)};
+
     if (!m_conn || !m_socket || m_state != State::Connected)
     {
-        LOG_WARN("send rejected — client not connected");
+        if (s_notConnectedThrottle.allow())
+            LOG_WARN("IPC frame dropped: link to ipcd is down (frame_bytes={}, suppressed={})", frame.size(),
+                     s_notConnectedThrottle.suppressed());
         return false;
     }
 
     if (frame.empty())
     {
-        LOG_WARN("outgoing frame is empty");
+        LOG_WARN("IPC frame dropped: encoded frame is empty");
         return false;
     }
 
     if (!m_conn->write(frame))
     {
-        LOG_WARN("tx buffer full (frame_bytes={})", frame.size());
+        if (s_txFullThrottle.allow())
+            LOG_WARN("IPC frame dropped: tx buffer full, ipcd is not draining (frame_bytes={}, suppressed={})",
+                     frame.size(), s_txFullThrottle.suppressed());
         return false;
     }
 
     if (!m_epoll.mod(m_socket->fd(), EPOLLIN | EPOLLOUT | EPOLLRDHUP))
     {
-        LOG_ERROR("epoll mod add EPOLLOUT failed (fd={})", m_socket->fd());
+        LOG_ERROR("IPC link to ipcd closed: epoll EPOLLOUT arm failed (fd={}, errno={})", m_socket->fd(), errno);
         closeConnection();
         return false;
     }
@@ -156,7 +169,7 @@ bool IpcClient::initEpoll()
 {
     if (!m_epoll.init())
     {
-        LOG_ERROR("epoll init failed");
+        LOG_ERROR("IPC client init failed: epoll setup error");
         return false;
     }
 
@@ -171,7 +184,7 @@ bool IpcClient::initSocket()
     m_socket = std::make_unique<pz::socket::UnixDomainSocket>(m_cfg.socketPath);
     if (!m_socket)
     {
-        LOG_ERROR("socket allocation failed");
+        LOG_ERROR("IPC client init failed: socket allocation error");
         return false;
     }
 
@@ -183,7 +196,7 @@ bool IpcClient::connectServer()
     const auto rc = m_socket->connect();
     if (rc == pz::socket::UnixDomainSocket::ConnectResult::Failed)
     {
-        LOG_ERROR("connect failed (path={})", m_cfg.socketPath);
+        LOG_DEBUG("IPC connect to ipcd failed (path={})", m_cfg.socketPath);
         return false;
     }
 
@@ -192,7 +205,7 @@ bool IpcClient::connectServer()
 
     if (!m_conn)
     {
-        LOG_ERROR("connection allocation failed");
+        LOG_ERROR("IPC connect aborted: connection allocation failed");
         closeConnection();
         return false;
     }
@@ -203,12 +216,13 @@ bool IpcClient::connectServer()
 
         if (!m_epoll.add(m_socket->fd(), EPOLLIN | EPOLLRDHUP))
         {
-            LOG_ERROR("epoll add connected fd failed (fd={})", m_socket->fd());
+            LOG_ERROR("IPC connect aborted: epoll registration of connected fd failed (fd={}, errno={})",
+                      m_socket->fd(), errno);
             closeConnection();
             return false;
         }
 
-        LOG_INFO("connected immediately (fd={})", m_socket->fd());
+        LOG_DEBUG("IPC socket connected synchronously (fd={})", m_socket->fd());
         return true;
     }
 
@@ -216,12 +230,13 @@ bool IpcClient::connectServer()
 
     if (!m_epoll.add(m_socket->fd(), EPOLLIN | EPOLLOUT | EPOLLRDHUP))
     {
-        LOG_ERROR("epoll add connecting fd failed (fd={})", m_socket->fd());
+        LOG_ERROR("IPC connect aborted: epoll registration of connecting fd failed (fd={}, errno={})", m_socket->fd(),
+                  errno);
         closeConnection();
         return false;
     }
 
-    LOG_INFO("connecting (fd={})", m_socket->fd());
+    LOG_DEBUG("IPC socket connect in progress (fd={})", m_socket->fd());
     return true;
 }
 
@@ -252,7 +267,7 @@ void IpcClient::handleEvent(int fd, std::uint32_t events)
 
     if (!m_socket || fd != m_socket->fd())
     {
-        LOG_WARN("unknown fd event (fd={}, events=0x{:x})", fd, events);
+        LOG_DEBUG("IPC client event for unknown fd ignored (fd={}, events=0x{:x})", fd, events);
         return;
     }
 
@@ -274,14 +289,16 @@ void IpcClient::handleEvent(int fd, std::uint32_t events)
 
     if (m_state != State::Connected || !m_conn)
     {
-        LOG_WARN("event ignored in invalid state (fd={}, state={}, events=0x{:x})", fd, static_cast<int>(m_state),
-                 events);
+        LOG_DEBUG("IPC client event ignored while not connected (fd={}, state={}, events=0x{:x})", fd,
+                  static_cast<int>(m_state), events);
         return;
     }
 
     if (isClose)
     {
-        LOG_INFO("connection close event (fd={}, events=0x{:x})", fd, events);
+        LOG_ERROR("IPC link to ipcd lost (hangup/error); this daemon no longer sends or receives IPC — restart it "
+                  "(fd={}, events=0x{:x})",
+                  fd, events);
         closeConnection();
         return;
     }
@@ -309,7 +326,7 @@ IpcClientHandler* IpcClient::handler()
 {
     if (!m_handler)
     {
-        LOG_ERROR("IpcClientHandler is not initialized");
+        LOG_ERROR("IPC client handler is not set; events cannot be dispatched");
         return nullptr;
     }
     return m_handler.get();

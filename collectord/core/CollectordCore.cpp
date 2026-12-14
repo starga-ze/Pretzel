@@ -1,5 +1,6 @@
 #include "CollectordCore.h"
 #include "util/Logger.h"
+#include <unistd.h>
 
 namespace pz::collectord
 {
@@ -10,13 +11,13 @@ CollectordCore::CollectordCore() : Core("collectord")
 
 bool CollectordCore::onInit()
 {
-    LOG_INFO("collectord: starting up");
+    LOG_INFO("collectord starting: vendor API collection, credential issuance and SASE health (pid={})", ::getpid());
 
     m_ipcClient = std::make_unique<pz::ipc::IpcClient>(ipcConfig(), pz::ipc::IpcDaemon::Collectord);
 
     if (!m_ipcClient->init())
     {
-        LOG_ERROR("failed to initialize IPC client");
+        LOG_ERROR("collectord startup aborted: IPC client failed to initialise; collected data cannot be delivered");
         return false;
     }
 
@@ -28,7 +29,7 @@ bool CollectordCore::onInit()
 
     if (!m_txRouter or !m_rxRouter)
     {
-        LOG_ERROR("failed to initialize IPC router");
+        LOG_ERROR("collectord startup aborted: IPC router failed to initialise");
         return false;
     }
 
@@ -39,7 +40,7 @@ bool CollectordCore::onInit()
 
     if (!m_serviceManager)
     {
-        LOG_ERROR("failed to initialize service manager");
+        LOG_ERROR("collectord startup aborted: service manager failed to initialise");
         return false;
     }
 
@@ -47,7 +48,7 @@ bool CollectordCore::onInit()
 
     if (!m_process)
     {
-        LOG_ERROR("failed to initialize process");
+        LOG_ERROR("collectord startup aborted: process loop failed to initialise");
         return false;
     }
 
@@ -61,7 +62,7 @@ void CollectordCore::onLoop()
 {
     if (!m_process->start())
     {
-        LOG_ERROR("process failed to start");
+        LOG_ERROR("collectord main loop not entered: process failed to start; daemon will exit");
         return;
     }
 
@@ -74,7 +75,7 @@ void CollectordCore::onLoop()
 
 void CollectordCore::onShutdown()
 {
-    LOG_INFO("shutting down");
+    LOG_INFO("collectord stopping: pending collections and tests are abandoned");
 
     pz::util::Logger::Shutdown();
 }

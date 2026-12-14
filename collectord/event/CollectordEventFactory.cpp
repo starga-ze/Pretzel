@@ -36,7 +36,7 @@ std::unique_ptr<CollectordEvent> CollectordEventFactory::create(CollectordEventD
         return std::make_unique<AdvisoryEvent>(static_cast<AdvisoryEventType>(type));
 
     default:
-        LOG_WARN("unhandled domain (domain={})", static_cast<std::uint32_t>(domain));
+        LOG_WARN("Event dropped: no factory for domain (domain={})", static_cast<std::uint32_t>(domain));
         return nullptr;
     }
 }
@@ -45,7 +45,7 @@ std::unique_ptr<CollectordEvent> CollectordEventFactory::create(std::unique_ptr<
 {
     if (!msg)
     {
-        LOG_DEBUG("received empty message — skipping");
+        LOG_DEBUG("IPC message ignored: null message");
         return nullptr;
     }
 
@@ -100,7 +100,8 @@ std::unique_ptr<CollectordEvent> CollectordEventFactory::create(std::unique_ptr<
         return std::make_unique<AdvisoryEvent>(AdvisoryEventType::RunRefresh, std::move(msg));
 
     default:
-        LOG_WARN("unhandled cmd (cmd={})", static_cast<int>(msg->getCmd()));
+        LOG_DEBUG("IPC message ignored: command not handled by collectord (cmd={})",
+                  pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()));
         return nullptr;
     }
 }

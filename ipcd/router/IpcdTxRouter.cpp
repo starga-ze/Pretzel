@@ -13,13 +13,13 @@ void IpcdTxRouter::handleIpcMessage(std::unique_ptr<pz::ipc::IpcMessage> msg)
 {
     if (!msg)
     {
-        LOG_WARN("message is not initialized");
+        LOG_WARN("IPC send dropped: message is null");
         return;
     }
 
     if (!m_ipcServerHandler)
     {
-        LOG_ERROR("IpcServerHandler is not initialized");
+        LOG_ERROR("IPC send dropped: IPC server handler is not wired");
         return;
     }
 

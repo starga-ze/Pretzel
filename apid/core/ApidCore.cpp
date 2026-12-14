@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <thread>
+#include <unistd.h>
 
 namespace pz::apid
 {
@@ -17,7 +18,7 @@ ApidCore::ApidCore() : Core("apid")
 
 bool ApidCore::onInit()
 {
-    LOG_INFO("apid: starting up");
+    LOG_INFO("apid starting: northbound ingest API (pid={})", ::getpid());
 
     if (!loadHttpConfig())
     {
@@ -27,7 +28,8 @@ bool ApidCore::onInit()
     m_ipcClient = std::make_unique<pz::ipc::IpcClient>(ipcConfig(), pz::ipc::IpcDaemon::Apid);
     if (!m_ipcClient->init())
     {
-        LOG_WARN("IPC client unavailable — ingest edge runs, reports are not forwarded");
+        LOG_WARN("apid running without IPC: ingest endpoint stays up but accepted reports are not forwarded to other "
+                 "daemons");
         m_ipcClient.reset();
     }
 
@@ -54,7 +56,8 @@ bool ApidCore::onInit()
                                                           m_httpConfig.keyFile, "pz-apid", std::move(httpHandler));
     if (!m_httpServer || !m_httpServer->init())
     {
-        LOG_ERROR("failed to initialize HTTP server");
+        LOG_ERROR("apid startup aborted: HTTP server failed to initialise (address={}, port={})",
+                  m_httpConfig.listenAddress, m_httpConfig.listenPort);
         return false;
     }
 
@@ -66,15 +69,12 @@ void ApidCore::onLoop()
 {
     if (!m_process->start())
     {
-        LOG_ERROR("failed to start process");
+        LOG_ERROR("apid main loop not entered: process failed to start; daemon will exit");
         return;
     }
 
     while (!stopping())
     {
-        // Every other daemon's loop pumps this; apid's did not, which is why a ConfigApply here
-        // set the reload flag and nothing ever consumed it. The daemon stayed on the version it
-        // booted with and engined waited out the whole reload timeout on it.
         checkReload();
         m_process->tick();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -83,7 +83,7 @@ void ApidCore::onLoop()
 
 void ApidCore::onShutdown()
 {
-    LOG_INFO("shutting down");
+    LOG_INFO("apid stopping: closing HTTP listener");
 
     if (m_httpServer)
     {
@@ -95,18 +95,12 @@ void ApidCore::onShutdown()
 
 bool ApidCore::loadHttpConfig()
 {
-    // `api` rather than `http`: the appliance has two listeners, and naming them by protocol left
-    // two domains called the same thing in two daemon sections. This one is the northbound API.
     const auto& http = pz::config::Config::section(pz::config::scope::kPretzel, "api");
 
-    // Refused rather than defaulted, for the reason MgmtdCore::loadHttpConfig gives: a listener
-    // bound to a guessed port is an ingest edge that nothing is sending to, reporting itself
-    // healthy. Restart=always retries until engined has seeded the config.
     if (http.empty())
     {
-        LOG_ERROR("no 'api' domain in the running configuration — refusing to start rather than "
-                  "binding a guessed address. If engined is still seeding, the restart will pick "
-                  "it up");
+        LOG_ERROR("apid startup aborted: running config has no 'api' section; refusing to bind a guessed address. If "
+                  "engined is still seeding the config, the service restart will pick it up");
         return false;
     }
     m_httpConfig.listenAddress = http.value("listen_address", "0.0.0.0");

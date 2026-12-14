@@ -26,7 +26,7 @@ std::unique_ptr<ApidEvent> ApidEventFactory::create(ApidEventDomain domain, std:
         return std::make_unique<HeartbeatEvent>(static_cast<HeartbeatEventType>(type));
 
     default:
-        LOG_WARN("unhandled domain (domain={})", static_cast<std::uint32_t>(domain));
+        LOG_WARN("Event dropped: no factory for domain (domain={})", static_cast<std::uint32_t>(domain));
         return nullptr;
     }
 }
@@ -35,7 +35,7 @@ std::unique_ptr<ApidEvent> ApidEventFactory::create(std::unique_ptr<pz::ipc::Ipc
 {
     if (!msg)
     {
-        LOG_DEBUG("received empty message — skipping");
+        LOG_DEBUG("IPC message ignored: null message");
         return nullptr;
     }
 
@@ -54,7 +54,8 @@ std::unique_ptr<ApidEvent> ApidEventFactory::create(std::unique_ptr<pz::ipc::Ipc
         return std::make_unique<ReloadEvent>(ReloadEventType::ReceiveConfigReload);
 
     default:
-        LOG_WARN("unhandled cmd (cmd={})", static_cast<int>(msg->getCmd()));
+        LOG_DEBUG("IPC message ignored: command not handled by apid (cmd={})",
+                  pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()));
         return nullptr;
     }
 }

@@ -15,9 +15,6 @@ enum class ChatEventType : std::uint32_t
     ReceiveTurn = 1,
 };
 
-// A finished assistant turn arriving from mgmtd, to be persisted. Same shape as CollectionEvent:
-// engined is the sole database writer, and mgmtd hands the rows over by IPC rather than writing
-// them itself.
 class ChatEvent final : public EnginedEvent
 {
 public:

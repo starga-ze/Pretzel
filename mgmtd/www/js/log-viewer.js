@@ -1,16 +1,9 @@
-/* log-viewer.js — Monitor › System Log
- *
- * Thin renderer over GET /api/logs. All the heavy lifting (ANSI stripping, level detection, multi-line
- * folding, noise removal) now happens once at ingest in engined, and filtering + paging happen in
- * postgres — so this file only builds the query string, appends rows, and draws them. No log parsing.
- */
 (function () {
   'use strict';
 
   const PAGE_SIZE = 100;
   const LIVE_INTERVAL_MS = 5000;
 
-  // Severity threshold options: picking WARN shows WARN and worse (the server filters level >= n).
   const LEVEL_FILTERS = [
     { v: '',      label: 'All'   },
     { v: 'trace', label: 'Trace' },
@@ -22,7 +15,6 @@
 
   const DAEMONS = ['ipcd', 'engined', 'mgmtd', 'authd', 'probed', 'collectord', 'topologyd', 'apid'];
 
-  // Row badge class per level name returned by the API.
   const LEVEL_CLASS = {
     TRACE: 'trace', DEBUG: 'debug', INFO: 'info', WARN: 'warn', ERROR: 'error', CRITICAL: 'crit',
   };
@@ -31,8 +23,8 @@
     daemon: '',
     level: '',
     q: '',
-    cursor: null,     // next_cursor from the server; null once exhausted
-    maxOid: 0,        // newest oid currently shown — Live prepends anything above it
+    cursor: null,
+    maxOid: 0,
     loading: false,
     ended: false,
     live: false,
@@ -44,7 +36,6 @@
 
   const esc = (s) => window.NMS.utils.esc(s);
 
-  // ── Rendering ─────────────────────────────────────────────
   function rowHtml(r) {
     const lv = LEVEL_CLASS[r.level] || 'info';
     return (
@@ -75,8 +66,6 @@
     return '/api/logs?' + p.toString();
   }
 
-  // ── Data flow ─────────────────────────────────────────────
-  // Reset: clear the list and load the newest page for the current filters.
   async function reload() {
     state.cursor = null;
     state.maxOid = 0;
@@ -87,13 +76,12 @@
     await loadMore(true);
   }
 
-  // Append the next older page (keyset: rows with oid < cursor).
   async function loadMore(isReset) {
     if (state.loading || (state.ended && !isReset)) return;
     state.loading = true;
     try {
       const data = await window.NMS.utils.fetchJSON(buildUrl(isReset ? '' : state.cursor));
-      if (!data) return; // 401 redirect handled by fetchJSON
+      if (!data) return;
       const rows = data.rows || [];
       const body = document.getElementById('syslogBody');
       if (body && rows.length) {
@@ -112,7 +100,6 @@
     }
   }
 
-  // Live: pull anything newer than what we show and prepend it, keeping scroll position steady.
   async function pollLive() {
     if (state.loading) return;
     try {
@@ -127,16 +114,10 @@
       const prevH = scroll ? scroll.scrollHeight : 0;
       body.insertAdjacentHTML('afterbegin', fresh.map(rowHtml).join(''));
       state.maxOid = parseInt(fresh[0].oid, 10);
-      // If the user had scrolled down, hold their view by offsetting for the inserted height.
       if (scroll && !atTop) scroll.scrollTop += scroll.scrollHeight - prevH;
-    } catch (_) { /* transient; next tick retries */ }
+    } catch (_) {  }
   }
 
-  // ── Resizable columns ─────────────────────────────────────
-  // Each header (except the flexible Message column) gets a drag grip on its right edge; dragging
-  // sets that column's width and persists it. table-layout:fixed means the th widths drive the whole
-  // column, so nothing else needs touching.
-  // Bump the suffix to discard previously-saved widths (e.g. after changing the CSS defaults).
   const COLW_KEY = 'syslogColW2';
 
   function saveWidths(ths) {
@@ -150,12 +131,10 @@
     if (!table) return;
     const ths = Array.from(table.querySelectorAll('thead th'));
 
-    // Restore any saved widths first.
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(COLW_KEY) || '{}'); } catch (_) {}
     ths.forEach((th, i) => { if (saved[i]) th.style.width = saved[i] + 'px'; });
 
-    // Grips on every column but the last (Message absorbs the slack).
     ths.forEach((th, i) => {
       if (i === ths.length - 1) return;
       const grip = document.createElement('span');
@@ -195,7 +174,6 @@
     if (on) liveTimer = setInterval(pollLive, LIVE_INTERVAL_MS);
   }
 
-  // ── Toolbar wiring ────────────────────────────────────────
   function mount() {
     const host = document.getElementById('contentBody');
     if (!host) return;
@@ -244,7 +222,6 @@
         </div>
       </div>`;
 
-    // Native <select> → themed dropdown, matching the rest of the app.
     window.NMS.utils.enhanceSelects(host);
 
     document.getElementById('syslogSearch').addEventListener('input', (e) => {
@@ -265,7 +242,6 @@
 
     document.getElementById('syslogLive').addEventListener('click', () => setLive(!state.live));
 
-    // Infinite scroll: fetch the next older page when the sentinel enters the scroll region.
     const scroll = document.getElementById('syslogScroll');
     const sentinel = document.getElementById('syslogSentinel');
     observer = new IntersectionObserver((entries) => {
@@ -273,7 +249,6 @@
     }, { root: scroll, rootMargin: '200px' });
     observer.observe(sentinel);
 
-    // Topbar Refresh reloads the newest page for the current filters.
     if (window.NMS.onRefresh) window.NMS.onRefresh(reload);
 
     initColumnResize();

@@ -1,5 +1,3 @@
-// npm install --prefix /tmp/pretzel-corpus-ui-test jsdom@26.1.0
-// NODE_PATH=/tmp/pretzel-corpus-ui-test/node_modules node --test tests/test_techdoc_ui.cjs
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');

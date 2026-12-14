@@ -1,17 +1,3 @@
-// The byte ring under every IPC connection.
-//
-// IpcConnection gives each socket an rx and a tx ByteRingBuffer and reads and writes them through
-// the zero-copy pair — writePtr()/writeLen()/produce() on the way in, readPtr()/readLen()/consume()
-// on the way out — so a partial recv() and a partial send() are the normal case, not the edge one.
-// That makes two properties load-bearing:
-//
-//   · writeLen()/readLen() report the CONTIGUOUS run, not the total. A caller that took them for
-//     the total would hand recv() a length that runs off the end of the allocation.
-//   · Bytes come back in the order they went in, across any number of wraps. A ring that reorders
-//     under wrap does not lose an IPC frame, it silently corrupts one.
-//
-// Nothing here needs a socket, so all of it is checked directly.
-
 #include "algorithm/ByteRingBuffer.h"
 
 #include <gtest/gtest.h>
@@ -52,8 +38,6 @@ std::string peek(const ByteRingBuffer& ring, std::size_t n)
     return std::string(out.begin(), out.begin() + got);
 }
 
-// Drive the buffer the way IpcConnection does: hand the contiguous window to a "recv" that fills
-// it, then produce() what it claims to have written.
 std::size_t writeThroughPointer(ByteRingBuffer& ring, const std::string& s)
 {
     const auto src = bytes(s);
@@ -88,8 +72,6 @@ std::string readThroughPointer(ByteRingBuffer& ring, std::size_t want)
 
 }
 
-// ── Accounting ──────────────────────────────────────────────────────────────────────────────────
-
 TEST(RingBuffer, StartsEmptyAtItsFullCapacity)
 {
     const ByteRingBuffer ring(16);
@@ -111,8 +93,6 @@ TEST(RingBuffer, ReadableAndWritableAlwaysSumToCapacity)
     }
 }
 
-// ── Round trip ──────────────────────────────────────────────────────────────────────────────────
-
 TEST(RingBuffer, ReadsBackExactlyWhatWasWritten)
 {
     ByteRingBuffer ring(32);
@@ -131,7 +111,6 @@ TEST(RingBuffer, SeparateWritesFormOneContinuousStream)
     write(ring, "two");
     write(ring, "three");
 
-    // The ring is a byte stream, not a message queue — IpcCodec is what finds frame boundaries.
     EXPECT_EQ("onetwothree", read(ring, 11));
 }
 
@@ -147,8 +126,6 @@ TEST(RingBuffer, PreservesByteValuesAcrossTheWholeRange)
     ASSERT_EQ(256u, ring.read(out.data(), out.size()));
     EXPECT_EQ(in, out) << "0x00 and 0x80..0xFF must survive unchanged";
 }
-
-// ── Limits ──────────────────────────────────────────────────────────────────────────────────────
 
 TEST(RingBuffer, WriteStopsAtCapacityAndReportsWhatItTook)
 {
@@ -199,22 +176,20 @@ TEST(RingBuffer, ZeroLengthOperationsAreNoOps)
     EXPECT_EQ(4u, ring.readable()) << "nothing should have moved";
 }
 
-// ── Wrap-around ─────────────────────────────────────────────────────────────────────────────────
-
 TEST(RingBuffer, KeepsOrderWhenAWriteWrapsPastTheEnd)
 {
     ByteRingBuffer ring(8);
 
     ASSERT_EQ(6u, write(ring, "abcdef"));
-    ASSERT_EQ("abc", read(ring, 3));       // head now at 3, tail at 6
-    ASSERT_EQ(4u, write(ring, "ghij"));    // writes 6,7 then wraps to 0,1
+    ASSERT_EQ("abc", read(ring, 3));
+    ASSERT_EQ(4u, write(ring, "ghij"));
 
     EXPECT_EQ("defghij", read(ring, 7));
 }
 
 TEST(RingBuffer, KeepsOrderAcrossManyWrapsOfTheSameRing)
 {
-    ByteRingBuffer ring(7);   // deliberately not a power of two, so the wrap lands unaligned
+    ByteRingBuffer ring(7);
 
     std::string expected;
     std::string got;
@@ -244,17 +219,13 @@ TEST(RingBuffer, FillsEmptiesAndRefillsWithoutDrift)
     }
 }
 
-// ── The zero-copy pair, as IpcConnection drives it ──────────────────────────────────────────────
-
 TEST(RingBufferZeroCopy, WriteLenIsTheContiguousRunNotTheTotalFree)
 {
     ByteRingBuffer ring(8);
 
     ASSERT_EQ(6u, write(ring, "abcdef"));
-    ASSERT_EQ("abcdef", read(ring, 6));   // head and tail both at 6, ring empty
+    ASSERT_EQ("abcdef", read(ring, 6));
 
-    // 8 bytes are free but only 2 of them sit before the end of the allocation. Handing recv() the
-    // total here is how a ring buffer writes past its own buffer.
     EXPECT_EQ(8u, ring.writable());
     EXPECT_EQ(2u, ring.writeLen());
 }
@@ -264,8 +235,8 @@ TEST(RingBufferZeroCopy, ReadLenIsTheContiguousRunNotTheTotalReadable)
     ByteRingBuffer ring(8);
 
     ASSERT_EQ(6u, write(ring, "abcdef"));
-    ASSERT_EQ("abcde", read(ring, 5));    // head at 5
-    ASSERT_EQ(4u, write(ring, "ghij"));   // wraps: 6,7,0,1
+    ASSERT_EQ("abcde", read(ring, 5));
+    ASSERT_EQ(4u, write(ring, "ghij"));
 
     EXPECT_EQ(5u, ring.readable());
     EXPECT_EQ(3u, ring.readLen()) << "f, g, h sit before the end; i and j are after the wrap";
@@ -294,8 +265,6 @@ TEST(RingBufferZeroCopy, ReadPtrIsNullExactlyWhenThereIsNothingToRead)
 
 TEST(RingBufferZeroCopy, PointerPathAndCopyPathAgreeAcrossAWrap)
 {
-    // The two ways into the ring have to produce the same bytes, because recv() uses one and the
-    // frame writer uses the other on the same buffer.
     ByteRingBuffer viaPointer(8);
     ByteRingBuffer viaCopy(8);
 
@@ -316,7 +285,6 @@ TEST(RingBufferZeroCopy, ProducingLessThanWasOfferedIsTheNormalPartialRecv)
 {
     ByteRingBuffer ring(16);
 
-    // recv() filled only part of the window it was given; only that part may become readable.
     std::uint8_t* p = ring.writePtr();
     ASSERT_NE(nullptr, p);
     ASSERT_EQ(16u, ring.writeLen());
@@ -334,15 +302,12 @@ TEST(RingBufferZeroCopy, ConsumingLessThanWasReadableIsTheNormalPartialSend)
     ByteRingBuffer ring(16);
     write(ring, "abcdef");
 
-    // send() took only the first two bytes; the rest must still be there, in order.
     ASSERT_EQ(6u, ring.readLen());
     ring.consume(2);
 
     EXPECT_EQ(4u, ring.readable());
     EXPECT_EQ("cdef", read(ring, 4));
 }
-
-// ── peek ────────────────────────────────────────────────────────────────────────────────────────
 
 TEST(RingBufferPeek, LooksWithoutConsuming)
 {
@@ -361,9 +326,8 @@ TEST(RingBufferPeek, ReadsAcrossTheWrapInOrder)
 
     ASSERT_EQ(6u, write(ring, "abcdef"));
     ASSERT_EQ("abcde", read(ring, 5));
-    ASSERT_EQ(4u, write(ring, "ghij"));   // f | g h | wrap | i j
+    ASSERT_EQ(4u, write(ring, "ghij"));
 
-    // This is exactly what the codec does to read a frame header that straddles the wrap.
     EXPECT_EQ("fghij", peek(ring, 5));
     EXPECT_EQ(5u, ring.readable());
 }
@@ -386,8 +350,6 @@ TEST(RingBufferPeek, OnAnEmptyRingTakesNothing)
     EXPECT_EQ(0u, ring.peek(out.data(), out.size()));
     EXPECT_EQ(0xEE, out[0]);
 }
-
-// ── clear ───────────────────────────────────────────────────────────────────────────────────────
 
 TEST(RingBuffer, ClearEmptiesTheRingAndReturnsTheWholeBuffer)
 {

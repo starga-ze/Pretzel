@@ -39,13 +39,6 @@ void CollectordServiceManager::schedule()
         return;
     }
 
-    // All periodic work flows through the event queue: each service decides what is due and
-    // returns an event to post, rather than the manager poking it directly.
-    //
-    //   Api       the one-shot key fetch + collection arming (Setup), then the SASE health probe
-    //             and credential auto-refresh (RunPeriodic) every tick.
-    //   Advisory  one Setup and nothing after it — the feed collector runs on its own timer, so
-    //             the queue is not its clock.
     postEvent(m_apiService->schedule(now));
     postEvent(m_advisoryService->schedule(now));
 }

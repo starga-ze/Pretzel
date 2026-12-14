@@ -23,11 +23,6 @@ namespace pz::authd
 
 namespace
 {
-
-// Okta is reached over a public CA, so the shared client verifies the chain and hostname instead
-// of pinning. Its outcome is split across three fields — the transport result, whether the request
-// was written at all, and the HTTP status — so fold them back into the single "did this work"
-// question the two call sites below ask.
 pz::http::ClientRequest idpRequest(const std::string& host, std::uint16_t port, const std::string& target,
                                    int timeoutMs, bool verifyTls)
 {
@@ -107,7 +102,8 @@ void OktaClient::configure(const Config& cfg)
     m_txns.clear();
     if (m_cfg.enabled)
     {
-        LOG_INFO("okta oidc enabled (issuer={}, client_id={})", m_cfg.issuer, m_cfg.clientId);
+        LOG_INFO("OIDC (Okta) enabled (issuer={}, client_id={}, redirect_uri={})", m_cfg.issuer, m_cfg.clientId,
+                 m_cfg.redirectUri);
     }
 }
 
@@ -172,9 +168,6 @@ OktaClient::StartResult OktaClient::buildAuthorizeUrl()
     txn.expiresAt = t + m_cfg.txnTtlSec;
     const std::string state = pz::algorithm::randomHex(16);
 
-    // All three are bearer-grade: state is the CSRF binding, nonce ties the id_token to this
-    // request, and the verifier is the PKCE secret. randomHex answers empty when the entropy
-    // source fails, and issuing an empty one would be issuing a credential everybody can guess.
     if (txn.nonce.empty() || txn.codeVerifier.empty() || state.empty())
     {
         r.error = "no entropy available to start a login";
@@ -184,7 +177,7 @@ OktaClient::StartResult OktaClient::buildAuthorizeUrl()
     const std::string sha = sha256Raw(txn.codeVerifier);
     const std::string challenge = pz::algorithm::base64Encode(sha.data(), sha.size(),
                                                               pz::algorithm::Base64Alphabet::UrlSafe,
-                                                              /*pad=*/false);
+                                                              false);
 
     using pz::http::urlEncode;
     std::string url = "https://" + ep->host;

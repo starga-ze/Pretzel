@@ -34,7 +34,6 @@ def _has_tests() -> bool:
 
 
 def run():
-    # Same pipeline as `./pretzel build` — dependency check, cmake, make.
     build_project()
 
     run_cmd(["make", "build-tests", MAKE_JOBS], cwd=BUILD_DIR, msg="Compiling the test suite")
@@ -44,10 +43,8 @@ def run():
         print("        Run 'sudo ./pretzel install' to fetch it, then try again.")
         sys.exit(1)
 
-    # Anything after the subcommand is handed to ctest, so `./pretzel test -R Legacy` works.
     extra = sys.argv[2:]
 
-    # run_cmd exits with ctest's status, so a failing test fails this command.
     run_cmd(["ctest", "--output-on-failure"] + extra, cwd=BUILD_DIR, msg="Running the test suite")
 
     print("[*] All tests passed")

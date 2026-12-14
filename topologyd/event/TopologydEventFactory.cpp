@@ -32,7 +32,7 @@ std::unique_ptr<TopologydEvent> TopologydEventFactory::create(TopologydEventDoma
         return std::make_unique<TopologyEvent>(static_cast<TopologyEventType>(type));
 
     default:
-        LOG_WARN("unhandled domain (domain={})", static_cast<std::uint32_t>(domain));
+        LOG_WARN("Event dropped: no factory for domain (domain={})", static_cast<std::uint32_t>(domain));
         return nullptr;
     }
 }
@@ -41,7 +41,7 @@ std::unique_ptr<TopologydEvent> TopologydEventFactory::create(std::unique_ptr<pz
 {
     if (!msg)
     {
-        LOG_DEBUG("received empty message — skipping");
+        LOG_DEBUG("IPC message ignored: null message");
         return nullptr;
     }
 
@@ -63,7 +63,8 @@ std::unique_ptr<TopologydEvent> TopologydEventFactory::create(std::unique_ptr<pz
         return std::make_unique<TopologyEvent>(TopologyEventType::ReceiveRequest, std::move(msg));
 
     default:
-        LOG_WARN("unhandled cmd (cmd={})", static_cast<int>(msg->getCmd()));
+        LOG_DEBUG("IPC message ignored: command not handled by topologyd (cmd={})",
+                  pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()));
         return nullptr;
     }
 }

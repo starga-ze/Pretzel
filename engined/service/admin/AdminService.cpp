@@ -25,7 +25,7 @@ void AdminService::handleEvent(EnginedServiceManager& serviceManager, const Admi
         break;
 
     default:
-        LOG_WARN("unhandled event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Admin event dropped: unhandled type (type={})", static_cast<std::uint32_t>(event.type()));
         break;
     }
 }
@@ -35,7 +35,7 @@ void AdminService::onPasswordUpdate(const AdminEvent& event)
     const pz::ipc::IpcMessage* in = event.message();
     if (!in || in->getPayload().empty())
     {
-        LOG_WARN("empty LocalUserUpdate — dropping");
+        LOG_WARN("Local user update dropped: request carries no payload");
         return;
     }
 
@@ -52,32 +52,26 @@ void AdminService::updatePassword(const std::string& payloadJson)
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("failed to parse LocalUserUpdate payload (error={})", e.what());
+        LOG_WARN("Local user update dropped: payload is not valid JSON (error={})", e.what());
         return;
     }
 
     const std::string username = root.value("username", "");
     if (username.empty())
     {
-        LOG_WARN("LocalUserUpdate without a username — dropping");
+        LOG_WARN("Local user update dropped: no username");
         return;
     }
 
-    // Removal is its own instruction rather than an empty hash: the columns below are COALESCEd so
-    // that a message carrying only a password leaves everything else alone, which means "" cannot
-    // also mean "delete the account".
-    //
-    // The console publishes the account's removal from running_config in the same batch, so both
-    // halves of "this person is gone" land together. What is NOT deleted here is anything that
-    // referenced them — the schema's foreign keys decide that, and they cascade.
     if (root.value("remove", false))
     {
         const bool gone = pz::db::Database::instance().exec(
             "DELETE FROM local_users WHERE username = $1", {username});
         if (gone)
-            LOG_INFO("local account removed (user={})", username);
+            LOG_INFO("Local user removed (username={})", username);
         else
-            LOG_WARN("local_users delete failed (user={})", username);
+            LOG_ERROR("Local user removal failed: local_users delete did not apply — check the database (username={})",
+                      username);
         return;
     }
 
@@ -85,20 +79,10 @@ void AdminService::updatePassword(const std::string& payloadJson)
     const std::string salt = root.value("salt", "");
     if (hash.empty() || salt.empty())
     {
-        LOG_WARN("LocalUserUpdate for '{}' carries no credential and is not a removal — dropping",
-                 username);
+        LOG_WARN("Local user update dropped: no credential and not a removal (username={})", username);
         return;
     }
 
-    // An upsert, because this one message now creates an account as well as re-credentialling one.
-    // `oid` is the console's — it declared the account in running_config under that id before this
-    // arrived, and the two have to agree or nothing the person owns can be found. It is written
-    // only on insert: an account's identity is issued once, and an UPDATE that reset it would
-    // orphan everything keyed on it while looking like a password change.
-    //
-    // `must_change` is only ever true for the account the seeder created, and only until someone
-    // signs in as it and replaces the factory password. Nothing that arrives here sets it: the
-    // console does not, and a caller that tried would be claiming an appliance is unconfigured.
     const std::string oid = root.value("oid", "");
     const bool mustChange = false;
 
@@ -111,9 +95,10 @@ void AdminService::updatePassword(const std::string& payloadJson)
         {username, hash, salt, mustChange ? "true" : "false", oid});
 
     if (ok)
-        LOG_INFO("local account credential stored (user={}, must_change={})", username, mustChange);
+        LOG_INFO("Local user credential updated (username={}, must_change={})", username, mustChange);
     else
-        LOG_WARN("local_users write failed (user={})", username);
+        LOG_ERROR("Local user credential not saved: local_users write failed — check the database (username={})",
+                  username);
 }
 
 }

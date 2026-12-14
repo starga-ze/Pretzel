@@ -22,17 +22,10 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// The filter values reaching pretzel-ai are used in a WHERE clause there, against a closed set of
-// column names. They are bounded and character-checked here anyway: a value this daemon forwards
-// without looking at is a value this daemon cannot say anything about, and "the other side checks
-// it" is the sentence every injection bug is written under.
 constexpr std::size_t kMaxFilterChars = 64;
 constexpr std::size_t kMaxSearchChars = 200;
 constexpr std::size_t kMaxFilenameChars = 200;
 
-// Matches pretzel-ai's own MAX_UPLOAD_BYTES. Checked here so an oversized body is refused before
-// it is copied into a gRPC message, rather than after.
 constexpr std::size_t kMaxUploadBytes = 32ull * 1024 * 1024;
 
 bool validFilter(const std::string& value)
@@ -49,8 +42,6 @@ bool validFilter(const std::string& value)
     return true;
 }
 
-// A dataset id is a positive integer or nothing. 0 is "absent", which every caller treats as an
-// error rather than as a set — there is no set 0.
 std::int64_t datasetIdOf(const pz::http::HttpRequest& req)
 {
     const std::string raw = queryParam(req.target, "id");
@@ -103,9 +94,6 @@ void BenchtestController::upload(MgmtdServiceManager& sm, const pz::http::HttpRe
     if (req.body.size() > kMaxUploadBytes)
         return fill(resp, 413, R"({"error":"the file is larger than 32 MB"})");
 
-    // The filename is a label for the stored set and for the eventual download name — it is never
-    // opened, joined to a path, or used to address anything, so it needs bounding rather than
-    // sanitising. queryParam percent-decodes, so it arrives as the browser sent it.
     std::string filename = queryParam(req.target, "filename");
     if (filename.size() > kMaxFilenameChars)
         filename.resize(kMaxFilenameChars);
@@ -115,8 +103,8 @@ void BenchtestController::upload(MgmtdServiceManager& sm, const pz::http::HttpRe
         note.resize(2000);
 
     const std::uint32_t ticket = sm.nextChatTicket();
-    LOG_INFO("benchtest upload accepted (ticket={}, {} bytes, file={})",
-             ticket, req.body.size(), filename.empty() ? "(unnamed)" : filename.c_str());
+    LOG_INFO("Benchtest dataset upload accepted (ticket={}, bytes={}, file={})", ticket, req.body.size(),
+             filename.empty() ? "(unnamed)" : filename.c_str());
     sm.txRouter().handleGrpcMessage(
         GrpcMessage::benchtestUpload(ticket, req.body, filename, std::string{}, note,
                                      std::string{}));
@@ -131,7 +119,7 @@ void BenchtestController::remove(MgmtdServiceManager& sm, const pz::http::HttpRe
         return fill(resp, 400, R"({"error":"bad dataset id"})");
 
     const std::uint32_t ticket = sm.nextChatTicket();
-    LOG_INFO("benchtest delete accepted (ticket={}, set={})", ticket, datasetId);
+    LOG_INFO("Benchtest dataset delete requested (ticket={}, dataset={})", ticket, datasetId);
     sm.txRouter().handleGrpcMessage(
         GrpcMessage::benchtest(GrpcCmd::BenchtestDelete, ticket, datasetId));
     accepted(resp, ticket);
@@ -161,8 +149,6 @@ void BenchtestController::rows(MgmtdServiceManager& sm, const pz::http::HttpRequ
     const std::string verdict = queryParam(req.target, "verdict");
     const std::string language = queryParam(req.target, "language");
     const std::string technique = queryParam(req.target, "technique");
-    // 검사 시점 값은 "tool_event (output)" 처럼 공백과 괄호를 포함한다. validFilter는
-    // 컬럼 이름을 위한 검사라 여기에 쓰면 정상 값을 거부하므로, 길이만 본다.
     const std::string checkpoint = queryParam(req.target, "checkpoint");
     if (!validFilter(category) || !validFilter(verdict) || !validFilter(language)
         || !validFilter(technique))
@@ -174,8 +160,6 @@ void BenchtestController::rows(MgmtdServiceManager& sm, const pz::http::HttpRequ
     if (search.size() > kMaxSearchChars)
         return fill(resp, 400, R"({"error":"search too long"})");
 
-    // The ordering names a column on the far side, so it is checked here the same way the filters
-    // are. An unknown one falls back to the file's own order rather than refusing the table.
     const std::string orderBy = validFilter(queryParam(req.target, "sort"))
                                     ? queryParam(req.target, "sort") : std::string();
 
@@ -237,13 +221,11 @@ void BenchtestController::runStart(MgmtdServiceManager& sm, const pz::http::Http
     if (search.size() > kMaxSearchChars)
         return fill(resp, 400, R"({"error":"search too long"})");
 
-    // Single-flight. pretzel-ai enforces it too, in the schema — but a console told "started"
-    // for a run that was refused downstream would poll a slot that never fills.
     if (!sm.beginBenchtestRun())
         return fill(resp, 409, R"({"error":"a benchtest run is already in flight"})");
 
-    LOG_INFO("benchtest run accepted (set={}, filter={}/{}/{}/{})",
-             datasetId, category, verdict, language, technique);
+    LOG_INFO("Benchtest run started (dataset={}, filter={}/{}/{}/{})", datasetId, category, verdict, language,
+             technique);
     sm.txRouter().handleGrpcMessage(
         GrpcMessage::benchtestRun(0, datasetId, category, verdict, language, technique,
                                   search, intParam(req, "workers", 0),
@@ -261,8 +243,6 @@ void BenchtestController::runProgress(MgmtdServiceManager& sm, const pz::http::H
         body = json::object();
     body["running"] = sm.benchtestRunning();
 
-    // Every case since the last poll, drained. The slot above still carries the latest message
-    // for the header's totals; this is the part that must not lose anything.
     json cases = json::array();
     for (auto& one : sm.takeBenchtestCases())
     {
@@ -277,7 +257,7 @@ void BenchtestController::runProgress(MgmtdServiceManager& sm, const pz::http::H
 void BenchtestController::runCancel(MgmtdServiceManager& sm, const pz::http::HttpRequest&,
                                     pz::http::HttpResponse& resp)
 {
-    LOG_INFO("benchtest run cancel requested");
+    LOG_DEBUG("Benchtest run cancel requested");
     sm.txRouter().handleGrpcMessage(GrpcMessage::benchtest(GrpcCmd::BenchtestCancel, 0));
     fill(resp, 202, R"({"cancelling":true})");
 }
@@ -299,14 +279,12 @@ void BenchtestController::runInfo(MgmtdServiceManager& sm, const pz::http::HttpR
     if (runId == 0)
         return fill(resp, 400, R"({"error":"bad run id"})");
 
-    // The rates follow whatever the table is showing, so the scope travels with this read too.
     GrpcMessage message = GrpcMessage::benchtestRunRead(
         GrpcCmd::BenchtestRunInfo, sm.nextChatTicket(), runId);
     message.category = queryParam(req.target, "category");
     message.verdict = queryParam(req.target, "verdict");
     message.language = queryParam(req.target, "language");
     message.technique = queryParam(req.target, "technique");
-    // 공백과 괄호를 포함하므로 rows() 와 같이 길이만 본다 — validFilter 는 컬럼 이름용이다.
     message.checkpoint = queryParam(req.target, "checkpoint");
     message.search = queryParam(req.target, "q");
     if (!validFilter(message.category) || !validFilter(message.verdict)
@@ -327,9 +305,6 @@ void BenchtestController::cases(MgmtdServiceManager& sm, const pz::http::HttpReq
     if (runId == 0)
         return fill(resp, 400, R"({"error":"bad run id"})");
 
-    // The cause is a scored outcome in Korean ("정탐(오분류)"), so it cannot go through
-    // validFilter — that one is ASCII-only. Bounded instead, and it reaches an equality
-    // comparison rather than a column name on the far side.
     const std::string cause = queryParam(req.target, "cause");
     if (cause.size() > kMaxSearchChars)
         return fill(resp, 400, R"({"error":"cause too long"})");
@@ -398,9 +373,6 @@ void BenchtestController::result(MgmtdServiceManager& sm, const pz::http::HttpRe
     if (body.is_discarded())
         return fill(resp, 500, R"({"status":"done","error":"malformed answer from pretzel-ai"})");
 
-    // An export's answer is a file. Unwrapped here so the browser receives the bytes with the
-    // right content-type and filename, rather than a JSON envelope it would have to unpack and
-    // then guess at — the download's identity belongs to the server that produced it.
     if (body.contains("content") && body.contains("filename"))
     {
         const std::string error = body.value("error", std::string());
@@ -408,8 +380,6 @@ void BenchtestController::result(MgmtdServiceManager& sm, const pz::http::HttpRe
             return fill(resp, 502, json{{"status", "done"}, {"error", error}}.dump());
 
         std::string filename = body.value("filename", std::string("benchtest.jsonl"));
-        // Quotes and control characters would break out of the Content-Disposition value; the
-        // name is a label from a stored row, so it is trimmed rather than rejected.
         for (char& c : filename)
             if (c == '"' || c == '\\' || static_cast<unsigned char>(c) < 0x20)
                 c = '_';
@@ -428,25 +398,20 @@ void BenchtestController::result(MgmtdServiceManager& sm, const pz::http::HttpRe
 
 void BenchtestController::onGrpcResponse(MgmtdServiceManager& sm, WebEvent& event)
 {
-    // Every benchtest read answers once and is collected once, so they all resolve their ticket.
     if (event.grpcType() != WebGrpcEventType::BenchtestRunProgress)
     {
         sm.setChatResult(event.ticket(), event.takeJson());
         return;
     }
 
-    // A run reports many times on its own slot. Same terminal-on-unparseable rule as a corpus
-    // refresh, and for the same reason: a run nobody can describe is over.
     std::string json = event.takeJson();
     const nlohmann::json body = nlohmann::json::parse(json, nullptr, false);
     const bool finished = body.is_discarded() || body.value("final", false);
     if (body.is_discarded())
     {
-        LOG_WARN("unparseable benchtest progress from pretzel-ai; ending the run");
+        LOG_WARN("Benchtest progress from pretzel-ai is not valid JSON; run ended as failed");
     }
 
-    // A per-case message queues; everything else is run-level state and overwrites the slot. Both,
-    // for a case message: the slot carries the running totals the header reads.
     if (!body.is_discarded() && body.value("stage", std::string()) == "case")
     {
         sm.queueBenchtestCase(json);

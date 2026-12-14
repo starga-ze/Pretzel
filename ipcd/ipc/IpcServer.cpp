@@ -1,10 +1,12 @@
 #include "ipc/IpcServer.h"
 
 #include "util/Logger.h"
+#include "util/LogThrottle.h"
 
 #include <cerrno>
 
 #include <sys/epoll.h>
+#include <cstring>
 
 namespace pz::ipcd
 {
@@ -38,8 +40,7 @@ bool IpcServer::init()
 
     m_initialized = true;
 
-    LOG_INFO("IPC server initialized (path={}, self={})", m_cfg.socketPath,
-             pz::ipc::IpcProtocol::daemonToStr(m_selfId));
+    LOG_INFO("IPC server listening (path={}, self={})", m_cfg.socketPath, pz::ipc::IpcProtocol::daemonToStr(m_selfId));
     return true;
 }
 
@@ -53,7 +54,11 @@ bool IpcServer::poll(int timeoutMs)
             return true;
         }
 
-        LOG_WARN("epoll wait failed (errno={})", errno);
+        static pz::util::LogThrottle s_waitThrottle{std::chrono::seconds(60)};
+        if (s_waitThrottle.allow())
+            LOG_ERROR(
+                "IPC server epoll_wait failed; IPC events not processed this tick (errno={}, error={}, suppressed={})",
+                errno, std::strerror(errno), s_waitThrottle.suppressed());
         return false;
     }
 
@@ -73,13 +78,13 @@ bool IpcServer::enqueueFrame(int fd, std::vector<std::uint8_t> frame)
     auto it = m_connections.find(fd);
     if (it == m_connections.end())
     {
-        LOG_WARN("send rejected — client not connected");
+        LOG_DEBUG("IPC frame dropped: destination connection is gone (fd={})", fd);
         return false;
     }
 
     if (frame.empty())
     {
-        LOG_WARN("outgoing frame is empty");
+        LOG_WARN("IPC frame dropped: encoded frame is empty (fd={})", fd);
         return false;
     }
 
@@ -87,13 +92,16 @@ bool IpcServer::enqueueFrame(int fd, std::vector<std::uint8_t> frame)
 
     if (!conn.write(frame))
     {
-        LOG_WARN("tx buffer full (fd={}, frame_bytes={})", fd, frame.size());
+        static pz::util::LogThrottle s_txFullThrottle{std::chrono::seconds(60)};
+        if (s_txFullThrottle.allow())
+            LOG_WARN("IPC frame dropped: tx buffer full, peer is not draining (fd={}, frame_bytes={}, suppressed={})",
+                     fd, frame.size(), s_txFullThrottle.suppressed());
         return false;
     }
 
     if (!m_epoll.mod(fd, EPOLLIN | EPOLLOUT | EPOLLRDHUP))
     {
-        LOG_ERROR("epoll mod add EPOLLOUT failed (fd={})", fd);
+        LOG_ERROR("IPC frame dropped: epoll EPOLLOUT arm failed (fd={}, errno={})", fd, errno);
         m_handler->closeConnection(fd, m_connections, m_epoll);
         return false;
     }
@@ -105,7 +113,7 @@ bool IpcServer::initEpoll()
 {
     if (!m_epoll.init())
     {
-        LOG_ERROR("epoll initialization failed");
+        LOG_ERROR("IPC server init failed: epoll setup error");
         return false;
     }
 
@@ -117,23 +125,24 @@ bool IpcServer::initListenSocket()
     m_listener = std::make_unique<pz::socket::UnixDomainSocket>(m_cfg.socketPath);
     if (!m_listener)
     {
-        LOG_ERROR("failed to allocate listener");
+        LOG_ERROR("IPC server init failed: listener allocation error");
         return false;
     }
 
     if (!m_listener->open())
     {
-        LOG_ERROR("listener open failed (path={})", m_cfg.socketPath);
+        LOG_ERROR("IPC server init failed: listener socket could not be opened (path={})", m_cfg.socketPath);
         return false;
     }
 
     if (!m_epoll.add(m_listener->fd(), EPOLLIN | EPOLLRDHUP))
     {
-        LOG_ERROR("epoll add listen fd failed (fd={})", m_listener->fd());
+        LOG_ERROR("IPC server init failed: epoll registration of listener failed (fd={}, errno={})", m_listener->fd(),
+                  errno);
         return false;
     }
 
-    LOG_INFO("listen fd registered (fd={})", m_listener->fd());
+    LOG_DEBUG("IPC listener registered with epoll (fd={})", m_listener->fd());
     return true;
 }
 
@@ -153,7 +162,7 @@ void IpcServer::handleEvent(int fd, std::uint32_t events)
     {
         if (isClose)
         {
-            LOG_ERROR("listen fd abnormal (events=0x{:x})", events);
+            LOG_ERROR("IPC listener reported error/hangup; new daemon connections may fail (events=0x{:x})", events);
             return;
         }
 
@@ -166,13 +175,13 @@ void IpcServer::handleEvent(int fd, std::uint32_t events)
     auto it = m_connections.find(fd);
     if (it == m_connections.end())
     {
-        LOG_WARN("unknown fd event (fd={}, events=0x{:x})", fd, events);
+        LOG_DEBUG("IPC server event for unknown fd ignored (fd={}, events=0x{:x})", fd, events);
         return;
     }
 
     if (isClose)
     {
-        LOG_DEBUG("connection close event (fd={}, events=0x{:x})", fd, events);
+        LOG_DEBUG("IPC connection hangup/error event (fd={}, events=0x{:x})", fd, events);
         m_handler->closeConnection(fd, m_connections, m_epoll);
         return;
     }
@@ -188,7 +197,7 @@ IpcServerHandler* IpcServer::handler()
 {
     if (!m_handler)
     {
-        LOG_ERROR("IpcServerHandler is not initialized");
+        LOG_ERROR("IPC server handler is not set; events cannot be dispatched");
         return nullptr;
     }
     return m_handler.get();

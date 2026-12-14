@@ -12,6 +12,7 @@
 #include "service/EnginedServiceManager.h"
 
 #include "config/ConfigTypes.h"
+#include "util/LogThrottle.h"
 
 #include <chrono>
 #include <memory>
@@ -35,6 +36,7 @@ private:
     void ensureStorePreflighted();
 
     bool m_preflighted{false};
+    pz::util::FailureLatch m_preflightLatch;
     std::chrono::steady_clock::time_point m_lastPreflightAttempt{};
 
 

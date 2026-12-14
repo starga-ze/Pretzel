@@ -52,9 +52,6 @@ public:
 
     MgmtdTxRouter& txRouter();
 
-    // A commit's reload has three outcomes, not two. `Failed` exists because engined answers a
-    // reload that did not converge with the same command it answers a successful one, and folding
-    // that into Complete told the browser a failed publish had succeeded.
     enum class ReloadStatus
     {
         Idle,
@@ -74,41 +71,18 @@ public:
     void setSsoResult(std::uint32_t ticket, std::string resultJson);
     std::optional<std::string> takeSsoResult(std::uint32_t ticket);
 
-    // API connector tests reach out to a customer device, which may be slow or unreachable, so
-    // collectord performs them and answers over IPC. Both ends of this store are on the main loop —
-    // MgmtdRxRouter fills it, the polling web handler drains it — so no lock is needed.
     void setApiTestResult(std::uint32_t ticket, std::string resultJson);
     std::optional<std::string> takeApiTestResult(std::uint32_t ticket);
 
-    // The same arrangement again for an AI model-catalog refresh: collectord calls the vendor's
-    // list endpoint, which is an internet round trip, and answers on the ticket the browser polls.
-    // Its own store rather than the connector tests' above — the two answer different routes and
-    // share only the shape — and its own counter with it, so a ticket cannot name a result in the
-    // other map.
     void setAiModelResult(std::uint32_t ticket, std::string resultJson);
     std::optional<std::string> takeAiModelResult(std::uint32_t ticket);
 
-    // The same arrangement for one assistant turn: pretzel-ai calls the vendor, which takes
-    // seconds, and answers on the ticket the browser is polling. Filed by WebService's IPC-answer handler,
-    // drained by the poll route — both on the main loop, so no lock.
     void setChatResult(std::uint32_t ticket, std::string resultJson);
     std::optional<std::string> takeChatResult(std::uint32_t ticket);
 
-    // The answer as it is being written, for the poll to show before the turn resolves.
-    //
-    // Read rather than taken: a poll every 400ms would otherwise consume the text it just showed,
-    // and the next one would start again from empty. The slot is dropped by takeChatResult —
-    // the final document carries the whole reply, and a partial surviving past it is only a
-    // second, staler copy of the same words.
     void appendChatPartial(std::uint32_t ticket, const std::string& delta);
     std::string chatPartial(std::uint32_t ticket) const;
 
-    // What the person asked, kept until their answer arrives.
-    //
-    // The turn is filed under a ticket and collected by a later poll, so by the time there is
-    // something to store, the request that produced it is gone. This is that request — held here
-    // rather than sent back up by the browser, because what was asked and who asked it are facts
-    // this side established and must not be re-stated by a client that could say otherwise.
     struct ChatContext
     {
         std::string sessionOid;
@@ -120,70 +94,35 @@ public:
         std::string question;
         std::string questionOid;
         std::string answerOid;
-        // No seq. It used to be carried from the browser through to the write, which made the
-        // ordering of a stored conversation a fact a tab asserted rather than one the store knew —
-        // the single exception to the rule this struct's comment states. engined numbers the rows
-        // from the rows it has.
     };
     void setChatContext(std::uint32_t ticket, ChatContext ctx);
     std::optional<ChatContext> takeChatContext(std::uint32_t ticket);
 
-    // A grounded turn answers twice on one ticket: the passages as soon as they are found,
-    // the answer when the model returns. Kept in its own slot so the second does not
-    // overwrite the first — the page shows what was retrieved while the model is still
-    // working, which is the whole point of splitting them.
     void setRetrievalResult(std::uint32_t ticket, std::string resultJson);
     std::optional<std::string> takeRetrievalResult(std::uint32_t ticket);
 
-    // The tech-doc refresh: one live slot, not a ticket.
-    //
-    // A refresh reports progress for minutes and is read by every poll for the duration, so there
-    // is nothing to "take" — the browser wants the state now, repeatedly, and a page reloaded
-    // mid-crawl has to be able to find it again. Single-flight is decided here rather than in the
-    // transport because "is a refresh running" is state, and state on the loop thread lives in the
-    // service manager; a handler that owned the answer would be a handler holding domain truth.
-    bool beginCorpusRefresh();                      // false: one is already running
+    bool beginCorpusRefresh();
     void setCorpusProgress(std::string json, bool finished);
     const std::string& corpusProgress() const;
     bool corpusRefreshing() const;
 
-    // A benchtest run, in the same shape and for the same reasons. Kept as its own slot rather
-    // than sharing the corpus one: the two are unrelated operations and a console watching a run
-    // must not be handed a crawl's progress because a crawl happened to start.
-    bool beginBenchtestRun();                       // false: one is already running
+    bool beginBenchtestRun();
     void setBenchtestProgress(std::string json, bool finished);
     const std::string& benchtestProgress() const;
     bool benchtestRunning() const;
 
-    // Cases finish faster than the console polls, so a slot holding only the latest message loses
-    // most of them — a 1,500-prompt run rendered about one line in ten. They queue here instead
-    // and a poll takes the whole batch, which is why the list can show every case rather than a
-    // sample of them. Bounded: a reader who left the tab for ten minutes wants the tail, not a
-    // replay, and an unbounded queue is a memory leak with a nice name.
     void queueBenchtestCase(std::string json);
     std::vector<std::string> takeBenchtestCases();
 
-    // The composed site topology, as topologyd last answered. mgmtd owns no topology logic — it asks
-    // and it serves. Kept rather than awaited because an HTTP response here is built synchronously:
-    // holding one open for a cross-daemon round trip would block the loop every other daemon's
-    // messages arrive on. The page polls on a timer, so "serve the last answer, ask for the next"
-    // costs one cycle of freshness and nothing else, and the answer states its own age.
-    // Filled by MgmtdRxRouter when topologyd answers; read by the web handler. `requested` marks a
-    // composition already in flight so a burst of polls does not fan out into a burst of requests —
-    // one outstanding request per site is all that can ever be useful.
     void setTopology(const std::string& siteOid, std::string modelJson);
     const std::string* topology(const std::string& siteOid) const;
     bool topologyFresh(const std::string& siteOid, std::chrono::seconds within) const;
     bool topologyRequested(const std::string& siteOid) const;
     void markTopologyRequested(const std::string& siteOid);
 
-    // Static file cache, set once at startup by MgmtdCore. The web handlers read it from here so
-    // they can stay stateless (plain functions in the route table).
     void setStaticCache(std::shared_ptr<pz::http::StaticFileCache> cache);
     const std::shared_ptr<pz::http::StaticFileCache>& staticCache() const;
 
-    // Monotonic ticket ids the web handlers hand to the browser to poll an async result on. Kept
-    // here beside the result stores they key into, not on the (now stateless) WebService.
     std::uint32_t nextSsoTicket();
     std::uint32_t nextApiTestTicket();
     std::uint32_t nextChatTicket();
@@ -208,8 +147,6 @@ private:
 
     std::string m_commitQueueSnapshot{"[]"};
 
-    // Each async endpoint files its answer under the ticket it handed the browser; see TicketMap
-    // for the take-once and bounded-clear rules they all share.
     pz::algorithm::TicketMap<std::string> m_ssoResults;
 
     pz::algorithm::TicketMap<std::string> m_apiTestResults;
@@ -225,10 +162,7 @@ private:
     bool m_corpusRefreshing{false};
     pz::algorithm::TicketMap<std::string> m_retrievalResults;
 
-    // site oid ('' = every site) -> last composed model. One entry per site the operator has looked
-    // at; an estate has tens of sites, not thousands, so this never needs eviction.
     std::unordered_map<std::string, std::string> m_topology;
-    // When each site's model arrived, and whether a request for it is outstanding.
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> m_topologyAt;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> m_topologyAsked;
 

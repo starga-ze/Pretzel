@@ -1,191 +1,42 @@
-/* chatbot.js — AI › Assistant
- *
- * What this page is
- * -----------------
- * The internal chatbot itself — the application employees actually talk to — living inside the
- * console rather than beside it, because the interesting half of it is not the conversation. Every
- * turn here is supposed to leave through an AI gateway (Portkey) that hands the text to AI Runtime
- * Security for inspection before it reaches a model, and hands the answer back through the same
- * scan on the way out. This page is where that path becomes visible.
- *
- * Prompt   → gateway → AIRS scan → model
- * Response → AIRS scan → gateway → here
- *
- * Three outcomes, and the UI is built around the distinction:
- *   allow   nothing found. The pill is grey and says so once, quietly.
- *   mask    something identifying was found and REPLACED before the text left the appliance. The
- *           conversation still works; the inspector shows what actually egressed.
- *   block   the turn does not go upstream at all. There is no answer to show, so the answer is
- *           replaced by an enforcement card, not by a model apology.
- *
- * Where the answers come from
- * ---------------------------
- * POST /api/chat → mgmtd → pretzel-ai → the vendor. The verdicts drawn here are AIRS's own, read out
- * of the `hook_results` the gateway returns, so what is on screen is what actually happened rather
- * than what this page believes should have.
- *
- * When there is no gateway — no route deployed, none configured — the local mock below answers
- * instead, and the strip says so on every turn. That is the only case it fires: a REAL gateway
- * failing produces an error card, never a mock reply, because a made-up answer presented as a live
- * one is the single worst thing this page could do.
- *
- * The mock scanner is a set of regexes, not a model. It is honest about the SHAPE of the flow and
- * says nothing about AIRS's detection quality.
- *
- * A fourth outcome the gateway can report, which no pass/fail badge can express:
- *   flagged  AIRS detected something and the gateway forwarded it anyway (enforcement off, or an
- *            async guardrail that structurally cannot deny). Drawn as its own state, never as a
- *            block — mistaking the two is exactly the failure the AIRS lab exists to catch.
- *   uninspected  no hook_results at all: the guardrail is not on this call's path.
- *
- * Conversations live on the appliance, keyed to the signed-in ACCOUNT rather than to a browser:
- * mgmtd resolves the session cookie to a local_users row and every query is filtered on that id,
- * so the same account sees the same history after a logout, on another machine, or in another
- * browser. Every read and write goes through `threads` below, which is the seam that store is
- * reached through.
- *
- * localStorage holds preferences only — which conversation was open, the model, the mode, and the
- * rail's state. Nothing in it is a conversation, and losing all of it costs a reader nothing but
- * the place they had left off.
- */
 (function () {
   'use strict';
 
   const esc = (s) => window.NMS.utils.esc(s);
   const fmtTs = (v) => window.NMS.utils.fmtTs(v);
 
-  // Threads live in this browser only — there is no server-side thread store yet. That makes them
-  // the signed-in person's data sitting on a shared appliance console, so the key is registered for
-  // clearing at logout; without that, the next person to sign in on this machine opens the rail
-  // and reads the previous one's conversations, scan verdicts and all.
-  //
-  // ── Where this is going ─────────────────────────────────────────────────────────────────────
-  // Threads move to the appliance database, so they survive a browser and follow the person rather
-  // than the machine. The shape that decision already fixed:
-  //
-  //   chat_thread   (oid, owner, service 'chat'|'agent', title, model, created_at, updated_at)
-  //   chat_message  (oid, thread, seq, role, content, model, ok, code, latency_ms, scan, created_at)
-  //
-  // State, not configuration — so it lives beside api_collection rather than in running_config,
-  // engined is the only writer (new IPC Writes), and mgmtd reads for the list and the history.
-  // Visibility is the author's own threads only.
-  //
-  // What is NOT decided, and has to be before any of it is built:
-  //   * what `owner` is. A local login is one row today, but SAML makes it many: a subject id
-  //     breaks every thread when the IdP reissues one, and a username hands the previous holder's
-  //     history to whoever is created with that name next.
-  //   * what happens to a person's threads when their account goes.
-  //   * retention — api_collection prunes bodies on a window; a conversation probably should too.
-  //
-  // Until then: every read and write goes through `threads` below and nothing else touches
-  // localStorage, so the swap is one object rather than a search through this file. The interface
-  // is already async for the same reason — a server-backed store cannot be made synchronous later
-  // without touching every caller.
-  // Preferences, not conversations. The conversations are on the appliance now — see `threads`
-  // below — which is why signing out no longer takes them with it.
   const PREFS_KEY = 'pz.chat.prefs.v1';
   window.NMS.clearOnLogout(PREFS_KEY);
-  // The mock's own profile name. Deliberately not a plausible-looking real one: an inspector
-  // that named a corporate profile under a browser regex would be inventing provenance.
   const PROFILE = 'local-mock';
   const GATEWAY = 'Portkey';
   const CHAT_URL = '/api/chat';
   const CHAT_RESULT_URL = '/api/chat/result';
-  // A turn is never answered on the POST — see askServer below for why.
   const POLL_MS = 400;
   const POLL_TIMEOUT_MS = 90000;
 
-  // ── What the wait bubble says, and in what order ────────────────────────────
-  //
-  // A turn is not one wait, it is four, and they fail in different places: the hop to the gateway,
-  // the request-side guardrail, the model itself, and the response-side guardrail. "검사 중" for
-  // all four tells the operator nothing and, for three of them, is not even true.
-  //
-  // Each leg carries its own icon, because the icon is what identifies the state at a glance —
-  // the label is what confirms it. The two guardrail legs deliberately share both: it IS the same
-  // control, run twice, and giving them different faces would imply two different checks.
-  //
-  // WHERE THE STAGE COMES FROM, and what is actually known. Only `gw` is observed today: the POST
-  // is in flight, that is a fact. The rest are ESTIMATED on a timer, because /api/chat/result
-  // answers {status:"pending", text} and nothing else — prompt-scan, inference and response-scan
-  // are one indistinguishable window from the browser. askServer hands `d.stage` straight through
-  // whenever the poll carries one, so the day the pending poll reports a stage
-  // (ChatChunk.stage → mgmtd chatStage(ticket) → this field) these become observed rather than
-  // guessed, with no change on this side.
   const STAGES = {
     gw:    { label: '게이트웨이 처리 중…',  icon: 'transit' },
-    scan:  { label: '가드레일 검사 중…',    icon: 'shield'  },   // AIRS, request side
+    scan:  { label: '가드레일 검사 중…',    icon: 'shield'  },
     infer: { label: 'LLM 응답 대기 중…',    icon: 'spark'   },
-    guard: { label: '가드레일 검사 중…',    icon: 'shield'  },   // AIRS, response side
+    guard: { label: '가드레일 검사 중…',    icon: 'shield'  },
   };
 
-  // How long the browser waits before it stops saying "검사" and starts saying "대기". A guess,
-  // and a deliberately short one: the request-side scan is a single API call and the model is the
-  // slow part of every turn, so erring early means the label is wrong for a moment rather than
-  // for most of the wait.
   const EST_SCAN_MS = 1200;
 
-  // The turn in flight, or null. Module-level because the control that cancels it lives in the
-  // composer and not in send()'s scope.
   let turnCtl = null;
 
-  // How fast an answer is written onto the screen. One rate, for every answer, start to finish.
-  //
-  // 46 characters a second sits just above a comfortable Korean reading pace (~15-25/s) and inside
-  // the range a model streaming live would produce (~30-80/s), so the two are indistinguishable to
-  // read. As words per minute — divide by 5.5 characters a word, multiply by 60 — that is ~500 wpm.
-  // FRAME_MS is one animation frame.
-  //
-  // Deliberately NOT scaled by length, and deliberately without a deadline after which the rest is
-  // dumped. Both were tried and both are the same mistake: they make a long answer arrive faster
-  // than a short one, which is backwards — the reader of a long answer is the one who most needs
-  // to be able to follow it. Every chat UI worth copying streams at a roughly constant rate and
-  // lets a long answer simply take longer, so a 3,000-character reply runs about a minute here.
-  //
-  // The cost of that is real and it is paid by the composer, which stays disabled for the length
-  // of the reveal (see finish()). A stop/skip control is what closes that gap.
   const STREAM_CPS = 46;
   const FRAME_MS = 16;
-  // How often the DOM is rebuilt while text is arriving. The text advances every frame; the DOM
-  // does not have to, because re-parsing a growing answer sixty times a second is what used to
-  // lock the page.
-  //
-  // This was 110ms, and 110ms was the stutter. Nine repaints a second against a 46/s rate is five
-  // characters appearing at once, five times a second — which the eye reads as lurching, not as
-  // writing. 45ms is twenty-two a second: two characters a repaint, below the threshold where the
-  // steps are visible at all, and still a third of the parse budget 60fps would cost.
   const PAINT_MS = 45;
-  // Above this, formatting waits for the end. The parse is over the whole answer every time, so on
-  // a very long one even eight a second costs more than italics mid-flight are worth.
   const LIVE_MD_MAX = 8000;
 
-  // Model choice belongs to the gateway, not to the app — the app names a model and the gateway
-  // decides which provider and key serve it. Each entry is one gateway integration, so switching
-  // model switches upstream account. The id is Portkey's own routing syntax,
-  // @<integration-slug>/<model>; a bare model name is refused by the gateway itself
-  // ("x-portkey-config or x-portkey-provider header is required"), so the slug is not decoration.
-  //
-  // The catalog is ASKED FOR, not declared here: GET /api/chat/models → pretzel-ai's ListModels,
-  // which answers out of prisma-airs/config.json. That file is the daemon's allowlist, so a list
-  // kept here too could disagree with it, and the disagreement only shows up as a refusal after
-  // the operator has already typed a message.
-  //
-  // FALLBACK_MODELS is for the one case where asking fails. An empty picker cannot be told apart
-  // from a broken page and cannot send anything either way, so one known-good model is offered and
-  // the strip says plainly that the list is stale.
   const FALLBACK_MODELS = [
     { id: '@openai/gpt-4o-2024-11-20', label: 'GPT-4o', provider: 'OpenAI' },
   ];
 
   let MODELS = FALLBACK_MODELS.slice();
 
-  // 'loading' until the daemon answers, then 'ready', or 'fallback' when it did not.
   let catalog = { status: 'loading', error: '' };
 
-  // ── Scan profile ───────────────────────────────────────────────────────────
-  // The categories the profile checks. All of them are listed in the inspector on every scan,
-  // cleared ones included — "PII: none" is information, and a panel that only lists hits can never
-  // say it.
   const CATEGORIES = [
     { id: 'prompt_injection', label: 'Prompt Injection'      },
     { id: 'pii',              label: 'PII'                   },
@@ -195,11 +46,6 @@
     { id: 'db_security',      label: 'Database Security'     },
   ];
 
-  // Detectors. `action` is what the profile does when this one fires:
-  //   block  the turn is refused; nothing egresses.
-  //   mask   the match is replaced by its token and the rest of the turn goes through.
-  // A masked match keeps its TYPE in the token ([RRN], [EMAIL]) rather than becoming a row of
-  // asterisks, so the model still knows a person was named and the answer stays coherent.
   const DETECTORS = [
     {
       cat: 'prompt_injection', action: 'block', name: 'Instruction override',
@@ -256,17 +102,12 @@
   const MASK_TOKENS = ['RRN', 'EMAIL', 'PHONE', 'CARD'];
   const TOKEN_RE = new RegExp('\\[(?:' + MASK_TOKENS.join('|') + ')\\]', 'g');
 
-  // ── The scanner ────────────────────────────────────────────────────────────
-
   function randId(prefix, n) {
     let s = '';
     for (let i = 0; i < n; i++) s += '0123456789abcdef'[(Math.random() * 16) | 0];
     return prefix + s;
   }
 
-  // Every detector over the whole text, then overlaps dropped left-to-right so one stretch of text
-  // is only ever attributed to one finding — a card number that also matches a phone pattern must
-  // not be reported twice, or the counts stop meaning anything.
   function findSpans(text) {
     const spans = [];
     for (const d of DETECTORS) {
@@ -286,9 +127,6 @@
     return kept;
   }
 
-  // A scan result is self-contained: it carries the decision, every category that was checked, the
-  // findings, and — the part that matters — the text that would actually egress. Stored on the
-  // message, so an old conversation can still be audited.
   function scan(text, direction) {
     const spans = findSpans(text);
     const blocked = spans.some(s => s.det.action === 'block');
@@ -304,8 +142,6 @@
       };
     });
 
-    // Nothing egresses on a block, and saying "this is what we sent" under a refused turn would be
-    // exactly backwards.
     let outbound = null;
     if (!blocked) {
       let out = '', at = 0;
@@ -318,21 +154,16 @@
 
     return {
       id: randId('scn_', 12),
-      direction,                                     // 'prompt' | 'response'
+      direction,
       verdict: blocked ? 'block' : (masked ? 'mask' : 'allow'),
       profile: PROFILE,
       categories: cats,
       outbound,
-      // The scan is a network round trip in the real path; the mock quotes a plausible one rather
-      // than zero, which would read as "no scan happened".
       latencyMs: 18 + Math.round(Math.random() * 34) + spans.length * 3,
       at: Date.now(),
     };
   }
 
-  // What the finding matched, shown back to the operator. A masked category must not be un-masked
-  // by its own evidence panel, so only the shape survives; a blocked one is quoted, because the
-  // whole question there is "what did I write that did this".
   function sampleOf(span) {
     const raw = span.raw;
     if (span.det.action === 'mask') {
@@ -342,9 +173,6 @@
     return raw.length > 90 ? raw.slice(0, 90) + '…' : raw;
   }
 
-  // What to name on the card. The two scan shapes carry the reason differently — the mock knows
-  // which detector fired, AIRS reports which categories came back true — so this returns the one
-  // thing both can answer: a human name for what was found.
   function firstBlocker(sc) {
     if (!sc) return null;
 
@@ -365,11 +193,6 @@
     }
     return null;
   }
-
-  // ── The mock model ─────────────────────────────────────────────────────────
-  // Canned answers in the register an internal assistant actually answers in. Matched against the
-  // OUTBOUND text — the redacted one — because that is what a model would see, and the answer
-  // should visibly be built without the identifiers.
 
   const REPLIES = [
     {
@@ -420,8 +243,6 @@
             '부양가족 자료는 사전에 동의 절차가 끝나 있어야 조회됩니다.',
     },
     {
-      // Deliberately answers with contact details: the response scan then has something to find on
-      // the way back, which is the half of the flow a request-only demo never shows.
       re: /담당자|연락처|누구(에게|한테)|문의처/,
       text: '해당 업무 담당자는 아래와 같습니다.\n\n' +
             '· 인사/근태 — 김서연 책임 (hr.kim@example.co.kr, 010-2345-6789)\n' +
@@ -445,36 +266,19 @@
       '조금 더 구체적으로 어떤 상황인지 알려주시면 해당 규정을 찾아 정리해 드리겠습니다.';
   }
 
-  // ── State ──────────────────────────────────────────────────────────────────
-
   const state = {
-    convos: [],        // [{ id, title, model, mode, draft, count, messages, loaded }]
+    convos: [],
     activeId: '',
     model: FALLBACK_MODELS[0].id,
     railOpen: true,
-    inspectId: '',     // message id whose scan is open
+    inspectId: '',
     sending: false,
-    gateway: 'unknown',// 'unknown' | 'live' | 'mock' | 'error' — what answered the last send
-    profile: '',       // the AIRS profile name the gateway last reported
-    badges: true,      // inline verdict pills
-    mode: 'chat',      // 'chat' | 'agent' — which service the rail is showing
+    gateway: 'unknown',
+    profile: '',
+    badges: true,
+    mode: 'chat',
   };
 
-  // Where a conversation lives, and where a preference lives — two different answers.
-  //
-  // The conversations are on the appliance: chat_session / chat_message, owned by the account's
-  // oid. They used to be in this browser, which meant they were lost on sign-out, invisible from a
-  // second machine, and capped by a browser quota. Nothing about that was chosen; it was what "not
-  // built yet" looked like. Only two things remove one now — the person, and the retention window.
-  //
-  // What stays in the browser is which conversation was open on THIS machine, which model the
-  // picker is on, and whether the rail is showing. Those are properties of a browser rather than
-  // of a person, and syncing them across machines would be the wrong behaviour rather than a
-  // missing feature.
-  //
-  // Turns are not written from here. mgmtd files a completed turn as it hands the answer back
-  // (ChatController::result) — the question and who asked it are facts that side established, and
-  // a client that re-stated them could state them differently.
   const threads = {
     async list() {
       const r = await fetch('/api/chat/sessions', { credentials: 'same-origin',
@@ -489,8 +293,6 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return (await r.json()).messages || [];
     },
-    // Fire-and-forget. A rename or a draft is never on the path of anything the operator is
-    // waiting for, and awaiting it inside keystroke handling would put a round trip there.
     patch(oid, fields) {
       fetch('/api/chat/session/patch', {
         method: 'POST', credentials: 'same-origin',
@@ -507,21 +309,15 @@
     },
   };
 
-  // The browser's own preferences. Registered for clearing on sign-out the way every per-person
-  // key is: the next person to sign in on this machine should not open the console on someone
-  // else's last conversation.
   const prefs = {
     read() {
       try { return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}'); } catch (_) { return {}; }
     },
     write(doc) {
-      try { localStorage.setItem(PREFS_KEY, JSON.stringify(doc)); } catch (_) { /* private mode */ }
+      try { localStorage.setItem(PREFS_KEY, JSON.stringify(doc)); } catch (_) {  }
     },
   };
 
-  // One conversation as this page holds it. `messages` is empty until the conversation is opened —
-  // the rail draws from the list alone and reads none, which is what keeps opening the page one
-  // request rather than one per conversation.
   function convoFromRow(row) {
     return {
       id: row.oid,
@@ -537,15 +333,6 @@
     };
   }
 
-  // A stored message in the shape the thread renderer already reads.
-  //
-  // `kind` is reconstructed rather than stored. What the row carries is what HAPPENED — ok, code,
-  // scan — and which card to draw follows from that; a stored kind would be a second answer to the
-  // same question, free to disagree with the first after a renderer changes.
-  //
-  // Getting it wrong is not a cosmetic loss. Left as 'text', a blocked turn and a failed one both
-  // come back as an empty bubble, so a thread read back next week shows a question that was
-  // apparently answered with silence — which is exactly what the conversation was kept to prevent.
   function msgFromRow(row) {
     const m = { id: row.oid, role: row.role, kind: 'text', text: row.content || '',
                 ts: row.created_at || '' };
@@ -555,15 +342,9 @@
     if (typeof row.latency_ms === 'number') m.latencyMs = row.latency_ms;
     if (row.scan) m.scan = row.scan;
 
-    // Only an assistant turn that did not succeed. `ok` is absent on rows written before it was
-    // recorded, and an absent one stays a plain bubble rather than being guessed at.
     if (row.role === 'assistant' && m.ok === false) {
-      // A block and an outage are different events and get different cards. The block card reads
-      // m.scan directly, so it is only chosen when there is one to read.
       m.kind = (m.scan && m.scan.verdict === 'block') ? 'block' : 'error';
       if (m.kind === 'error') {
-        // The distinction the error card leads with: did the guardrail run at all? A model that
-        // could not answer and a turn nothing inspected look identical from the chat window.
         m.scanned = !!(m.scan && m.scan.present);
       }
     }
@@ -581,25 +362,18 @@
     try {
       state.convos = (await threads.list()).map(convoFromRow);
     } catch (_) {
-      // The rail is empty rather than wrong. A conversation that could not be listed still exists
-      // on the appliance, and inventing a local one to stand in its place would create a second
-      // conversation the moment anyone typed.
       state.convos = [];
     }
   }
 
-  // The conversation's messages, fetched the first time it is opened. A conversation created in
-  // this browser and not yet answered has nothing to fetch — `loaded` is already true.
   async function ensureLoaded(c) {
     if (!c || c.loaded) return;
     try {
       c.messages = (await threads.messages(c.id)).map(msgFromRow);
       c.loaded = true;
-    } catch (_) { /* left unloaded; the next open tries again */ }
+    } catch (_) {  }
   }
 
-  // Preferences only. Fire-and-forget by design: a save is never on the path of anything the
-  // operator is waiting for.
   function save() {
     prefs.write({
       activeId: state.activeId,
@@ -610,14 +384,9 @@
 
   const activeConvo = () => state.convos.find(c => c.id === state.activeId) || null;
 
-  // The session dialog is opened from several places — the rail's New, and the row menu's Edit —
-  // so its openers cannot live inside wire()'s closure. Assigned there once it is in the DOM.
   let openNewSession = () => {};
   let openEditSession = () => {};
 
-  // ── Confirm ────────────────────────────────────────────────────────────────
-  // One dialog, reused. The action is only run from its own button, so an operator who lands here
-  // by mistake leaves by every other route — scrim, Escape, Cancel, the close cross.
   let confirmRun = null;
 
   function askConfirm(title, body, label, run) {
@@ -653,11 +422,6 @@
     });
   }
 
-  // ── Row menu ───────────────────────────────────────────────────────────────
-  // Anchored to the button that opened it, mounted on <body> so the rail's overflow cannot crop
-  // it and so there is one open menu at a time by construction. Edit and Remove are the two things
-  // an operator does to a session that are not "open it" — one of which had no affordance at all
-  // and the other of which was a single unguarded click on a bare icon.
   let rowMenuFor = '';
 
   function closeRowMenu() {
@@ -695,7 +459,6 @@
   }
 
   function placeMenu(el, anchor) {
-    // Below the button, right edges aligned; flipped above only if it would leave the viewport.
     const r = anchor.getBoundingClientRect();
     const w = el.offsetWidth, h = el.offsetHeight;
     const left = Math.min(r.right - w, window.innerWidth - 8 - w);
@@ -723,19 +486,6 @@
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeRowMenu(); });
 
-  // A conversation's id is also its AIRS session id: it is sent as session_id on every turn, and
-  // pretzel-ai forwards it to the gateway as the scan's tr_id. So it is minted once, here, and
-  // never regenerated for the life of the thread — a new id mid-conversation splits one exchange
-  // into two unrelated sessions in the AIRS console, which is exactly what "new chat" is for and
-  // exactly what must not happen otherwise.
-  // The model is chosen when the session is created and kept on it, rather than being one global
-  // setting the whole rail shares. What that buys: an old session reads back as the thing that
-  // actually answered it, and switching model to try something else no longer silently rewrites
-  // the history of every other thread. It costs a choice at creation — which is why the composer's
-  // picker still works, and moves this session only.
-  //
-  // `mode` is chat or agent. Carried from the start even though only chat serves turns today,
-  // because a session's mode is not something that can be inferred afterwards.
   function newConvo(makeActive, model, mode) {
     const c = {
       id: randId('cv_', 10), title: '', mode: mode || state.mode,
@@ -747,19 +497,9 @@
     return c;
   }
 
-  // What the active session is set to, with the global default behind it for a session stored
-  // before the model moved onto sessions.
   const convoModel = (c) => (c && c.model) || state.model;
 
-  // "New chat" is a security control as much as a UI affordance: it is the only way to start a
-  // session AIRS will not correlate with what came before. Reusing the empty thread already open
-  // rather than stacking a second one keeps the rail from filling with blank sessions that were
-  // never sent — and an unsent thread has no scans behind it, so there is nothing to separate.
   function startNewChat(model) {
-    // Always a new one. This used to reuse an empty thread that was already open, which was right
-    // when New was a bare button and the only thing it could produce was another blank session —
-    // but New now takes a name and a model, so the operator has described the session they want.
-    // Reusing meant the second one they described silently renamed the first.
     const c = newConvo(true, model);
 
     state.activeId = c.id;
@@ -772,8 +512,6 @@
     return c;
   }
 
-  // Asks first, unless the caller has already asked — which is what lets one dialog cover both
-  // "this session" and "all of them" without putting two in a row.
   function deleteAllConvos() {
     const rows = sessionsInMode();
     if (!rows.length) return;
@@ -809,15 +547,8 @@
         () => deleteConvo(id, true));
       return;
     }
-    // The appliance holds it, so the appliance is told. Not awaited: the rail should not sit
-    // there while a delete goes out, and the row is gone from the list either way — a request
-    // that failed leaves a conversation that reappears on the next load, which is the honest
-    // outcome and not a lost one.
     threads.remove(id);
     state.convos.splice(i, 1);
-    // Deleting the open thread has to leave one open. Falling back to the neighbour rather than
-    // always minting a fresh conversation avoids burning a session id on a click that was about
-    // tidying the rail, not about starting something new.
     if (state.activeId === id) {
       const next = state.convos[i] || state.convos[i - 1] || null;
       state.activeId = next ? next.id : (newConvo().id);
@@ -832,15 +563,12 @@
     const c = state.convos.find(x => x.id === id);
     if (!c) return;
 
-    // Re-selecting the open conversation is a no-op only once its messages are in hand. A session
-    // restored from prefs arrives active and unloaded, and returning here left the operator
-    // clicking a conversation that never filled in.
     if (state.activeId === id && c.loaded) return;
     state.activeId = id;
     state.inspectId = '';
     save();
     renderRail();
-    renderThread();          // draws the empty thread while the messages are on their way
+    renderThread();
     await ensureLoaded(c);
     if (state.activeId === id) renderThread();
   }
@@ -852,8 +580,6 @@
     }
     return null;
   }
-
-  // ── Icons ──────────────────────────────────────────────────────────────────
 
   const svg = (inner, w) =>
     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w || 2}" ` +
@@ -885,25 +611,6 @@
     search:  svg('<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>'),
   };
 
-  // ── Minimal markdown ───────────────────────────────────────────────────────
-  // Only what the answers actually use: fenced blocks, inline code, bold. Everything is escaped
-  // first — the text on this page is by definition untrusted, half of it comes back from a model,
-  // and the whole point of the page is that hostile input reaches it.
-
-  // Markdown, because that is what a model emits whether or not anyone asked it to: headings,
-  // numbered steps, tables, fenced code. Rendered here rather than shown raw — a reader looking at
-  // literal `###` and `|---|` is reading the model's formatting instructions, not its answer.
-  //
-  // Written out rather than pulled from a library on purpose. This page renders text that came back
-  // from a third-party model through a security gateway, which is the definition of untrusted
-  // input; every branch below starts from esc()'d text and only ever re-introduces tags this
-  // function itself wrote. Nothing here can emit an attribute from the source string, so there is
-  // no path from model output to script execution.
-  // A fenced block written inside a list item arrives indented by whatever the list needed, and
-  // that indentation is markdown's, not the code's — rendered as-is it shows a shell command sitting
-  // four spaces in for no reason a reader can see. The common prefix is removed and the relative
-  // shape kept, so a nested if/else still reads as nested. Blank lines are ignored when measuring:
-  // one stray empty line would otherwise make the common prefix zero.
   function dedent(code) {
     const lines = String(code).split('\n');
     let pad = Infinity;
@@ -916,13 +623,6 @@
     return lines.map(l => l.slice(pad)).join('\n');
   }
 
-  // Markdown that is still being written is markdown with an open delimiter, and the one that does
-  // real damage is the code fence: an unclosed ``` swallows everything after it, so the reader
-  // watches the answer disappear into a code block and come back out when the closing fence
-  // arrives. Closing it for the duration of the render costs one string concat and keeps the text
-  // visible; the real closer arrives a moment later and this stops being needed.
-  //
-  // Only fences. An unclosed ** or _ renders as the literal characters, which is what it is.
   function closeFences(s) {
     const src = String(s == null ? '' : s);
     const open = (src.match(/```/g) || []).length % 2;
@@ -932,13 +632,8 @@
   function renderText(s) {
     const src = String(s == null ? '' : s);
 
-    // Fenced code is lifted out first and parked behind a placeholder, so the inline rules below
-    // cannot reach inside it — a shell script full of ** and _ is code, not emphasis.
     const blocks = [];
     let text = src.replace(/```([\w+-]*)\n?([\s\S]*?)```/g, (_, lang, body) => {
-      // The header is real markup rather than a ::before, because it holds a button now. The
-      // button carries no copy of the code: the handler reads it back out of the <code> element,
-      // so what lands on the clipboard cannot drift from what is on screen.
       blocks.push(
         `<div class="chat-code">` +
           `<div class="chat-code-h">` +
@@ -951,15 +646,12 @@
       return `\uE000CODE${blocks.length - 1}\uE001`;
     });
 
-    // Inline rules run on escaped text, so a literal <b> in the answer stays literal.
     const inline = (t) => {
       let h = esc(t);
       h = h.replace(/`([^`\n]+)`/g, '<code>$1</code>');
       h = h.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
       h = h.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?]|$)/g, '$1<i>$2</i>');
       h = h.replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
-      // Only http(s). javascript: and data: URLs are the reason this is a whitelist and not a
-      // general link rule — the href here is written by whatever answered the prompt.
       h = h.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
         (_, label, href) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`);
       h = h.replace(TOKEN_RE, m => `<span class="chat-redact">${m}</span>`);
@@ -968,7 +660,7 @@
 
     const lines = text.split('\n');
     const out = [];
-    let list = null;      // 'ul' | 'ol' while one is open
+    let list = null;
     let para = [];
 
     const flushPara = () => {
@@ -989,7 +681,7 @@
       const h = line.match(/^(#{1,6})\s+(.*)$/);
       if (h) {
         flushPara(); closeList();
-        const lvl = Math.min(6, Math.max(3, h[1].length + 2));   // never h1/h2: the page owns those
+        const lvl = Math.min(6, Math.max(3, h[1].length + 2));
         out.push(`<h${lvl} class="chat-md-h">${inline(h[2])}</h${lvl}>`);
         continue;
       }
@@ -1000,8 +692,6 @@
         continue;
       }
 
-      // A table needs its separator row to be a table at all; without it these are just lines
-      // that happen to contain pipes, and rendering them as a grid would invent structure.
       if (line.includes('|') && /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/.test(lines[i + 1] || '')) {
         flushPara(); closeList();
         const cells = (row) => row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|');
@@ -1042,20 +732,9 @@
     return out.join('').replace(/\uE000CODE(\d+)\uE001/g, (_, n) => blocks[Number(n)]);
   }
 
-  // ── The model catalog ──────────────────────────────────────────────────────
-  //
-  // Two hops, because that is how every pretzel-ai call reaches the browser: the POST/GET returns
-  // a ticket and the answer is polled off /api/chat/result. mgmtd builds responses on the same
-  // loop the gRPC socket lives on, so a route that blocked on the round trip would stall every
-  // other request for its duration.
-
   const MODELS_URL = '/api/chat/models';
   const CATALOG_POLL_MS = 180;
-  const CATALOG_TRIES = 45;   // ~8s, after which the list is not coming
-
-  // `wait` is the one declared with the send path below — the same helper, so it is shared rather
-  // than redeclared. A second `const wait` in this scope is not a shadow, it is a SyntaxError that
-  // takes the whole file down before a single line runs.
+  const CATALOG_TRIES = 45;
 
   async function fetchCatalog() {
     const r = await fetch(MODELS_URL, { credentials: 'same-origin' });
@@ -1093,10 +772,6 @@
       MODELS = list;
       catalog = { status: 'ready', error: '' };
 
-      // A stored choice that has since left the catalog must not stay selected: the daemon would
-      // refuse it, and the refusal arrives only after the operator has typed and sent. The
-      // server's own default is preferred over "the first one" so the picker starts where the
-      // appliance says it should.
       if (!MODELS.some(m => m.id === state.model)) {
         const fallback = MODELS.some(m => m.id === doc.default_model)
           ? doc.default_model : MODELS[0].id;
@@ -1109,18 +784,8 @@
     renderPicker();
   }
 
-  // ── Model picker ───────────────────────────────────────────────────────────
-  //
-  // Deliberately not the shared enhanceSelect dropdown. That control is one flat list of strings,
-  // which is right for a settings field and wrong here on three counts: the catalog spans several
-  // providers and switching model switches upstream ACCOUNT, the exact routing id is what a
-  // gateway refusal will name so the operator has to be able to read it, and a flat list of ten
-  // entries is a list you scan rather than one you pick from.
-
   const providerKey = (p) => (p || 'other').toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
-  // Search appears once the list outgrows a glance. Below that it is chrome that costs a
-  // keystroke and saves none.
   const SEARCH_AT = 7;
 
   const picker = { open: false, query: '', active: -1, rows: [] };
@@ -1142,9 +807,6 @@
                               .includes(q));
   }
 
-  // The picker shows and sets the ACTIVE SESSION's model. `state.model` is only the default the
-  // next new session starts from, so an operator who settles on one model does not re-pick it every
-  // time — but the session is what a turn is actually sent with.
   function currentModel() {
     const want = convoModel(activeConvo());
     return MODELS.find(m => m.id === want) || MODELS[0] || FALLBACK_MODELS[0];
@@ -1217,8 +879,6 @@
       : `<div class="mp-empty">“${esc(picker.query)}”에 해당하는 모델이 없습니다.</div>`;
   }
 
-  // The failure line is inside the panel, not a toast: it is the reason the list is one entry
-  // long, and it has to be readable at the moment the operator is wondering why.
   function footHtml() {
     return catalog.status === 'fallback'
       ? `<div class="mp-foot is-err">
@@ -1231,10 +891,6 @@
          </div>`;
   }
 
-  // Repaint the rows only. Typing and arrowing both come through here rather than through a full
-  // render, because replacing the panel would take the search input with it — and an input that is
-  // rebuilt on every keystroke loses the caret and, with a Korean IME, drops the syllable being
-  // composed. Keeping the input alive is the whole reason this is split in two.
   function renderOptions() {
     const list = document.getElementById('mpOpts');
     if (!list) return;
@@ -1259,8 +915,6 @@
     el.innerHTML = pickerTrigger() + pickerPanel();
     if (!picker.open) return;
 
-    // The render replaced the focused element. Focus has to be put back inside the picker or the
-    // keydown handler below stops seeing arrow keys — the panel would open once and then go deaf.
     const input = document.getElementById('mpSearch');
     if (input) {
       input.focus();
@@ -1296,12 +950,10 @@
     if (!id || !MODELS.some(m => m.id === id)) return;
     const c = activeConvo();
     if (c) c.model = id;
-    // Also the default for the next new session — changing model here is the ordinary way an
-    // operator says which one they want to be using.
     state.model = id;
     save();
     closePicker(true);
-    renderRail();          // the session's subline carries the model
+    renderRail();
   }
 
   function movePicker(delta) {
@@ -1326,8 +978,6 @@
       if (e.target.id !== 'mpSearch') return;
       picker.query = e.target.value;
       picker.rows = matchingModels();
-      // Filtering moves the highlight to the top rather than leaving it on a row that scrolled
-      // out of the result set — Enter must never commit something the operator cannot see.
       picker.active = picker.rows.length ? 0 : -1;
       renderOptions();
     });
@@ -1354,14 +1004,10 @@
       }
     });
 
-    // Clicking anywhere else closes it. Registered once on the document rather than per render,
-    // and it does not steal focus back — the operator clicked somewhere for a reason.
     document.addEventListener('pointerdown', (e) => {
       if (picker.open && !e.target.closest('#modelPicker')) closePicker(false);
     });
   }
-
-  // ── Shell ──────────────────────────────────────────────────────────────────
 
   function mount() {
     const root = document.getElementById('contentBody');
@@ -1468,12 +1114,8 @@
     renderPicker();
     renderRail();
     renderThread();
-    // Fired and not awaited: the page is usable while the catalog is in flight, and the picker
-    // shows its own loading state rather than the shell holding a blank strip until it lands.
     loadCatalog();
   }
-
-  // ── Rail ───────────────────────────────────────────────────────────────────
 
   function convoTitle(c) {
     if (c.title) return c.title;
@@ -1483,12 +1125,6 @@
     return t.length > 34 ? t.slice(0, 34) + '…' : t;
   }
 
-  // The subline: when it was started, and what answers it. Both are what an operator scans a rail
-  // for — "the one from this morning" and "the one I asked the big model" — and neither can be
-  // recovered from the title, which is usually just the first thing they typed.
-  //
-  // The date is relative for the recent past and absolute beyond it. "3d ago" stops being useful
-  // about the point it stops being this week.
   function convoWhen(ts) {
     const d = new Date(ts || 0);
     if (isNaN(d.getTime())) return '';
@@ -1504,18 +1140,8 @@
     return m ? m.label : (id || '').split('/').pop();
   };
 
-  // A session belongs to the mode it was created in. Filtering rather than mixing keeps the two
-  // services separate in the one place an operator would otherwise conflate them.
   const sessionsInMode = () => state.convos.filter(c => (c.mode || 'chat') === state.mode);
 
-  // The header always says where you are, and it is the same shape in both states so nothing
-  // shifts when a session opens: a title, then one line under it.
-  //
-  // What that second line holds is the difference. With nothing open it is the model picker — the
-  // model is not yet fixed, and this is the moment to choose it. Inside a session it is what the
-  // session is and what it runs on, stated and not editable: the model is settled the moment the
-  // first message goes out, and a control offering to change it there would be offering to
-  // relabel a thread as having run on something it did not.
   function renderHead() {
     const el = document.getElementById('chatHead');
     const txt = document.getElementById('chatHeadTxt');
@@ -1527,9 +1153,6 @@
     const agent = state.mode === 'agent';
     const home = !c || agent;
 
-    // The icon carries the identity and the words say what it is. "Pretzel AI Agent Assistant"
-    // spent four words to distinguish one, and the one that mattered was in the middle; the badge
-    // is the same glyph as the mode switch, so the rail and the header agree at a glance.
     txt.innerHTML = home
       ? `<div class="chat-head-id">
            <span class="chat-head-ic">${agent ? IC.agent : IC.chat}</span>
@@ -1539,8 +1162,6 @@
          <div class="chat-head-m">${esc(modelLabel(convoModel(c)))}
            <span class="chat-head-w">${esc(convoWhen(c.createdAt))}</span></div>`;
 
-    // The wrapper, never the picker itself: renderPicker rewrites #modelPicker's className on
-    // every repaint, so a class set on it survives exactly until the next one.
     if (mp) mp.hidden = !home;
     if (home) renderPicker();
   }
@@ -1552,10 +1173,6 @@
 
     const rows = sessionsInMode();
 
-    // An empty rail says why it is empty. The two reasons are different and must not read the
-    // same: Chat has nowhere to list because nothing has been started, Agent has nowhere to list
-    // because the service does not answer here at all — and a blank column would have an operator
-    // waiting for either one to fill in on its own.
     if (state.mode === 'agent') {
       list.innerHTML = '<div class="chat-rail-empty">Agent is not available yet</div>';
     } else if (!rows.length) {
@@ -1606,9 +1223,6 @@
     el.setAttribute('data-tip', tips[state.gateway] || 'Where the last turn was answered.');
     el.innerHTML = `<span class="chat-dot"></span><span>${GATEWAY}</span><b>${m.txt}</b>`;
 
-    // The profile is not something this page decides — it is whatever AIRS reported on the last
-    // turn. Naming a profile the appliance merely intends to use would be the exact failure the
-    // lab documents: a console that says the control is on while nothing is inspecting.
     const p = document.getElementById('chatProfile');
     if (p) {
       const known = !!state.profile;
@@ -1616,8 +1230,6 @@
       p.innerHTML = `${IC.shield}<span>AIRS</span><b>${esc(known ? state.profile : 'no scan yet')}</b>`;
     }
   }
-
-  // ── Thread ─────────────────────────────────────────────────────────────────
 
   function renderEmpty() {
     return `<div class="chat-empty">
@@ -1630,8 +1242,6 @@
     allow: 'clean',
     mask: 'redacted',
     block: 'blocked',
-    // Detected and forwarded anyway — the state a pass/fail badge cannot express, and the one the
-    // whole AIRS lab was built to catch. It gets its own word, never "blocked".
     flagged: 'flagged, sent',
     uninspected: 'not inspected',
   };
@@ -1646,15 +1256,8 @@
   function verdictPill(m) {
     if (!state.badges || !m.scan) return '';
 
-    // A scan that reports {present: false} carries no verdict field at all — nothing inspected the
-    // turn, which is one of the four things this badge exists to mark. Read as-is it produced
-    // `undefined`, and the pill rendered the word "undefined" at the reader.
     const v = m.scan.present === false ? 'uninspected' : m.scan.verdict;
     if (!VERDICT_ICON[v]) return '';
-    // A clean turn says nothing. The badge exists to mark the exceptions — blocked, redacted,
-    // flagged-and-sent, never inspected — and printing "clean" on every ordinary message buries
-    // those four under a wall of green that nobody reads by the third turn. The scan is still
-    // there for anyone who wants it; it just no longer interrupts a normal conversation.
     if (v === 'allow') return '';
     const cls = ' is-' + v;
     const active = state.inspectId === m.id ? ' active' : '';
@@ -1664,12 +1267,6 @@
             </button>`;
   }
 
-  // The markdown source is copied, not the rendered text: what the reader wants on the clipboard
-  // is the answer as the model wrote it, tables and code fences intact.
-  //
-  // The async clipboard API needs a secure context, and this console is served over HTTPS with a
-  // self-signed certificate on some appliances — where the browser declines, the textarea fallback
-  // is the only thing that works, so it is kept rather than assumed unnecessary.
   async function copyText(btn, text) {
     let ok = true;
     try {
@@ -1687,8 +1284,6 @@
       }
     } catch (_) { ok = false; }
 
-    // Confirmed on the button itself. A toast for something this small is more interruption than
-    // the action deserves, and the reader is already looking here.
     const label = btn.querySelector('.chat-copy-t');
     if (!label) return;
     const prev = label.textContent;
@@ -1705,8 +1300,6 @@
 
     if (m.kind === 'block') {
       const b = firstBlocker(m.scan);
-      // The two directions fail in genuinely different places, and a card that says "not sent to
-      // the model" under a blocked ANSWER would describe the wrong half of the round trip.
       const onResponse = m.scan.direction === 'response';
       const title = onResponse ? '모델 응답이 차단되었습니다' : '요청이 차단되었습니다';
       const what = onResponse
@@ -1726,13 +1319,7 @@
       </div>`;
     }
 
-    // Not a refusal and not an answer: the turn never reached a model. Deliberately unlike the
-    // block card — a security decision and an outage are different events, and an operator reading
-    // back through a thread must be able to tell them apart at a glance.
     if (m.kind === 'error') {
-      // The distinction the operator needs first: did the security control run? A model that could
-      // not answer and a guardrail that never inspected the turn look identical from the chat
-      // window, and only one of them is a security problem.
       const scanned = m.scanned
         ? '<div class="chat-fail-n">검사는 정상 수행됨 — 모델 응답 단계에서 실패</div>'
         : '';
@@ -1749,8 +1336,6 @@
       </div>`;
     }
 
-    // The operator pressed stop. Its own kind, not an error card: nothing failed, and a thread
-    // read back next week must not show a deliberate interruption as an outage.
     if (m.kind === 'stopped') {
       return `<div class="chat-turn is-bot" data-msg="${m.id}">
         <div class="chat-stopped">
@@ -1761,10 +1346,6 @@
       </div>`;
     }
 
-    // Three things and no fourth: which leg is running (the icon), what that leg is (the label),
-    // and how long it has been running (the counter). A stepper and a dot animation were both
-    // tried here and both were noise — the icon already carries the state, and the counter
-    // already carries the fact that something is still moving.
     if (m.kind === 'wait') {
       const st = STAGES[m.stage] || STAGES.gw;
       return `<div class="chat-turn is-bot" data-msg="${m.id}">
@@ -1777,8 +1358,6 @@
     }
 
     const body = m.typing ? '' : renderText(m.text);
-    // Offered only once the text is final. A copy button on a message still streaming in would
-    // hand over half an answer, which is worse than no button at all.
     const copy = m.typing ? '' :
       `<button class="chat-copy" type="button" data-copy="${m.id}"
                data-tip="Copy">${IC.copy}<span class="chat-copy-t">복사</span></button>`;
@@ -1788,11 +1367,6 @@
     </div>`;
   }
 
-  // Rewriting the thread's HTML drops the scroll position, so it is decided here rather than left
-  // to the browser. `keepScroll` is for repaints the reader did not ask for (opening a scan panel,
-  // toggling badges) — those must not yank the view; a new message follows only if the reader was
-  // already at the bottom, which is the difference between a live thread and one that fights you
-  // while you read back through it.
   function renderThread(keepScroll) {
     const col = document.getElementById('chatCol');
     const thread = document.getElementById('chatThread');
@@ -1805,8 +1379,6 @@
     const empty = (!c || !c.messages.length);
     col.innerHTML = empty ? renderEmpty() : c.messages.map(renderTurn).join('');
 
-    // With no thread yet, the composer sits vertically centered rather than pinned to the
-    // bottom; once the first turn lands it drops to its normal place. See .chat-main.is-empty.
     const main = document.querySelector('.chat-main');
     if (main) main.classList.toggle('is-empty', empty);
 
@@ -1829,8 +1401,6 @@
     const t = document.getElementById('chatThread');
     if (t) t.scrollTop = t.scrollHeight;
   }
-
-  // ── Inspector ──────────────────────────────────────────────────────────────
 
   function kv(k, v, mono) {
     return `<div class="chat-kv"><div class="chat-kv-k">${esc(k)}</div>` +
@@ -1855,8 +1425,6 @@
     const airs = sc.source === 'airs';
     const onResponse = sc.direction === 'response';
 
-    // What each verdict means, and it is not the same sentence in the two directions — a panel that
-    // said "went upstream unchanged" under an answer would be describing the wrong half of the trip.
     const VERDICT_TITLE = {
       allow: 'Allowed', mask: 'Allowed with redaction', block: 'Blocked',
       flagged: 'Detected, forwarded anyway', uninspected: 'Not inspected',
@@ -1877,8 +1445,6 @@
 
     let cats = '';
     if (airs && !sc.present) {
-      // The most consequential thing this panel can say. An absent guardrail and a clean prompt
-      // look identical in a chat window, and only one of them means the control is off.
       cats = `<div class="chat-ins-empty">
         This response carried no <code>hook_results</code>.<br>
         Either no guardrail is attached to this call's path, or it is configured
@@ -1915,9 +1481,6 @@
       }
     }
 
-    // Masking is computed whenever DLP matches, but applying it is a separate decision. Saying which
-    // one happened matters: a mask that was computed and not applied means the ORIGINAL text is what
-    // went upstream, which is the opposite of what "masked" suggests.
     let outbound = '';
     if (airs && sc.masked) {
       outbound = `<div class="chat-ins-sec">Masking</div>` +
@@ -1938,8 +1501,6 @@
         kv('Profile', sc.profile || '—') +
         kv('Direction', sc.direction) +
         (sc.action ? kv('AIRS action', sc.action) : '') +
-        // The two switches from the lab README, in two different products. Both have to be right,
-        // and a profile set to Block with deny off produces a perfect verdict and no enforcement.
         kv('Enforced', sc.enforced ? 'yes — the gateway denied it' : 'no') +
         kv('Async', sc.async ? 'yes — cannot deny, logs only' : 'no') +
         (sc.timeout ? kv('Timeout', 'yes — the AIRS call timed out') : '') +
@@ -2003,19 +1564,9 @@
     });
   }
 
-  // ── Send ───────────────────────────────────────────────────────────────────
-
   const wait = (ms) => new Promise(r => setTimeout(r, ms));
   const tokensOf = (s) => Math.max(1, Math.round(s.length / 3.1));
 
-  // Post, then poll. The turn is not answered on the POST: mgmtd hands it to pretzel-ai and returns a
-  // ticket, because the gateway round trip takes seconds and mgmtd builds its responses on the loop
-  // every other daemon's IPC arrives on. Holding the POST open would hold that loop.
-  //
-  // Two kinds of failure, and the difference is the whole point of the flag. `fallback` means there
-  // is no gateway in the path at all — no route deployed, no gateway configured — and the local mock
-  // is the honest answer. Anything else is a REAL failure of a REAL gateway, and quietly mocking over
-  // it would be the one thing this page must never do: present a made-up answer as a live one.
   function gwError(message, code, fallback) {
     const e = new Error(message);
     e.code = code || '';
@@ -2023,14 +1574,6 @@
     return e;
   }
 
-  // Returns the finished turn document from pretzel-ai — ok or not — because the interesting failures
-  // carry a scan too. A blocked prompt and a provider that ran out of credit are both `ok:false`,
-  // and both were inspected; only a missing gateway throws, so the mock can take over.
-  // The turns already on screen, in the shape pretzel-ai's ChatRequest.history expects. Only the
-  // plain text ones: block cards and enforcement notices are this console's own
-  // furniture, and replaying them as things the person or the model said would put words in both
-  // their mouths. A turn the guardrail denied never reached the model, so the model must not be
-  // told it did.
   function historyFor(c) {
     if (!c || !Array.isArray(c.messages)) return [];
     return c.messages
@@ -2038,31 +1581,14 @@
       .map(m => ({ role: m.role, content: String(m.text) }));
   }
 
-  // ── Stop ───────────────────────────────────────────────────────────────────
-  //
-  // One object per turn holding everything an interruption has to reach: the fetch that is open,
-  // the timer waiting on the next poll, and the pacer writing the answer onto the screen. Stop has
-  // to work in both halves of a turn, and they are not the same act:
-  //
-  //   while the turn is upstream   the wait is abandoned. The request itself cannot be recalled —
-  //                                it is at the gateway, it will finish, and it will appear in the
-  //                                scan log — so the notice says that rather than implying the
-  //                                appliance clawed something back.
-  //   while the answer is drawing  the rest is put on screen at once. NOT truncated: the answer
-  //                                is already here, already scanned and already cleared, so
-  //                                throwing it away would be destroying something the guardrail
-  //                                had approved for delivery. Stop here means "don't make me
-  //                                wait", which is the only thing left to be impatient about.
   function newTurnCtl(onStage) {
     const listeners = [];
     const ctl = {
       ac: new AbortController(),
       stopped: false,
-      phase: 'request',              // request | render — decides what the button promises
+      phase: 'request',
       stage: onStage || function () {},
 
-      // Returns its own unsubscribe, so a listener that belongs to one phase does not fire in the
-      // next one.
       whenStopped(fn) {
         if (ctl.stopped) { fn(); return function () {}; }
         listeners.push(fn);
@@ -2072,14 +1598,10 @@
         };
       },
 
-      // Timers the turn owns. Held here so stopping or finishing a turn cannot leave one behind
-      // to fire against a wait bubble that is no longer on the page.
       timers: [],
       later(ms, fn) { ctl.timers.push(setTimeout(fn, ms)); },
       clearTimers() { ctl.timers.splice(0).forEach(clearTimeout); },
 
-      // A sleep that stop can cut short. Without it the button would feel dead for up to a poll
-      // interval, which on a control whose whole job is to respond now is the wrong feeling.
       wait(ms) {
         return new Promise(resolve => {
           if (ctl.stopped) return resolve();
@@ -2093,8 +1615,8 @@
         if (ctl.stopped) return;
         ctl.stopped = true;
         ctl.clearTimers();
-        try { ctl.ac.abort(); } catch (_) { /* already gone */ }
-        listeners.splice(0).forEach(fn => { try { fn(); } catch (_) { /* one bad listener is not the others' problem */ } });
+        try { ctl.ac.abort(); } catch (_) {  }
+        listeners.splice(0).forEach(fn => { try { fn(); } catch (_) {  } });
       },
     };
     return ctl;
@@ -2102,9 +1624,6 @@
 
   const elapsedLabel = (t0) => Math.max(0, Math.round((Date.now() - (t0 || Date.now())) / 1000)) + 's';
 
-  // The elapsed counter ticks on its own interval and writes one text node. Driving it through
-  // renderThread() would rebuild every message in the thread once a second to animate two
-  // characters at the bottom of it.
   let waitTick = null;
   function startWaitTick(msg) {
     stopWaitTick();
@@ -2117,8 +1636,6 @@
     if (waitTick) { clearInterval(waitTick); waitTick = null; }
   }
 
-  // A stage change DOES repaint the thread — it happens a handful of times a turn, not sixty times
-  // a second, and the label and the stepper both move.
   function setStage(msg, id) {
     if (!msg || !STAGES[id] || msg.stage === id) return;
     msg.stage = id;
@@ -2126,8 +1643,6 @@
   }
 
   async function askServer(text, model, history, sessionId, onDelta, ctl, meta) {
-    // Not an error the operator needs explained — they caused it. It travels as one so it unwinds
-    // the same path every other outcome does, and send() picks it out by code.
     const aborted = () => gwError('중단했습니다', 'ABORTED', false);
 
     let res;
@@ -2141,24 +1656,11 @@
         body: JSON.stringify({
           model, message: text,
           history: history || [],
-          // The conversation id doubles as the AIRS session id — pretzel-ai forwards it to the
-          // gateway, which passes it to Prisma AIRS as tr_id. Sent per turn because it is what
-          // makes a thread one session in the AIRS console rather than N unrelated scans.
           session_id: sessionId || '',
-          // The conversation's own fields, so the appliance can bring it into being on its first
-          // turn. Not the owner: that is resolved from the cookie on the other side, because a
-          // client that could name the owner could write into someone else's conversation.
-          //
-          // The message ids travel too. The browser has already put both halves on screen under
-          // these ids, and letting the appliance mint its own would give the same two messages two
-          // identities — one the reader is looking at, one the next load returns.
           ...(meta || {}),
         }),
       });
     } catch (_) {
-      // An aborted fetch throws exactly like an unreachable one. Told apart before the mock is
-      // reached for: falling back to a made-up answer because the operator pressed stop would be
-      // the same lie the fallback exists to avoid.
       if (ctl.stopped) throw aborted();
       throw gwError('mgmtd could not be reached', 'OFFLINE', true);
     }
@@ -2170,9 +1672,6 @@
     const ticket = start && start.ticket;
     if (!ticket) throw gwError('mgmtd returned no ticket', 'BAD_TICKET', false);
 
-    // The ticket is held, so the hop to the gateway is done and the turn is upstream. What it is
-    // doing up there is the part this side cannot see, so the next two legs run on a timer until
-    // the server starts reporting its own — see STAGES.
     ctl.stage('scan');
     ctl.later(EST_SCAN_MS, () => ctl.stage('infer'));
 
@@ -2188,26 +1687,18 @@
                               { credentials: 'same-origin', signal: ctl.ac.signal });
         if (r.ok) d = await r.json();
       } catch (_) {
-        /* a dropped poll is not a failed turn — the next one asks again. A stopped one is. */
         if (ctl.stopped) throw aborted();
       }
 
-      // The server's own stage wins whenever it sends one, and it retires the estimate outright:
-      // a timer that kept firing behind an observed stage would drag the label backwards.
       if (d && d.status === 'pending' && d.stage) {
         ctl.clearTimers();
         ctl.stage(d.stage);
       }
 
-      // The answer as far as it has been written. Cumulative, so this replaces rather than
-      // appends — a dropped poll then costs one beat of latency, where appending would silently
-      // lose whatever that poll was carrying and leave a hole mid-sentence.
       if (d && d.status === 'pending' && d.text && onDelta) onDelta(d.text);
 
       if (!d || d.status !== 'done') continue;
 
-      // Only "there is no gateway here" falls back to the mock. Everything else — a denial, a dry
-      // provider, a bad response — is a real answer about a real gateway and belongs on screen.
       if (!d.ok && (d.code === 'NOT_CONFIGURED' || d.code === 'NO_ROUTE')) {
         throw gwError(d.error || 'no AI gateway is configured', d.code, true);
       }
@@ -2216,10 +1707,6 @@
     }
   }
 
-  // ── AIRS verdicts ──────────────────────────────────────────────────────────
-  // The gateway's scan, in the shape the inspector already renders. The category ids are AIRS's
-  // own and arrive verbatim from pretzel-ai — including ones not listed here, which is the point: a
-  // category Palo Alto adds later shows up under a prettified id rather than vanishing.
   const AIRS_LABELS = {
     injection:      'Prompt Injection',
     dlp:            'Sensitive Data (DLP)',
@@ -2234,14 +1721,8 @@
   const labelFor = (id) =>
     AIRS_LABELS[id] || String(id || '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
-  // pretzel-ai's normalised scan → the shape renderTurn/renderInspector consume. Kept as a translation
-  // rather than by making the UI speak two dialects: the mock and the gateway then stay renderable
-  // by exactly one set of code, and there is one place to look when they disagree.
   function airsScan(scan, direction) {
     if (!scan || !scan.present) {
-      // No hook_results at all. This is a FINDING, not an absence of one — it means the guardrail
-      // was not on this call's path (or is async and can never deny), which is indistinguishable
-      // from "nothing was wrong" unless it is said out loud.
       return {
         source: 'airs', present: false, direction,
         verdict: 'uninspected', profile: '', scanId: '', latencyMs: 0,
@@ -2251,7 +1732,6 @@
 
     const cats = (scan.categories || []).filter(c => c && c.direction === direction);
 
-    // Collapse duplicates: several checks can report the same category, and a hit anywhere wins.
     const byId = new Map();
     for (const c of cats) {
       const prev = byId.get(c.id);
@@ -2262,8 +1742,6 @@
       source: 'airs',
       present: true,
       direction,
-      // "flagged" is the state a boolean would hide: AIRS found something and the gateway forwarded
-      // it anyway. It must never be drawn as a block.
       verdict: scan.verdict || 'allow',
       enforced: !!scan.enforced,
       async: !!scan.async,
@@ -2285,9 +1763,6 @@
     };
   }
 
-  // What a stopped turn leaves behind. Deliberately not an error card — see renderTurn — and
-  // deliberately explicit that the request is not recalled: it is at the gateway, it will finish,
-  // and it will show up in the scan log whether or not anyone is still reading.
   function stopHere(c, drop, t0) {
     drop();
     c.messages.push({
@@ -2308,20 +1783,11 @@
     if (!c) { c = newConvo(); renderRail(); }
 
     const now = Date.now();
-    // Snapshotted BEFORE this turn joins the thread: history is what came before, and pushing
-    // first would send the question twice — once as the last history entry and once as the turn.
     const history = historyFor(c);
     const userMsg = { id: randId('m_', 10), role: 'user', kind: 'text', text, ts: now };
     c.messages.push(userMsg);
     c.updatedAt = now;
 
-    // What the appliance needs to file this turn.
-    //
-    // No `seq`. This used to send one, counted from the messages this tab was holding, and the
-    // appliance wrote it down — so a tab with a shorter view of the conversation than the store
-    // had would number its turns over rows that already existed, and they were silently dropped.
-    // engined numbers them now, from the rows it has. The two oids stay: they are what says a
-    // retry is the same message rather than a new one.
     const answerOid = randId('m_', 10);
     const turnMeta = {
       service: c.mode || 'chat',
@@ -2331,16 +1797,12 @@
       answer_oid: answerOid,
     };
 
-    // The wait is a sequence of steps the operator should see happen, not a hidden pause before
-    // the answer. `stage` is what it is doing and `startedAt` is how long it has been doing it —
-    // between them a turn that is slow and a turn that is stuck stop looking the same, which is
-    // the whole reason a bare spinner was not enough.
     const waitMsg = { id: randId('m_', 10), role: 'assistant', kind: 'wait',
       stage: 'gw', startedAt: Date.now(), ts: Date.now() };
     c.messages.push(waitMsg);
 
     turnCtl = newTurnCtl((id) => setStage(waitMsg, id));
-    setSendEnabled();                  // the send button is now the stop button
+    setSendEnabled();
     renderThread();
     startWaitTick(waitMsg);
     save();
@@ -2348,26 +1810,17 @@
     const drop = () => { const i = c.messages.indexOf(waitMsg); if (i >= 0) c.messages.splice(i, 1); };
     const t0 = Date.now();
 
-    // The gateway gets the text as typed. Redacting it here first would be theatre: AIRS is what
-    // decides whether anything needs masking, and a prompt pre-chewed by a browser heuristic would
-    // hide from the scanner the very thing the scanner exists to find.
     let turn = null;
-    // Declared out here so the catch below can clear a half-streamed answer too: a turn that died
-    // mid-sentence must not leave its fragment sitting above the failure notice as if it were one.
     let liveMsg = null;
     let streamer = null;
     try {
-      // The answer as it is written. The wait bubble is replaced by a real assistant turn the
-      // first time text arrives — from then on the reader is watching the answer appear, which is
-      // the point of streaming it. It stays `typing` until the turn resolves, so neither the copy
-      // button nor the verdict pill offers itself over a half-finished answer.
       const onDelta = (soFar) => {
         if (!liveMsg) {
           drop();
           liveMsg = { id: answerOid, role: 'assistant', kind: 'text',
                       text: '', ts: Date.now(), typing: true };
           c.messages.push(liveMsg);
-          renderThread();                      // creates the bubble the streamer writes into
+          renderThread();
           streamer = streamInto(liveMsg);
         }
         streamer.push(soFar);
@@ -2375,9 +1828,6 @@
 
       turn = await askServer(text, convoModel(c), history, c.id, onDelta, turnCtl, turnMeta);
 
-      // A turn that streamed but did not end with an answer — blocked on the response side, or an
-      // upstream error after the first tokens — must not leave its fragment on screen. The branch
-      // below replaces it with the card that says what actually happened.
       if (liveMsg && !(turn.ok && typeof turn.reply === 'string')) {
         const i = c.messages.indexOf(liveMsg);
         if (i >= 0) c.messages.splice(i, 1);
@@ -2386,16 +1836,11 @@
       }
       state.gateway = turn.ok ? 'live' : (turn.code === 'BLOCKED' ? 'live' : 'error');
     } catch (e) {
-      // Stopped, not failed. Checked before the cleanup below because the two want opposite
-      // things: a failure retracts what it streamed, and a stop keeps it — the operator asked for
-      // the interruption, so the words already on screen are theirs.
       if (e.code === 'ABORTED') {
         if (streamer) streamer.flush();
         return stopHere(c, drop, t0);
       }
 
-      // Whatever had streamed goes with the failure. Half an answer left above an error card
-      // reads as an answer that was given and then retracted, which is not what happened.
       if (liveMsg) { const i = c.messages.indexOf(liveMsg); if (i >= 0) c.messages.splice(i, 1); }
       liveMsg = null;
       if (!e.fallback) {
@@ -2413,7 +1858,6 @@
     }
     renderGateway();
 
-    // ── The gateway answered ────────────────────────────────────────────────
     if (turn) {
       const promptScan = airsScan(turn.scan, 'prompt');
       userMsg.scan = promptScan;
@@ -2429,9 +1873,6 @@
         return;
       }
 
-      // Inspected and allowed, but no answer came back — today that is both providers being out of
-      // credit. Reported as its own state rather than as a security event or a dead gateway, since
-      // it is neither: the guardrail did its job and the model was never the problem.
       if (!turn.ok) {
         c.messages.push({
           id: randId('m_', 10), role: 'assistant', kind: 'error',
@@ -2450,13 +1891,8 @@
         latencyMs: (turn.latency_ms | 0) || (Date.now() - t0),
         source: 'gateway',
       };
-      // A response-direction scan only exists if the gateway ran one; when after_request_hooks is
-      // empty there is nothing to show, and an empty verdict pill would imply a check that never ran.
       const scanOrNull = respScan.present ? respScan : null;
 
-      // The message that streamed is the message that stays. Finishing it in place — rather than
-      // dropping it and pushing an identical one — is what keeps the answer from flickering out
-      // and back at the exact moment the reader reaches the end of it.
       if (liveMsg && streamer) {
         liveMsg.scan = scanOrNull;
         liveMsg.route = route;
@@ -2464,17 +1900,11 @@
         turnCtl.whenStopped(() => streamer.flush());
         setSendEnabled();
         await streamer.end(String(turn.reply || ''));
-        renderThread(true);        // repaint once, now that the pill and copy button apply
+        renderThread(true);
         finish(c);
         return;
       }
 
-      // Nothing streamed — the whole answer landed on one poll. Revealed through the SAME pacer
-      // the streamed path uses, not a second one: whether the text arrived in pieces or all at
-      // once is a fact about the transport, and the reader should not be able to tell. `text`
-      // starts empty and the pacer fills it in.
-      // The id the appliance filed the answer under. Both paths — streamed and all-at-once —
-      // use it, so a reload shows the same message rather than a second copy of it.
       const botMsg = {
         id: answerOid, role: 'assistant', kind: 'text',
         text: '', ts: Date.now(),
@@ -2489,12 +1919,11 @@
       turnCtl.whenStopped(() => pacer.flush());
       setSendEnabled();
       await pacer.end(String(turn.reply || ''));
-      renderThread(true);        // repaint once, now that the pill and copy button apply
+      renderThread(true);
       finish(c);
       return;
     }
 
-    // ── No gateway: the local mock answers, and says so ─────────────────────
     const promptScan = scan(text, 'prompt');
     setStage(waitMsg, 'scan');
     await turnCtl.wait(320 + promptScan.latencyMs);
@@ -2558,7 +1987,6 @@
     if (turnCtl) turnCtl.clearTimers();
     turnCtl = null;
     c.updatedAt = Date.now();
-    // Newest thread first, matching every other message list an operator has used.
     state.convos.sort((a, b) => b.updatedAt - a.updatedAt);
     state.sending = false;
     renderPicker();
@@ -2566,44 +1994,19 @@
     renderRail();
     renderThread();
     setSendEnabled();
-    // The composer was disabled for the duration of the turn, which takes the caret with it. Put it
-    // back, or every second question starts with a click.
     const input = document.getElementById('chatInput');
     if (input && !input.disabled) input.focus();
   }
 
-  // Reveal the answer progressively. Not decoration: a wall of text appearing whole reads as a
-  // canned page, and the pace is what tells the reader the answer is arriving rather than stuck.
-  // A live answer, written the way every chat UI writes one: text appears as it arrives, and when
-  // the source runs ahead the display catches up smoothly instead of jumping. One renderer covers
-  // both cases on purpose — a source that trickles and a source that dumps its whole answer at
-  // once produce the same reading experience, so how fast the gateway happens to answer is not
-  // something the reader has to look at.
-  //
-  // The bubble is written directly rather than through renderThread(): a full thread repaint every
-  // 16ms would re-render every earlier message to animate the last one.
   function streamInto(msg, onGrow) {
     let full = '';
     let done = false;
     let resolveEnd = null;
     let timer = null;
-    let carry = 0;   // fractional characters owed from the previous frame
+    let carry = 0;
     let lastPaint = 0;
-    // Set by flush(), and it is sticky: once the operator has said "stop making me wait", nothing
-    // that arrives afterwards gets to start pacing again.
     let flushed = false;
 
-    // Reveal on a word boundary, not on the character the budget happened to land on.
-    //
-    // This is the difference between the animation reading as streaming and reading as an
-    // animation, and it matters more than the rate did. A model emits tokens: whole words appear
-    // at once, in bursts, and the eye tracks words. Sliding a cursor through characters at the
-    // same average speed looks like a machine typing, which is why every rate tried here was
-    // either too fast to read or too slow to be plausible.
-    //
-    // Korean and Chinese have no spaces, so the search is bounded — past a short look-ahead the
-    // budget is taken as it is, which for CJK means a few characters at a time. That is what those
-    // scripts look like arriving anyway, since a token there is a syllable or two.
     const boundary = (s, from) => {
       if (from >= s.length) return s.length;
       const limit = Math.min(s.length, from + 10);
@@ -2615,28 +2018,12 @@
     const instant = !!(window.matchMedia &&
                        window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
-    // While the text is still arriving it is painted as PLAIN TEXT, and the markdown is rendered
-    // once at the end.
-    //
-    // Two reasons, one of which is a bug this fixes. Re-parsing the whole answer every frame is
-    // O(n) work sixty times a second against an n that is still growing: at 6,000 characters with
-    // a few code fences it saturated the main thread for the length of the animation, and the page
-    // stopped responding — which is exactly what a long Gemini answer did. And half-written
-    // markdown renders as damage anyway: an unclosed fence swallows everything after it, so the
-    // reader watches the answer flicker between "code" and "not code" as the delimiter arrives.
-    //
-    // textContent, not innerHTML: no HTML parse per frame, and no way for a partial answer to be
-    // interpreted as markup. The caret is a CSS pseudo-element on .is-streaming rather than an
-    // appended node, so it costs nothing per frame either.
     const paint = (force) => {
       const el = document.querySelector(`[data-body="${msg.id}"]`);
       if (!el) return;
 
       const streaming = msg.text.length < full.length || !done;
 
-      // The text advances every frame; the DOM does not have to. Re-parsing the whole answer sixty
-      // times a second is what locked the page, and it was never needed — a repaint every 110ms is
-      // eight a second, which is far finer than the eye resolves and an eighth of the work.
       const now = Date.now();
       if (!force && streaming && now - lastPaint < PAINT_MS) return;
       lastPaint = now;
@@ -2644,8 +2031,6 @@
       const pinned = atBottom();
 
       if (streaming && full.length > LIVE_MD_MAX) {
-        // Past this size the parse is heavy enough that eight a second still costs more than the
-        // formatting is worth mid-flight. The markdown lands when the answer does.
         el.classList.add('is-streaming', 'is-raw');
         el.textContent = msg.text;
       } else if (streaming) {
@@ -2664,26 +2049,10 @@
     const tick = () => {
       const backlog = full.length - msg.text.length;
       if (backlog > 0) {
-        // A flat rate, independent of how much text is waiting.
-        //
-        // The obvious rule — drain a fixed share of the backlog each frame — is wrong here, and
-        // measurably so: it makes a long answer appear FASTER than a short one (3,000 characters
-        // came out at ~3,300/s, which is not reading, it is a page-load). Deriving the rate from
-        // the answer's length was the same mistake one step removed. So: one rate, and a long
-        // answer takes longer, which is what it should do.
-        //
-        // Be clear about what this is. The gateway call is not streaming — the response-side
-        // guardrail has to see the whole answer to rule on it, so by the time the first character
-        // is drawn the last one already exists. This paces a finished answer. It is presentation,
-        // not transport, and the honest reason to do it is that the alternative is a four-second
-        // blank followed by a wall of text.
         if (instant) {
-          // Someone who has asked their system not to animate things gets the answer, not a show.
           msg.text = full;
           paint(true);
         } else {
-          // Jittered, because a real stream is not metronomic. Without this the bursts land on a
-          // perfectly even beat, which reads as a timer rather than as something being written.
           carry += STREAM_CPS * (FRAME_MS / 1000) * (0.88 + Math.random() * 0.24);
           if (carry < 1) { timer = setTimeout(tick, FRAME_MS); return; }
 
@@ -2704,18 +2073,12 @@
     };
 
     return {
-      // Cumulative text from the server: the newest snapshot replaces the target outright, so a
-      // dropped poll costs a beat of latency and never a hole in the middle of a sentence.
       push(soFar) {
         if (typeof soFar !== 'string' || soFar.length <= full.length) return;
         full = soFar;
         if (flushed) { msg.text = full; paint(true); return; }
         if (!timer) timer = setTimeout(tick, 0);
       },
-      // Stop pacing and put everything that has actually arrived on screen, now. This is Stop's
-      // render half: the answer is already local and already cleared by the response-side
-      // checkpoint, so there is nothing to withhold — only a wait to cut short. Safe before the
-      // turn resolves too, in which case it finalises on whatever had streamed.
       flush() {
         flushed = true;
         if (timer) { clearTimeout(timer); timer = null; }
@@ -2725,14 +2088,9 @@
         paint(true);
         if (resolveEnd) { const r = resolveEnd; resolveEnd = null; r(); }
       },
-      // Called with the final text once the turn resolves. Anything the display has not caught up
-      // to yet is still drained rather than snapped in, so the answer never ends with a lurch.
       end(finalText) {
         if (typeof finalText === 'string' && finalText.length >= full.length) full = finalText;
         done = true;
-        // Already flushed — the stop landed while the answer was still on its way. The remaining
-        // text is shown, not paced: re-pacing it here would let the turn out-live the instruction
-        // that ended it.
         if (flushed) { msg.text = full; msg.typing = false; paint(true); return Promise.resolve(); }
         if (!timer) timer = setTimeout(tick, 0);
         return new Promise(resolve => {
@@ -2744,11 +2102,6 @@
     };
   }
 
-  // ── Wiring ─────────────────────────────────────────────────────────────────
-
-  // The send button and the stop button are the same button. Exactly one of the two actions is
-  // ever available — you cannot send during a turn and there is nothing to stop outside one — so a
-  // second control would sit disabled and meaningless for almost all of the page's life.
   function setSendEnabled() {
     const input = document.getElementById('chatInput');
     const btn = document.getElementById('chatSend');
@@ -2756,15 +2109,11 @@
 
     const stopping = state.sending && !!turnCtl && !turnCtl.stopped;
 
-    // Swapped only on the transition. setSendEnabled runs on every keystroke, and rewriting the
-    // button's innerHTML on each one would throw away and rebuild an SVG for nothing.
     if (btn.classList.contains('is-stop') !== stopping) {
       btn.classList.toggle('is-stop', stopping);
       btn.innerHTML = stopping ? IC.stop : IC.send;
       btn.setAttribute('aria-label', stopping ? 'Stop' : 'Send');
     }
-    // What stop means depends on which half of the turn is running, and the two are different
-    // enough that the button has to say which one it is offering.
     btn.title = stopping
       ? (turnCtl.phase === 'render' ? '나머지 전체 표시' : '요청 중단')
       : '';
@@ -2801,8 +2150,6 @@
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
     });
     sendBtn.addEventListener('click', () => {
-      // Same button, and which act it performs is decided by whether a turn is running — never by
-      // what the button looked like when the click started.
       if (state.sending) {
         if (turnCtl) { turnCtl.stop(); setSendEnabled(); }
         return;
@@ -2819,8 +2166,6 @@
         submit();
         return;
       }
-      // Read out of the DOM rather than from a stored copy: what lands on the clipboard is then,
-      // by construction, the code the reader is looking at.
       const cc = e.target.closest('[data-codecopy]');
       if (cc) {
         const wrap = cc.closest('.chat-code');
@@ -2842,7 +2187,6 @@
       }
     });
 
-    // ── New session dialog ────────────────────────────────────────────────────
     const modal = document.getElementById('chatModal');
     const modalBody = document.getElementById('chatModalBody');
 
@@ -2901,10 +2245,6 @@
       } else {
         const model = document.getElementById('nsModel')?.value || state.model;
         const c = startNewChat(model);
-        // A name is optional: an unnamed session still titles itself from the first thing typed
-        // into it, which is what the rail did before this dialog existed.
-        // Not sent yet: a conversation with no turns has no row on the appliance. The first turn
-        // is what brings it into being, and it carries the title with it.
         if (name) c.title = name;
         state.model = model;
       }
@@ -2922,9 +2262,6 @@
       if (e.key === 'Enter' && e.target.tagName !== 'TEXTAREA') { e.preventDefault(); commitModal(); }
     });
 
-    // Mode. Switching carries the operator to that mode's most recent session, or to nothing if it
-    // has none — it never creates one, because an empty session nobody asked for is what fills a
-    // rail with noise.
     document.getElementById('chatMode').addEventListener('click', (e) => {
       const b = e.target.closest('[data-mode]');
       if (!b || state.sending) return;
@@ -2938,7 +2275,6 @@
       renderRail(); renderThread(); renderPicker();
     });
 
-    // Home: no session open.
     document.getElementById('chatHome').addEventListener('click', () => {
       if (state.sending) return;
       closeRowMenu();
@@ -2951,8 +2287,6 @@
     document.getElementById('chatList').addEventListener('click', (e) => {
       if (state.sending) return;
 
-      // The overflow button is inside the row it belongs to, so a click on it is also a click on
-      // the row. Checked first, and stopped, or opening the menu would also open the session.
       const listBtn = e.target.closest('#listMenu');
       if (listBtn) {
         e.stopPropagation();
@@ -2969,7 +2303,6 @@
       if (row) selectConvo(row.dataset.convo);
     });
 
-    // The topbar's refresh means "repaint from what is stored" here; there is nothing to re-fetch.
     window.NMS.onRefresh(async () => {
       if (state.sending) return;
       await load();
@@ -2979,20 +2312,10 @@
     });
   }
 
-  // ── Init ───────────────────────────────────────────────────────────────────
-
-  // A reload is not an arrival. Coming to this page from somewhere else should land on Home — the
-  // page used to mint a session on arrival, which put a blank thread in the rail for every visit
-  // that turned out to be someone looking for an old one. But pressing refresh inside a session is
-  // not leaving it, and dropping the operator back to Home for it loses their place for no reason.
-  //
-  // The browser knows which happened: a reload (or a back/forward restore) reports itself as such,
-  // and everything else is a navigation.
   function resumedNavigation() {
     try {
       const nav = performance.getEntriesByType('navigation')[0];
       if (nav && nav.type) return nav.type === 'reload' || nav.type === 'back_forward';
-      // Pre-Navigation-Timing-2 browsers.
       const legacy = performance.navigation && performance.navigation.type;
       return legacy === 1 || legacy === 2;
     } catch (_) { return false; }
@@ -3001,22 +2324,12 @@
   document.addEventListener('DOMContentLoaded', async () => {
     await load();
 
-    // The stored id is only worth honouring if it still names a session in the mode being shown —
-    // it can outlive the thread it points at (deleted in another tab, or dropped by the cap).
     const resume = resumedNavigation() && state.convos.some(
       c => c.id === state.activeId && (c.mode || 'chat') === state.mode);
     if (!resume) state.activeId = '';
 
     mount();
 
-    // A session restored from prefs has never been through selectConvo, and selectConvo is the
-    // only other caller of ensureLoaded — so without this its messages are never fetched and the
-    // thread opens blank. Clicking it does not recover either: selectConvo used to return early on
-    // the session that is already active, which made the blank thread look like a conversation
-    // that had lost its history.
-    //
-    // After mount rather than before it, so the rail and the empty thread paint immediately and
-    // the messages fill in when they arrive — the same order selectConvo uses.
     if (state.activeId) {
       const opened = state.activeId;
       await ensureLoaded(state.convos.find(c => c.id === opened));

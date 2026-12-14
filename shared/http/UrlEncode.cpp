@@ -4,10 +4,6 @@
 
 namespace pz::http
 {
-
-// One hex digit's value, or -1 when it is not one. At file scope rather than as a closure inside
-// urlDecode: SsoController held a second, character-for-character identical copy, and two private
-// copies of one rule is how the two come to disagree.
 int hexDigit(unsigned char c)
 {
     if (c >= '0' && c <= '9')
@@ -26,9 +22,6 @@ std::string urlEncode(const std::string& raw)
     out.reserve(raw.size() * 3);
     for (unsigned char c : raw)
     {
-        // Spelled out rather than std::isalnum: that one answers per the active C locale, and the
-        // RFC 3986 unreserved set is fixed. A locale that classed extra bytes as alphanumeric
-        // would leave them unescaped in a query string.
         const bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
                                 c == '-' || c == '_' || c == '.' || c == '~';
         if (unreserved)

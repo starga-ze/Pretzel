@@ -44,9 +44,6 @@ std::string subjectLine(X509* cert)
     return buf;
 }
 
-// Compare fingerprints ignoring case and separators, so a pin pasted as "aabb..." still matches
-// one captured as "AA:BB:..".
-// A fingerprint reduced to its hex digits, upper-cased: "aa:bb:cc" and "AABBCC" become one string.
 std::string canonicalFingerprint(const std::string& s)
 {
     std::string out;
@@ -96,10 +93,6 @@ void HttpClientSession::start()
                          ssl::context::no_sslv3 | ssl::context::no_tlsv1 | ssl::context::no_tlsv1_1);
     if (m_req.verifyCa)
     {
-        // Our statically-linked OpenSSL was built with its own OPENSSLDIR, which is not the host's
-        // trust store, so set_default_verify_paths() alone finds no CAs and every public-CA handshake
-        // fails "certificate verify failed". Load the system bundle explicitly (Debian/Ubuntu, then
-        // RHEL); missing files are ignored so the default paths still apply where they work.
         boost::system::error_code vec;
         m_sslCtx.set_default_verify_paths(vec);
         for (const char* bundle : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"})
@@ -109,7 +102,6 @@ void HttpClientSession::start()
         }
     }
 
-    // SNI — some platforms serve a different certificate without it.
     if (!SSL_set_tlsext_host_name(m_stream.native_handle(), m_req.host.c_str()))
     {
         m_out.error = "failed to set TLS SNI hostname";
@@ -123,8 +115,6 @@ void HttpClientSession::start()
     }
     else
     {
-        // Pinning replaces chain verification; the fingerprint is checked in onHandshake, before
-        // anything is written.
         m_stream.set_verify_mode(ssl::verify_none);
     }
 
@@ -204,20 +194,17 @@ void HttpClientSession::onHandshake(beast::error_code ec)
     if (cert)
         X509_free(cert);
 
-    // ── Pin gate ────────────────────────────────────────────────────────────────────────────
-    // Nothing is written until the peer is known to be the pinned device, so a man-in-the-middle
-    // never receives the credential.
     if (m_req.verifyCa)
     {
-        m_out.pinMatched = true;   // the CA chain already vouched
+        m_out.pinMatched = true;
     }
     else if (m_req.expectedFingerprint.empty())
     {
-        return finish();   // first contact: report the fingerprint, send nothing
+        return finish();
     }
     else if (!sameFingerprint(m_req.expectedFingerprint, m_out.fingerprint))
     {
-        return finish();   // pin mismatch: send nothing
+        return finish();
     }
     else
     {

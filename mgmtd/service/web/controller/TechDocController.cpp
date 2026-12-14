@@ -23,12 +23,6 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// A whole number from the query string, inside a range. Absent gives the fallback; present and
-// unparseable, negative or over the ceiling gives -1, which every caller checks for.
-//
-// There were two of these, one closure per handler, differing only in int vs long long — so an
-// `int` handler silently accepted a bound the `long long` one rejected. One function, one type.
 long long boundedNumber(const std::string& target, const char* name, long long fallback, long long maximum)
 {
     const std::string raw = queryParam(target, name);
@@ -43,14 +37,8 @@ long long boundedNumber(const std::string& target, const char* name, long long f
     return value;
 }
 
-// A scope is one product slug from the sitemap ("ngfw", "pan-os"), or empty for the whole corpus.
-// Bounded and character-checked here rather than trusted downstream: it is interpolated into the
-// crawler's filter, and a slug is all it is ever allowed to be.
 constexpr std::size_t kMaxScopeChars = 64;
 
-// A search term is prose, not a slug, so it is bounded rather than character-checked: it reaches
-// the store as a bound query parameter and never as SQL. The cap is what stops a pathological
-// target turning into a corpus-wide scan per keystroke.
 constexpr std::size_t kMaxQueryChars = 128;
 
 bool validScope(const std::string& scope)
@@ -101,16 +89,10 @@ void TechDocController::status(MgmtdServiceManager& sm, const pz::http::HttpRequ
 void TechDocController::documents(MgmtdServiceManager& sm, const pz::http::HttpRequest& req,
                                   pz::http::HttpResponse& resp)
 {
-    // Two questions on one route, because both answer with the same document list and the
-    // console shows them in the same place: `q` searches the corpus by URL and title, while
-    // product/docset browse one book.
     const std::string query = queryParam(req.target, "q");
     if (query.size() > kMaxQueryChars)
         return fill(resp, 400, R"({"error":"query too long"})");
 
-    // The slug rules apply to the browse fields, and only when they are the ones being read. A
-    // search ignores them downstream, so validating whatever the console left in the URL would
-    // refuse a perfectly good search on the strength of a field nothing is going to look at.
     std::string product;
     std::string docset;
     if (query.empty())
@@ -119,7 +101,6 @@ void TechDocController::documents(MgmtdServiceManager& sm, const pz::http::HttpR
         docset = queryParam(req.target, "docset");
         if (!validScope(product))
             return fill(resp, 400, R"({"error":"invalid product"})");
-        // The docset is a path segment like the product, and reaches the same SQL filter.
         if (!validScope(docset))
             return fill(resp, 400, R"({"error":"invalid docset"})");
     }
@@ -145,9 +126,6 @@ void TechDocController::documents(MgmtdServiceManager& sm, const pz::http::HttpR
 void TechDocController::exceptions(MgmtdServiceManager& sm, const pz::http::HttpRequest& req,
                                    pz::http::HttpResponse& resp)
 {
-    // A reason is one of the crawler's own enumerated names (navigation_only, http_404, …), so it
-    // is checked against that alphabet rather than trusted: it selects rows, and a name is all it
-    // is ever allowed to be.
     const std::string reason = queryParam(req.target, "reason");
     if (reason.size() > 64)
         return fill(resp, 400, R"({"error":"invalid reason"})");
@@ -158,7 +136,6 @@ void TechDocController::exceptions(MgmtdServiceManager& sm, const pz::http::Http
             return fill(resp, 400, R"({"error":"invalid reason"})");
     }
 
-    // run 0 is not a run id, it is "whichever ran last" — the question a console asks by default.
     const long long run = boundedNumber(req.target, "run", 0, 1000000000);
     const long long offset = boundedNumber(req.target, "offset", 0, 1000000);
     const long long limit = boundedNumber(req.target, "limit", 100, 500);
@@ -197,11 +174,6 @@ void TechDocController::refresh(MgmtdServiceManager& sm, const pz::http::HttpReq
     if (bad)
         return fill(resp, 400, R"({"error":"invalid scope"})");
 
-    // 409 rather than a queue. The card holds a window open for this and tells the operator not to
-    // close it; a request that silently waited its turn would look to them like one that had hung.
-    //
-    // The service manager decides, not the transport: "is a refresh running" is state, and a
-    // handler that owned the answer would be a handler holding domain truth.
     if (!sm.beginCorpusRefresh())
         return fill(resp, 409, R"({"error":"a refresh is already running"})");
 
@@ -210,7 +182,7 @@ void TechDocController::refresh(MgmtdServiceManager& sm, const pz::http::HttpReq
         message.dryRun = json::parse(req.body).value("dry_run", false);
     sm.txRouter().handleGrpcMessage(std::move(message));
 
-    LOG_INFO("tech-doc refresh started (scope={})", scope.empty() ? "all" : scope);
+    LOG_INFO("Tech-doc refresh started (scope={})", scope.empty() ? "all" : scope);
     fill(resp, 202, json{{"started", true}}.dump());
 }
 
@@ -220,7 +192,7 @@ void TechDocController::cancel(MgmtdServiceManager& sm, const pz::http::HttpRequ
         return fill(resp, 409, R"({"error":"no refresh is running"})");
 
     sm.txRouter().handleGrpcMessage(GrpcMessage::corpus(GrpcCmd::CorpusCancel, 0));
-    LOG_INFO("tech-doc refresh cancellation requested");
+    LOG_DEBUG("Tech-doc refresh cancel requested");
     fill(resp, 202, json{{"cancelling", true}}.dump());
 }
 
@@ -228,10 +200,8 @@ void TechDocController::progress(MgmtdServiceManager& sm, const pz::http::HttpRe
 {
     const std::string& latest = sm.corpusProgress();
     const bool running = sm.corpusRefreshing();
-    LOG_DEBUG("tech-doc progress poll: running={} slot={}b", running, latest.size());
+    LOG_TRACE("Tech-doc progress poll (running={}, bytes={})", running, latest.size());
 
-    // No refresh has run in this process. Distinct from "running with nothing to report": the
-    // card renders its resting state for one and a progress bar for the other.
     if (latest.empty())
         return fill(resp, 200, json{{"running", running}, {"idle", true}}.dump());
 
@@ -246,29 +216,21 @@ void TechDocController::progress(MgmtdServiceManager& sm, const pz::http::HttpRe
 
 void TechDocController::onGrpcResponse(MgmtdServiceManager& sm, WebEvent& event)
 {
-    // Unary answers resolve the ticket the browser is polling. These share the chat ticket store:
-    // both are "one JSON document, collected once by whoever asked".
     if (event.grpcType() != WebGrpcEventType::CorpusRefreshProgress)
     {
         sm.setChatResult(event.ticket(), event.takeJson());
         return;
     }
 
-    // A refresh reports many times and is read by any number of polls, so it overwrites one live
-    // slot rather than resolving a ticket.
-    //
-    // A message that will not parse is treated as terminal: a stream that ends without `final` —
-    // the process died mid-crawl — would otherwise leave the run marked running forever, and a
-    // refresh nobody can describe is over.
     std::string json = event.takeJson();
     const nlohmann::json body = nlohmann::json::parse(json, nullptr, false);
     const bool finished = body.is_discarded() || body.value("final", false);
     if (body.is_discarded())
     {
-        LOG_WARN("unparseable refresh progress from pretzel-ai; ending the run");
+        LOG_WARN("Tech-doc refresh progress from pretzel-ai is not valid JSON; run ended as failed");
     }
 
-    LOG_DEBUG("tech-doc progress event (final={}): {}", finished, json.substr(0, 120));
+    LOG_TRACE("Tech-doc progress event (final={}): {}", finished, json.substr(0, 120));
     sm.setCorpusProgress(std::move(json), finished);
 }
 

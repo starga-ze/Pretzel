@@ -11,6 +11,7 @@
 #include "ipc/IpcProtocol.h"
 #include "util/Logger.h"
 #include "util/PasswordHash.h"
+#include "util/LogThrottle.h"
 
 #include <nlohmann/json.hpp>
 
@@ -25,9 +26,6 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// Short enough to type by mistake is short enough to guess. Not a policy engine — an appliance that
-// demanded a symbol and a digit would be an appliance whose operators keep the password on a note.
 constexpr std::size_t kMinPasswordChars = 8;
 
 }
@@ -54,12 +52,12 @@ void UserController::credentials(MgmtdServiceManager& sm, const pz::http::HttpRe
     }
     catch (const std::exception& ex)
     {
-        LOG_WARN("local account state query failed: {}", ex.what());
+        static pz::util::LogThrottle s_queryThrottle{std::chrono::seconds(60)};
+        if (s_queryThrottle.allow())
+            LOG_ERROR("Local account state query failed; request answered with an error (error={}, suppressed={})",
+                      ex.what(), s_queryThrottle.suppressed());
     }
 
-    // Which account is asking. The console greys out its own row's delete: an operator removing the
-    // account they are signed in as would be locked out of the appliance by their own edit, and the
-    // browser has no other way to know which row is theirs.
     const std::string me = sm.authService().sessionUser(sessionCookie(req));
 
     fill(resp, 200, json{{"users", std::move(out)},
@@ -78,12 +76,9 @@ void UserController::credentialStore(MgmtdServiceManager& sm, const pz::http::Ht
     if (oid.empty() || username.empty())
         return fill(resp, 400, R"({"error":"oid and username are required"})");
 
-    // Adding, removing and setting someone's password are the admin's to do. Refused here and not
-    // only in the console: the console hides the controls, and a request that arrives without
-    // pressing one still has to meet the rule.
     if (!sm.authService().sessionIsAdmin(sessionCookie(req)))
     {
-        LOG_WARN("account change refused — not an admin (user={})",
+        LOG_WARN("Account change refused: requester is not an admin (username={})",
                  sm.authService().sessionUser(sessionCookie(req)));
         return fill(resp, 403, R"({"error":"only an admin may change accounts","code":"FORBIDDEN"})");
     }
@@ -91,9 +86,6 @@ void UserController::credentialStore(MgmtdServiceManager& sm, const pz::http::Ht
     const bool remove = input.value("remove", false);
     const std::string me = sm.authService().sessionUser(sessionCookie(req));
 
-    // Refused here rather than left to the console's greyed-out button. The button is a courtesy;
-    // this is the rule, and a request that arrives without going through the button still has to
-    // meet it — signing out of the appliance permanently is not an outcome a stray POST may reach.
     if (remove && username == me)
         return fill(resp, 409, R"({"error":"you cannot remove the account you are signed in as"})");
 
@@ -101,8 +93,6 @@ void UserController::credentialStore(MgmtdServiceManager& sm, const pz::http::Ht
 
     if (remove)
     {
-        // The last account is the appliance's only way in. Counted at the moment of the request
-        // rather than trusted from the console, which may be looking at a list that has moved.
         try
         {
             const auto rows = pz::db::Database::instance().queryRows("SELECT count(*) FROM local_users");
@@ -111,12 +101,12 @@ void UserController::credentialStore(MgmtdServiceManager& sm, const pz::http::Ht
         }
         catch (const std::exception& ex)
         {
-            LOG_WARN("local account count failed ({}) — refusing the removal", ex.what());
+            LOG_ERROR("Account removal refused: local_users count query failed (error={})", ex.what());
             return fill(resp, 503, R"({"error":"the account list could not be read"})");
         }
 
         payload["remove"] = true;
-        LOG_INFO("local account removal handed to engined (user={})", username);
+        LOG_DEBUG("Local account removal forwarded to engined (username={})", username);
     }
     else
     {
@@ -129,14 +119,8 @@ void UserController::credentialStore(MgmtdServiceManager& sm, const pz::http::Ht
         const auto cred = sm.authService().makeCredential(password);
         payload["password_hash"] = cred.passwordHash;
         payload["salt"] = cred.salt;
-        // Never set from here. A forced change means one thing on this appliance — the seeded admin
-        // is still on the password the factory gave it — and that is the only state anyone should
-        // read it as. It used to be set for every account an admin created, which made "must
-        // change" mean two different things and turned a routine account creation into the same
-        // signal as an unconfigured appliance.
         payload["must_change"] = false;
-        // Neither the password nor its length is logged — a length alone narrows a guess.
-        LOG_INFO("local account credential sealed, handing to engined (user={})", username);
+        LOG_DEBUG("Local account credential sealed and forwarded to engined (username={})", username);
     }
 
     const std::string body = payload.dump();
@@ -148,9 +132,6 @@ void UserController::credentialStore(MgmtdServiceManager& sm, const pz::http::Ht
     msg->setPayload(std::vector<std::uint8_t>(body.begin(), body.end()));
     sm.txRouter().handleIpcMessage(std::move(msg));
 
-    // A Write is fire-and-forget by design — engined answers no one. The console refetches
-    // /api/user/credentials to see the outcome rather than being told one here, which is the honest
-    // shape: what it reads back is the stored state, not this handler's optimism.
     fill(resp, 202, json{{"oid", oid}, {"status", "pending"}}.dump());
 }
 

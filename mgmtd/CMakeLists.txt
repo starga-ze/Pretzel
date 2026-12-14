@@ -1,11 +1,6 @@
-# gRPC + its bundled protobuf, for the mgmtd <-> pretzel-ai inference transport. REQUIRED now,
-# not QUIET: the ChatController path talks to pretzel-ai over gRPC, so the daemon genuinely
-# depends on it. Vendored by script/install.py install_grpc() into 3rd_party/install/grpc (added
-# to CMAKE_PREFIX_PATH at the top level).
 find_package(protobuf CONFIG REQUIRED)
 find_package(gRPC CONFIG REQUIRED)
 
-# Generate the C++ stubs from the mirrored proto into the build tree.
 set(PA_PROTO ${CMAKE_CURRENT_SOURCE_DIR}/grpc/pretzel_ai.proto)
 set(PA_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/pa_gen)
 file(MAKE_DIRECTORY ${PA_GEN_DIR})
@@ -28,7 +23,6 @@ add_custom_command(
     VERBATIM
 )
 
-# The daemon's own sources, including the gRPC client (grpc/GrpcClient.cpp) and its handler.
 file(GLOB_RECURSE MGMTD_SRC_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp"
 )

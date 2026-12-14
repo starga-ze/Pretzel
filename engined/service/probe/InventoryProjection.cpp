@@ -8,9 +8,6 @@ namespace
 
 using nlohmann::json;
 
-// The identity a device is addressed by. Three spellings are accepted because the field has been
-// called all three across the configuration's history and an old saved configuration still has to
-// project — reading only "oid" would drop those devices out of the inventory on the next reload.
 std::string oidOf(const json& d)
 {
     return d.value("oid", d.value("uuid", d.value("id", std::string())));
@@ -21,8 +18,6 @@ std::string field(const json& d, const char* key)
     return d.value(key, std::string());
 }
 
-// The health probe body is operator-authored and may be typed as JSON or as raw text. Either is
-// stored verbatim; a JSON object is serialised rather than rejected.
 std::string healthBodyOf(const json& health)
 {
     if (!health.contains("body"))

@@ -1,37 +1,12 @@
-/* laboratory.js — Laboratory ▸ file download / upload sandbox.
- *
- * Minimal reproduction of the customer download flow:
- *
- *   click Download → a PDF of records is built entirely client-side and saved through
- *   the native download manager (blob + <a download>).
- *
- * No password dialog, no page navigation, nothing rendered on the page — the records
- * exist only inside the downloaded PDF. Supply your own rows via LAB_RECORDS below.
- *
- * OOP: small single-responsibility classes wired by a LaboratoryPage controller. */
 (function () {
   'use strict';
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // Records source — EDIT HERE.
-  // Put your own record rows in this array (one string per row). When it is empty,
-  // synthetic rows are generated from the "Records" count selector instead. Records
-  // go into the downloaded PDF only — nothing is rendered on the page.
-  // ════════════════════════════════════════════════════════════════════════════
   const LAB_RECORDS = [
-    // '#1  Karrot User 1000  010-1000-0000  CI=...',
-    // '#2  Karrot User 1001  010-1001-7919  CI=...',
   ];
 
-  // localStorage key for the "fire on every page load" external-app-launch switch, and how
-  // long after load the stored launch fires.
   const AUTO_LAUNCH_KEY = 'labExternalAutoLaunch';
   const AUTO_LAUNCH_DELAY_MS = 1000;
 
-  // Scheme scan list for "which app owns which scheme". Secure-browser vendors do not
-  // document their private schemes, so these are candidates to be confirmed by the probe —
-  // the unregistered control at the end shows what "nothing is registered" looks like.
-  // google-chrome: is deliberately absent: it opens Chrome on most desktops.
   const CANDIDATE_SCHEMES = [
     { scheme: 'prisma-access-browser', note: 'Prisma Access Browser — candidate' },
     { scheme: 'prismaaccessbrowser',   note: 'Prisma Access Browser — candidate' },
@@ -43,10 +18,6 @@
     { scheme: 'pretzel-lab-noapp',     note: 'control — intentionally unregistered' },
   ];
 
-  // Repro matrix — one controlled attempt per hypothesis, each with a scheme that makes its
-  // console row unmistakable. Only one variable changes between neighbouring cases, so the
-  // verdict column alone tells you which condition produced it. The case that opens a dialog
-  // goes last: a tab-modal dialog would swallow whatever is fired behind it.
   const REPRO_MATRIX = [
     { id: 'A', scheme: 'pretzel-fresh', shape: 'bare', unique: true,
       expect: 'never-seen scheme, no registered app — expect permissionRequested with NO dialog ' +
@@ -64,7 +35,6 @@
               'expect permissionRequested WITH a visible dialog' },
   ];
 
-  // ── Shared helpers ──────────────────────────────────────────────────────────
   function escHtml(s) {
     return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -78,9 +48,6 @@
     return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
   }
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // ActivityLog — timestamped event console.
-  // ════════════════════════════════════════════════════════════════════════════
   class ActivityLog {
     constructor(el) { this.el = el; }
 
@@ -108,12 +75,7 @@
     clear() { if (this.el) this.el.innerHTML = ''; }
   }
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // FileDownloader — save a Blob through the browser's native download manager via an
-  // <a download> click. Uses the download attribute, so it never navigates the page.
-  // ════════════════════════════════════════════════════════════════════════════
   class FileDownloader {
-    // Blob URL download: the <a> href is blob:https://host/<uuid>.
     saveBlob(blob, filename) {
       const url = URL.createObjectURL(blob);
       this._clickAnchor(url, filename);
@@ -121,9 +83,6 @@
       return blob.size;
     }
 
-    // Data URL download: the <a> href is data:<mime>;base64,… — NO blob: prefix, which
-    // matches the customer's observed download URL. Async (FileReader), so the click
-    // lands a tick later. Note: very large payloads can exceed data-URL limits.
     saveDataUrl(blob, filename) {
       const reader = new FileReader();
       reader.onload = () => this._clickAnchor(reader.result, filename);
@@ -142,18 +101,11 @@
     }
   }
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // PdfGenerator — builds a minimal, valid, uncompressed PDF from synthetic records,
-  // entirely client-side (no server round-trip). Records embed 010 phone numbers and a
-  // "PII included" marker so the payload matches the DLP data profile as plain text.
-  // ════════════════════════════════════════════════════════════════════════════
   class PdfGenerator {
-    // Build a PDF Blob from explicit record lines.
     build(lines) {
       return this._buildPdf(lines);
     }
 
-    // Synthetic records, used when no custom LAB_RECORDS list is supplied.
     records(n, title) {
       const lines = [title, 'PII included', ''];
       for (let i = 0; i < n; i++) {
@@ -219,15 +171,9 @@
     }
   }
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // CanvasPdfGenerator — a genuinely canvas-based download. Records are painted onto a
-  // canvas, the canvas is rasterized to JPEG, and that image is wrapped in a single-page
-  // PDF (DCTDecode). Unlike the text PDF, the file's content is PIXELS, not selectable
-  // text — so DLP text extraction cannot read the records out of the downloaded file.
-  // ════════════════════════════════════════════════════════════════════════════
   class CanvasPdfGenerator {
     generate(lines) {
-      const W = 794, H = 1123;                          // A4 @ ~96 dpi
+      const W = 794, H = 1123;
       const canvas = document.createElement('canvas');
       canvas.width = W; canvas.height = H;
       const ctx = canvas.getContext('2d');
@@ -238,12 +184,12 @@
       const pad = 32, lh = 15;
       let y = pad + 6;
       for (const ln of lines) {
-        if (y > H - pad) break;                         // one page's worth
+        if (y > H - pad) break;
         ctx.fillText(ln, pad, y);
         y += lh;
       }
       const jpeg = this._dataUrlToBytes(canvas.toDataURL('image/jpeg', 0.85));
-      return this._imagePdf(jpeg, W, H, 595, 842);      // image px + A4 point size
+      return this._imagePdf(jpeg, W, H, 595, 842);
     }
 
     _dataUrlToBytes(dataUrl) {
@@ -253,14 +199,11 @@
       return bytes;
     }
 
-    // Assemble a single-page image PDF. Built as mixed string + Uint8Array parts so the
-    // JPEG bytes survive (a plain JS string would be mangled by the Blob's UTF-8 encode);
-    // byte offsets are tracked across parts for a correct xref table.
     _imagePdf(jpeg, imgW, imgH, wPt, hPt) {
       const parts = [];
       let pos = 0;
       const off = {};
-      const push = (s) => { parts.push(s); pos += s.length; };   // ASCII strings & Uint8Array
+      const push = (s) => { parts.push(s); pos += s.length; };
 
       push('%PDF-1.4\n');
       off[1] = pos; push('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
@@ -285,12 +228,6 @@
     }
   }
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // RecordPreview — optional on-page preview of the records, either as real DOM text
-  // (non-canvas) or painted on a <canvas>. The two exist for A/B comparison: a
-  // content-based capture/masking engine can read the DOM version but not the canvas
-  // one (pixels, no DOM). Default is no preview at all.
-  // ════════════════════════════════════════════════════════════════════════════
   class RecordPreview {
     clear(host) { if (host) { host.innerHTML = ''; host.style.display = 'none'; } }
 
@@ -303,7 +240,6 @@
       host.appendChild(pre);
     }
 
-    // Visible canvas preview.
     renderCanvas(host, lines) {
       host.style.display = 'block';
       host.innerHTML = '';
@@ -312,8 +248,6 @@
       this._draw(canvas, lines, host.getBoundingClientRect().width || 760);
     }
 
-    // Canvas is rendered (drawn to a real 2D context) but its host stays hidden, so
-    // nothing shows on the page — a canvas render with no visible preview.
     renderCanvasHidden(host, lines) {
       host.innerHTML = '';
       host.style.display = 'none';
@@ -346,12 +280,6 @@
     }
   }
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // CanvasDialog — the confirm dialog itself, drawn entirely on a <canvas> (title, file
-  // box, buttons are all ctx.fillText/fillRect, no DOM). Buttons are handled by
-  // hit-testing canvas click coordinates. This mimics a Canvas-based application's UI:
-  // the masking engine has no DOM to read, so the dialog's contents can't be masked.
-  // ════════════════════════════════════════════════════════════════════════════
   class CanvasDialog {
     constructor({ onConfirm }) {
       this.onConfirm = onConfirm || (() => {});
@@ -450,12 +378,6 @@
     }
   }
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // CanvasApp — the WHOLE page rendered as one full-viewport <canvas> (like a real
-  // Canvas-based application). Header, record list and the Download button are all
-  // painted pixels; the button is hit-tested. Nothing here is DOM, so a content-based
-  // capture/masking engine has no tree to read — the entire screen is opaque to it.
-  // ════════════════════════════════════════════════════════════════════════════
   class CanvasApp {
     constructor({ records, onDownload }) {
       this.getRecords = records;
@@ -552,9 +474,6 @@
     }
   }
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // UploadedFile / FileUploader — local file selection (never sent to the server).
-  // ════════════════════════════════════════════════════════════════════════════
   class UploadedFile {
     constructor(file) {
       this.file = file;
@@ -613,14 +532,6 @@
     count()  { return this.files.length; }
   }
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // BrowserIdentity — what a page can tell about the browser it runs in.
-  //
-  // The common "open in Chrome" redirect pattern keys off navigator.userAgentData.brands,
-  // which is exactly where a Chromium-based secure browser differs from Google Chrome:
-  // the UA string still says Chrome/<n>, but "Google Chrome" is missing from brands, so
-  // such sniffing code decides "not Chrome" and fires a google-chrome: navigation.
-  // ════════════════════════════════════════════════════════════════════════════
   class BrowserIdentity {
     brands() {
       const uad = navigator.userAgentData;
@@ -646,12 +557,6 @@
     }
   }
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // LaunchProbe — after a scheme navigation, watch for the side effects that mean an
-  // external handler actually took over: the page loses focus, or goes hidden. Nothing
-  // firing inside the window means the browser dropped the navigation silently — either
-  // no app is registered for the scheme, or it was blocked without a prompt.
-  // ════════════════════════════════════════════════════════════════════════════
   class LaunchProbe {
     constructor(windowMs = 1500) { this.windowMs = windowMs; }
 
@@ -682,19 +587,12 @@
     }
   }
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // ExternalAppLauncher — navigate to a non-http(s) scheme so the browser enters its
-  // external-protocol handling path. Each trigger differs in how the navigation is
-  // initiated, which is what decides whether the browser shows its "Open <app>?" dialog
-  // or drops the attempt silently (user activation, iframe origin, repeat throttling).
-  // ════════════════════════════════════════════════════════════════════════════
   class ExternalAppLauncher {
     constructor({ log, probe }) {
       this.log = log;
-      this.probe = probe || (() => {});     // probe(tag) — no-op when probing is off
+      this.probe = probe || (() => {});
     }
 
-    // scheme + shape → the exact string handed to the navigation.
     buildUrl({ scheme, shape, target }) {
       const s = String(scheme || '').trim().replace(/:+$/, '').replace(/\/+$/, '') || 'google-chrome';
       const strip = (u) => String(u || '').replace(/^[a-z0-9+.-]+:\/\//i, '');
@@ -702,21 +600,13 @@
       if (shape === 'slashes') return `${s}://`;
       if (shape === 'current') return `${s}://${strip(location.href)}`;
       if (shape === 'custom')  return `${s}://${strip(target)}`;
-      return `${s}:`;                        // bare scheme — what the field logs showed
+      return `${s}:`;
     }
 
-    // A scheme nobody has seen before. Two things key off the exact scheme string: the
-    // browser's remembered "always allow <origin> to open this" decision, which is stored per
-    // (origin, scheme) pair and silences the prompt once set, and console-side de-duplication
-    // of identical events. A fresh scheme per attempt sidesteps both, so every attempt is
-    // judged from scratch and lands in the event log as its own row.
     uniqueScheme(base) {
       return `${String(base || 'pretzel-lab').replace(/:+$/, '')}-${this._token()}`;
     }
 
-    // Same scheme, new URL: appended after the colon for an opaque scheme-only URL, as a path
-    // segment otherwise. Keeps a scheme that really has a registered handler — the only kind
-    // that can raise a dialog — while still making every attempt a distinct event.
     withPathToken(url) {
       const t = `lab-${this._token()}`;
       if (/:$/.test(url))   return `${url}${t}`;
@@ -726,8 +616,6 @@
 
     _token() { return Math.random().toString(36).slice(2, 7); }
 
-    // Fire `times` attempts, `interval` ms apart. `uniq` decides whether each attempt reuses
-    // the prebuilt URL, gets a path token, or gets a brand-new scheme.
     launch({ method, url, delay, times, interval, uniq, scheme, shape, target }) {
       const n = Math.max(1, parseInt(times, 10) || 1);
       const gap = Math.max(0, parseInt(interval, 10) || 0);
@@ -800,9 +688,6 @@
       }
     }
 
-    // The customer event, field for field: a bare `google-chrome:` with no `//`, no host, no
-    // path. Forced here rather than read off the form, because picking any URL shape other than
-    // "scheme only" produces `google-chrome://…` and no longer matches what is being reproduced.
     customerRepro(probe) {
       const url = this.buildUrl({ scheme: 'google-chrome', shape: 'bare' });
       this.log.launch(`customer repro — ${url}`);
@@ -812,8 +697,6 @@
       this.attempt('gesture', url, 0, ' customer', probe);
     }
 
-    // Walk the repro matrix, one case at a time, far enough apart that each case's verdict is
-    // unambiguously its own. Every case is a real in-handler navigation.
     repro(cases, { intervalMs = 3000, probe } = {}) {
       cases.forEach((c, i) => {
         setTimeout(() => {
@@ -831,9 +714,6 @@
         'match each console row to a case by its scheme, then compare the Action column');
     }
 
-    // Which app answers a scheme is the OS's call, not the page's — so the only way to find
-    // the scheme a given browser/app owns is to try them and watch for a reaction. Walks the
-    // candidates one at a time, spaced so each probe window closes before the next attempt.
     scan(candidates, { intervalMs = 2500, probe } = {}) {
       candidates.forEach((cand, i) => {
         setTimeout(() => {
@@ -846,7 +726,6 @@
         'a "handler most likely opened" verdict names the scheme that owns the app');
     }
 
-    // The browser-sniffing redirect: "not Chrome by brands → bounce through google-chrome:".
     chromeRedirect(identity) {
       const names = identity.brandNames();
       this.log.launch(`chrome-redirect pattern — brands = [${names.join(' | ') || 'unavailable'}]`);
@@ -879,9 +758,6 @@
     }
   }
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // LaboratoryPage — controller.
-  // ════════════════════════════════════════════════════════════════════════════
   class LaboratoryPage {
     constructor(root = document) {
       this.$ = (id) => root.getElementById(id);
@@ -929,7 +805,6 @@
       this.activity.info('Laboratory ready');
     }
 
-    // ── External app launch (custom scheme navigation) ──
     _initExternalLaunch() {
       const ids = ['exScheme', 'exCustom', 'exPath', 'exTarget',
                    'exTrigger', 'exDelay', 'exRepeat', 'exInterval'];
@@ -945,7 +820,6 @@
         probe: (tag) => this.launchProbe.watch(tag, (verdict) => this.activity.info(verdict)),
       }));
       this.$('exScanBtn')?.addEventListener('click', () => this.launcher.scan(CANDIDATE_SCHEMES, {
-        // The scan is the one place probing is not optional — the verdict IS the result.
         probe: (tag) => this.launchProbe.watch(tag, (verdict) => this.activity.info(verdict)),
       }));
       this.$('exOnLoad')?.addEventListener('change', () => this._persistAutoLaunch());
@@ -955,8 +829,6 @@
       this._restoreAutoLaunch();
     }
 
-    // Enable the free-text fields only for the options that use them, and keep the
-    // "Navigation target" preview showing exactly what will be navigated to.
     _syncLaunchForm() {
       const custom = this.$('exCustom');
       const target = this.$('exTarget');
@@ -1006,15 +878,13 @@
       this.activity.info(`browser identity — brands: [${this.identity.brandNames().join(' | ') || 'unavailable'}]`);
     }
 
-    // "Fire on every page load" — a site script that runs per navigation is what turns one
-    // launch into a stream of events minutes apart, so the config survives a reload.
     _persistAutoLaunch() {
       try {
         if (this.$('exOnLoad')?.checked)
           localStorage.setItem(AUTO_LAUNCH_KEY, JSON.stringify(this._launchConfig()));
         else
           localStorage.removeItem(AUTO_LAUNCH_KEY);
-      } catch (e) { /* storage disabled — the checkbox then applies to this load only */ }
+      } catch (e) {  }
     }
 
     _restoreAutoLaunch() {
@@ -1038,7 +908,6 @@
       if (this.$('exInterval')) this.$('exInterval').value = cfg.interval ?? 0;
       this._syncLaunchForm();
 
-      // Page-load fire: no user gesture is involved at all, whatever the chosen trigger.
       const url = this.launcher.buildUrl(cfg);
       setTimeout(() => {
         this.activity.launch(`page-load auto fire (no user gesture) — ${url}`);
@@ -1046,14 +915,13 @@
       }, AUTO_LAUNCH_DELAY_MS);
     }
 
-    // ── Download: canvas render → client-side PDF (no dialog) ──
     _onDownload() {
       const name  = (this.$('dlName')?.value || 'pretzel-sample.pdf').trim() || 'pretzel-sample.pdf';
       const count = parseInt(this.$('dlSize')?.value || '200', 10) || 200;
       const meta = { name, count };
       if (this.$('dlCanvasDialog')?.checked) {
         this.activity.info(`canvas dialog opened — ${name} (${count.toLocaleString()} records)`);
-        this.canvasDialog.open(meta);          // dialog rendered on <canvas>; confirm → download
+        this.canvasDialog.open(meta);
       } else {
         this._performDownload(meta);
       }
@@ -1067,7 +935,6 @@
           ? [title, 'PII included', '', ...LAB_RECORDS]
           : this.pdfGenerator.records(meta.count, title);
 
-        // Optional on-page preview (none | dom | canvas).
         const render = this.$('dlRender')?.value || 'none';
         const host = this.$('dlPreview');
         if (host) {
@@ -1079,16 +946,16 @@
 
         const format = this.$('dlFormat')?.value || 'text';
         const blob = format === 'canvas'
-          ? this.canvasPdf.generate(lines)          // canvas → JPEG → image PDF (pixels)
-          : this.pdfGenerator.build(lines);         // hand-built text PDF (selectable text)
+          ? this.canvasPdf.generate(lines)
+          : this.pdfGenerator.build(lines);
         const kind = format === 'canvas' ? 'canvas image PDF (rasterized)' : 'text PDF';
 
         const fname = /\.pdf$/i.test(meta.name)
           ? meta.name : meta.name.replace(/\.[^./\\]+$/, '') + '.pdf';
 
         const via = this.$('dlVia')?.value || 'blob';
-        if (via === 'data') this.downloader.saveDataUrl(blob, fname); // data: URL
-        else                this.downloader.saveBlob(blob, fname);    // blob: URL
+        if (via === 'data') this.downloader.saveDataUrl(blob, fname);
+        else                this.downloader.saveBlob(blob, fname);
         const bytes = blob.size;
 
         const ms = (performance.now() - t0).toFixed(1);
@@ -1100,7 +967,6 @@
       }
     }
 
-    // ── Upload ──
     _onFilesAdded(added) {
       added.forEach(f => this.activity.up(`${f.name} — ${f.describe()}`));
       this._renderFileList();
@@ -1147,7 +1013,6 @@
     }
   }
 
-  // ── Boot ────────────────────────────────────────────────────────────────────
   function boot() { new LaboratoryPage(document).init(); }
 
   if (document.readyState === 'loading')

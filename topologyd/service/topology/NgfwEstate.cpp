@@ -28,7 +28,6 @@ bool isStandby(const json& device)
            str(device["ha"], "state") == "passive";
 }
 
-// "10.10.192.1/24" as its network, and 0 for anything that is not an IPv4 address with a prefix.
 std::uint64_t networkOf(const std::string& address)
 {
     unsigned a = 0, b = 0, c = 0, d = 0, prefix = 0;
@@ -44,8 +43,6 @@ bool isFabric(const std::string& kind)
     return kind == "service_connection" || kind == "remote_network";
 }
 
-// Every plain IPv4 string in a tenant's egress document. Its nesting differs by service type, and
-// all of it is address space that tenant publishes.
 void collectAddresses(const json& node, const std::string& tenant, std::unordered_map<std::string, std::string>& out)
 {
     if (node.is_string())
@@ -66,7 +63,6 @@ void collectAddresses(const json& node, const std::string& tenant, std::unordere
 std::unordered_map<std::string, AddressOwner> addressOwners(const json& devices)
 {
     std::unordered_map<std::string, AddressOwner> owners;
-    // Both members of an HA pair hold the same addresses; the one carrying the traffic answers for them.
     for (const bool standby : {false, true})
         for (const auto& d : devices)
         {
@@ -76,8 +72,6 @@ std::unordered_map<std::string, AddressOwner> addressOwners(const json& devices)
                 for (const auto& a : i.value("addresses", json::array()))
                 {
                     const std::string ip = a.is_string() ? host(a.get<std::string>()) : std::string();
-                    // First interface to claim an address keeps it. A duplicate across two firewalls is
-                    // a misconfiguration in the estate, not something to resolve by picking the later one.
                     if (!ip.empty())
                         owners.emplace(ip, AddressOwner{str(d, "oid"), str(d, "name"), str(i, "name")});
                 }
@@ -90,7 +84,7 @@ void resolvePeers(json& model)
     json& links = model["ngfw"]["links"];
     const auto owners = addressOwners(model["ngfw"]["devices"]);
 
-    std::unordered_map<std::string, std::string> fabric;   // published address -> tenant name
+    std::unordered_map<std::string, std::string> fabric;
     for (const auto& t : model["sase"]["tenants"])
         if (t.contains("egress"))
             collectAddresses(t["egress"], str(t, "name"), fabric);
@@ -128,7 +122,7 @@ void resolvePeers(json& model)
         {
             const std::string device = str(c, "linked_device");
             if (device.empty() || onServiceConnection.count(device))
-                continue;   // the firewall's own IKE gateway already names this attachment
+                continue;
             links.push_back({{"device", device},
                              {"device_name", str(c, "linked_device_name")},
                              {"site", str(t, "site")},
@@ -148,7 +142,7 @@ void resolvePeers(json& model)
 
 void pairHa(json& devices)
 {
-    std::unordered_map<std::string, std::string> byMgmt;   // management address -> device oid
+    std::unordered_map<std::string, std::string> byMgmt;
     for (const auto& d : devices)
     {
         byMgmt.emplace(host(str(d, "target")), str(d, "oid"));
@@ -169,16 +163,6 @@ void pairHa(json& devices)
     }
 }
 
-// Each firewall reports its own end and knows the other only by address. Behind a NAT it knows the
-// wrong address, so the far end is recognised by any two things that agree:
-//
-//   each dials the other's address                                      certain, no NAT
-//   one dials the other's address, and the other expects that identity  NAT, with IKE identities
-//   one dials the other's address, and both tunnel interfaces share a   NAT, numbered tunnels
-//   subnet
-//
-// One agreement alone is not enough to say two reports are the same tunnel. When the peer address is
-// plainly another firewall's, the tunnel is still drawn to it, with nothing known of that end.
 void pairTunnels(json& ngfw)
 {
     json& links = ngfw["links"];
@@ -186,7 +170,7 @@ void pairTunnels(json& ngfw)
 
     std::set<std::string> standby;
     std::unordered_map<std::string, std::string> nameOf;
-    std::unordered_map<std::string, std::uint64_t> network;   // device + tunnel interface -> its subnet
+    std::unordered_map<std::string, std::uint64_t> network;
     for (const auto& d : ngfw["devices"])
     {
         const std::string oid = str(d, "oid");
@@ -293,17 +277,6 @@ void pairTunnels(json& ngfw)
     }
 }
 
-// Which end is the hub, decided from the links rather than declared by an operator. Two real
-// deployments have to be told apart and they are mirror images:
-//
-//   sase_hub   every firewall has its own Service Connection to the same tenant. The fabric is
-//              the centre and the firewalls are spokes around it — the common Prisma design.
-//   ngfw_hub   one firewall holds the connections and the others reach the fabric through it.
-//              That firewall is the centre; it is a classic hub-and-spoke with an on-prem core.
-//
-// The test is where the fan-out is. Count firewalls per tenant, and connections per firewall: a
-// tenant reached by several firewalls is a hub tenant; a firewall holding several tenants'
-// connections while its siblings hold none is a hub firewall. Neither, and it is flat.
 json shapeOf(const json& ngfw)
 {
     std::unordered_map<std::string, std::set<std::string>> devicesPerTenant;
@@ -343,6 +316,27 @@ json shapeOf(const json& ngfw)
 
 void fitWithin(json& model, std::size_t maxBytes)
 {
+    const auto cut = [](json& block, std::size_t keep)
+    {
+        if (!block.is_object() || !block.contains("list") || block["list"].size() <= keep)
+            return;
+        json& list = block["list"];
+        list.erase(list.begin() + static_cast<json::difference_type>(keep), list.end());
+        block["cut"] = true;
+    };
+    for (const std::size_t keep : {800u, 400u, 150u, 0u})
+    {
+        if (model.dump().size() <= maxBytes)
+            return;
+        for (auto& d : model["ngfw"]["devices"])
+        {
+            if (d.contains("security"))
+                cut(d["security"], keep);
+            if (d.contains("routing") && d["routing"].contains("routes"))
+                for (auto& r : d["routing"]["routes"])
+                    cut(r, keep / 4);
+        }
+    }
     for (const std::size_t keep : {200u, 100u, 50u, 20u, 5u})
     {
         if (model.dump().size() <= maxBytes)

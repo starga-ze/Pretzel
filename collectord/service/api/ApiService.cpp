@@ -28,9 +28,6 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// A name/value pair list off one endpoint object — query parameters, or a SASE request's headers.
-// `owner` is a parameter rather than a capture so the call site says which object is being read.
 void readNameValuePairs(const nlohmann::json& owner, const char* key, std::vector<ApiParam>& out)
 {
     const auto it = owner.find(key);
@@ -73,7 +70,6 @@ void ApiService::loadProfiles(const nlohmann::json& cfg)
             continue;
 
         AuthProfile profile;
-        // `uuid`/`id` = legacy keys, from before the single-identity merge.
         profile.oid = p.value("oid", p.value("uuid", p.value("id", std::string())));
         profile.name = p.value("name", std::string());
         profile.vendor = p.value("vendor", std::string());
@@ -87,7 +83,7 @@ void ApiService::loadProfiles(const nlohmann::json& cfg)
 
         if (profile.oid.empty())
         {
-            LOG_WARN("skipping auth profile without oid (name={})", profile.name);
+            LOG_WARN("API auth profile ignored: config entry has no oid (name={})", profile.name);
             continue;
         }
 
@@ -108,25 +104,19 @@ void ApiService::loadEndpoints(const nlohmann::json& cfg)
 
 
         ApiEndpoint endpoint;
-        endpoint.oid = e.value("oid", e.value("uuid", std::string()));   // `uuid` = legacy key
+        endpoint.oid = e.value("oid", e.value("uuid", std::string()));
         endpoint.name = e.value("name", std::string());
         endpoint.path = e.value("path", std::string());
         readNameValuePairs(e, "params", endpoint.params);
 
-        // Absent on every endpoint written before SASE support, which were all NGFW.
         endpoint.vendor = (e.value("device_type", std::string("ngfw")) == "sase") ? ApiVendor::Sase : ApiVendor::Ngfw;
 
-        // `subtype` replaced the old `api_type` (ngfw) / `product` (first SASE cut) pair; both are
-        // still read so an endpoint committed before the merge keeps working without a migration.
         const std::string subtype = e.value(
             "subtype", endpoint.vendor == ApiVendor::Sase ? e.value("product", std::string("ztna"))
                                                           : e.value("api_type", std::string()));
 
         if (endpoint.vendor == ApiVendor::Sase)
         {
-            // The products served today. What separates them — host, path layout, required headers —
-            // the endpoint already carries, so the subtype does not change how the call is built;
-            // what it still does is refuse a product nobody has built the rest of.
             if (subtype == "ztna")
                 endpoint.subtype = ApiSubtype::Ztna;
             else if (subtype == "scm")
@@ -135,18 +125,8 @@ void ApiService::loadEndpoints(const nlohmann::json& cfg)
                 endpoint.subtype = ApiSubtype::Pab;
             else
             {
-                // Refused rather than defaulted: silently collecting one product's endpoint as
-                // though it were another would send a request nobody asked for.
-                //
-                // This list has to stay in step with mgmtd's SettingsValidation, which decides what
-                // may be committed in the first place. When it did not, the failure was quiet in the
-                // worst way: the console accepted the endpoint, the connector referenced it, and the
-                // only symptom was a once-per-interval "collection skipped — unknown endpoint" —
-                // because the endpoint had been dropped HERE, at config load, long before the
-                // connector ever looked for it. The log that would have explained it is a single
-                // line at daemon start, already scrolled away by the time anyone goes looking.
-                LOG_WARN("skipping SASE endpoint for a subtype that is not implemented yet (name={}, subtype={})",
-                         endpoint.name, subtype);
+                LOG_WARN("API endpoint ignored: SASE subtype is not supported yet (name={}, subtype={})", endpoint.name,
+                         subtype);
                 continue;
             }
 
@@ -155,27 +135,25 @@ void ApiService::loadEndpoints(const nlohmann::json& cfg)
 
             if (endpoint.host.empty())
             {
-                LOG_WARN("skipping SASE endpoint without a host (name={})", endpoint.name);
+                LOG_WARN("API endpoint ignored: SASE endpoint has no host (name={})", endpoint.name);
                 continue;
             }
         }
         else
         {
-            // The REST path is the one that carries a version, so it is also the one that says
-            // which API this is. Stated explicitly when present, derived otherwise.
             const bool xml = subtype.empty() ? endpoint.path.rfind("/restapi/", 0) != 0 : subtype == "xml";
             endpoint.subtype = xml ? ApiSubtype::Xml : ApiSubtype::Rest;
         }
 
         if (endpoint.oid.empty())
         {
-            LOG_WARN("skipping endpoint without oid (name={})", endpoint.name);
+            LOG_WARN("API endpoint ignored: config entry has no oid (name={})", endpoint.name);
             continue;
         }
 
         if (endpoint.path.empty() || endpoint.path.front() != '/')
         {
-            LOG_WARN("skipping endpoint with invalid path (name={}, path={})", endpoint.name, endpoint.path);
+            LOG_WARN("API endpoint ignored: path is invalid (name={}, path={})", endpoint.name, endpoint.path);
             continue;
         }
 
@@ -195,16 +173,13 @@ void ApiService::loadConnectors(const nlohmann::json& cfg)
             continue;
 
         ApiConnector connector;
-        connector.oid = c.value("oid", c.value("uuid", std::string()));   // `uuid` = legacy key
+        connector.oid = c.value("oid", c.value("uuid", std::string()));
         connector.name = c.value("name", std::string());
         connector.objectOid = c.value("object", std::string());
         connector.authProfileOid = c.value("auth_profile", std::string());
-        // Each item is one endpoint on its own schedule. `endpoint`/`params`/`poll_interval_sec`
-        // at the connector level is the pre-policy shape, when a connector meant a single call;
-        // such a connector is refused rather than half-read, so a stalled collection is visible.
         if (c.contains("endpoint") || c.contains("params"))
         {
-            LOG_WARN("connector still has the single-endpoint shape — rebuild it as a list of "
+            LOG_WARN("Connector ignored: it still uses the legacy single-endpoint shape — rebuild it with a list of "
                      "collected endpoints (name={})",
                      connector.name);
             continue;
@@ -225,14 +200,13 @@ void ApiService::loadConnectors(const nlohmann::json& cfg)
 
                 if (item.endpointOid.empty())
                 {
-                    LOG_WARN("skipping collection item without an endpoint (connector={})", connector.name);
+                    LOG_WARN("Connector collection item ignored: no endpoint selected (connector={})", connector.name);
                     continue;
                 }
 
                 if (item.pollIntervalSec < 1)
                 {
-                    LOG_WARN("collection item has a non-positive interval, using 60s "
-                             "(connector={}, endpoint={})",
+                    LOG_WARN("Connector collection interval is not positive; using 60s (connector={}, endpoint={})",
                              connector.name, item.endpointOid);
                     item.pollIntervalSec = 60;
                 }
@@ -243,30 +217,27 @@ void ApiService::loadConnectors(const nlohmann::json& cfg)
 
         if (connector.oid.empty() || connector.objectOid.empty() || connector.authProfileOid.empty())
         {
-            LOG_WARN("skipping connector without oid/object/auth_profile (name={})", connector.name);
+            LOG_WARN("Connector ignored: oid, object or auth profile is missing (name={})", connector.name);
             continue;
         }
 
         if (!findProfile(connector.authProfileOid))
         {
-            LOG_WARN("connector references unknown auth profile (name={}, auth_profile={})", connector.name,
+            LOG_WARN("Connector ignored: auth profile does not exist (name={}, auth_profile={})", connector.name,
                      connector.authProfileOid);
         }
 
         if (connector.items.empty())
         {
-            LOG_WARN("connector collects nothing — no endpoints listed (name={})", connector.name);
+            LOG_WARN("Connector collects nothing: no endpoints listed (name={})", connector.name);
         }
 
-        // Warned about, not dropped: mgmtd refuses to commit a dangling reference, so reaching
-        // this means the config was edited outside the UI. Keeping the connector visible beats
-        // making it disappear; the collector skips the item it cannot resolve.
         for (const auto& item : connector.items)
         {
             if (!findEndpoint(item.endpointOid))
             {
-                LOG_WARN("connector references unknown endpoint (name={}, endpoint={})", connector.name,
-                         item.endpointOid);
+                LOG_WARN("Connector collection item ignored: endpoint does not exist (connector={}, endpoint={})",
+                         connector.name, item.endpointOid);
             }
         }
 
@@ -282,12 +253,11 @@ void ApiService::start()
 
     const auto& cfg = apiConfig();
 
-    // Order matters: connectors resolve their endpoint and auth-profile references as they load.
     loadProfiles(cfg);
     loadEndpoints(cfg);
     loadConnectors(cfg);
 
-    LOG_INFO("api service started (auth_profiles={}, endpoints={}, connectors={})", m_profiles.size(),
+    LOG_INFO("API service config loaded (auth_profiles={}, endpoints={}, connectors={})", m_profiles.size(),
              m_endpoints.size(), m_connectors.size());
 }
 
@@ -326,10 +296,6 @@ const std::vector<ApiConnector>& ApiService::connectors() const
     return m_connectors;
 }
 
-// ── Issued-key cache ──────────────────────────────────────────────────────────────────────
-
-// collectord consumes only the issued keys (to authenticate collection calls); keygen, credential
-// re-issue and the connector test all moved to probed, which owns the credential lifecycle.
 void ApiService::handleEvent(CollectordServiceManager& serviceManager, const ApiEvent& event)
 {
     route(serviceManager, event);
@@ -344,7 +310,7 @@ void ApiService::handleAction(CollectordServiceManager& serviceManager, const Ap
         break;
 
     default:
-        LOG_DEBUG("unhandled api action (type={})", static_cast<std::uint32_t>(action.type()));
+        LOG_DEBUG("API action ignored: unhandled type (type={})", static_cast<std::uint32_t>(action.type()));
         break;
     }
 }
@@ -356,18 +322,12 @@ void ApiService::route(CollectordServiceManager& sm, const ApiEvent& event)
 
     switch (event.type())
     {
-    // Connector tests: decode the payload, then hand straight to the owning controller. The service
-    // stays out of the operation itself — no mode branch, no orchestration.
     case ApiEventType::RunKeygenTest:
         if (decodeTest(event, seqNo, input))
             m_credentialController.runKeygenTest(*this, sm, seqNo, input);
         break;
 
     case ApiEventType::RunEndpointTest:
-        // The one branch that decides everything downstream. An endpoint carries the device type it
-        // was written for, and the two vendors share no part of building a call — host, trust model,
-        // auth header and error vocabulary all differ — so they are two controllers rather than one
-        // with a switch inside every step.
         if (decodeTest(event, seqNo, input))
         {
             if (input.value("device_type", std::string("ngfw")) == "sase")
@@ -397,8 +357,6 @@ void ApiService::route(CollectordServiceManager& sm, const ApiEvent& event)
             m_credentialController.storeCredential(*this, sm, seqNo, input);
         break;
 
-    // The AI model refresh and the key it waits on. The controller holds the pairing, so the
-    // service does no more here than it does for the tests above.
     case ApiEventType::RefreshAiModels:
         if (decodeTest(event, seqNo, input))
             m_aiModelController.refresh(sm, seqNo, input);
@@ -409,9 +367,6 @@ void ApiService::route(CollectordServiceManager& sm, const ApiEvent& event)
             m_aiModelController.receiveKey(sm, seqNo, input);
         break;
 
-    // The same controller as the SASE endpoint test, because it is the same call shape — one
-    // published path on a Palo Alto cloud host with this tenant's bearer. What differs is the
-    // method and that this one is allowed to change something.
     case ApiEventType::RunSaseCall:
         if (decodeTest(event, seqNo, input))
             m_saseController.runCall(*this, sm, seqNo, input);
@@ -423,7 +378,6 @@ void ApiService::route(CollectordServiceManager& sm, const ApiEvent& event)
                                          input.value("endpoint", std::string()));
         break;
 
-    // Repo + scheduling: these stay in the service (shared key cache; when-to-run timing).
     case ApiEventType::ReceiveKeyState:
         handleKeyState(sm, event);
         break;
@@ -437,7 +391,7 @@ void ApiService::route(CollectordServiceManager& sm, const ApiEvent& event)
         break;
 
     default:
-        LOG_DEBUG("unrouted api event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_DEBUG("API event ignored: no route for type (type={})", static_cast<std::uint32_t>(event.type()));
         break;
     }
 }
@@ -446,7 +400,6 @@ std::unique_ptr<CollectordEvent> ApiService::schedule(std::chrono::steady_clock:
 {
     using namespace std::chrono;
 
-    // One-shot setup: fetch issued keys and arm periodic collection, once the IPC client is live.
     if (!m_setupDone)
     {
         m_setupDone = true;
@@ -454,8 +407,6 @@ std::unique_ptr<CollectordEvent> ApiService::schedule(std::chrono::steady_clock:
                                       static_cast<std::uint32_t>(ApiEventType::Setup));
     }
 
-    // Recurring housekeeping. Coarsely gated here (>=1s); the probe and auto-refresh keep their own
-    // real intervals, so this only bounds how often the queue sees a RunPeriodic.
     if (m_lastPeriodicAt.time_since_epoch().count() == 0 || now - m_lastPeriodicAt >= seconds(1))
     {
         m_lastPeriodicAt = now;
@@ -466,14 +417,12 @@ std::unique_ptr<CollectordEvent> ApiService::schedule(std::chrono::steady_clock:
     return nullptr;
 }
 
-// ── Event handlers ───────────────────────────────────────────────────────────────────────────
-
 bool ApiService::decodeTest(const ApiEvent& event, std::uint32_t& seqNo, json& input) const
 {
     const pz::ipc::IpcMessage* msg = event.message();
     if (!msg || msg->getPayload().empty())
     {
-        LOG_WARN("empty connector-test request — dropping");
+        LOG_WARN("Connector test dropped: request carries no payload");
         return false;
     }
     seqNo = msg->getSeqNo();
@@ -485,7 +434,7 @@ bool ApiService::decodeTest(const ApiEvent& event, std::uint32_t& seqNo, json& i
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("failed to parse connector-test payload (error={})", e.what());
+        LOG_WARN("Connector test dropped: payload is not valid JSON (error={})", e.what());
         return false;
     }
 }
@@ -496,7 +445,7 @@ void ApiService::handleKeyState(CollectordServiceManager& sm, const ApiEvent& ev
     const pz::ipc::IpcMessage* msg = event.message();
     if (!msg || msg->getPayload().empty())
     {
-        LOG_WARN("empty ApiCredentialStateResponse — dropping");
+        LOG_WARN("API credential state dropped: response carries no payload");
         return;
     }
     const auto& body = msg->getPayload();
@@ -506,20 +455,13 @@ void ApiService::handleKeyState(CollectordServiceManager& sm, const ApiEvent& ev
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("failed to parse ApiCredentialStateResponse (error={})", e.what());
+        LOG_WARN("API credential state dropped: payload is not valid JSON (error={})", e.what());
     }
 }
 
 void ApiService::handleSetup(CollectordServiceManager& sm, const ApiEvent& event)
 {
     (void)event;
-    // Fetch the issued keys (outbound IPC returned as an action), then arm periodic collection.
-    //
-    // Both halves of this race are handled in ConnectorController, not here: the first poll is armed
-    // at kInitialDelay (3s) rather than a full interval, so a commit — which restarts this daemon —
-    // produces a sample within seconds instead of after the operator's poll_interval_sec; and a poll
-    // that finds no key yet re-arms at kKeyWaitMin..Max (2–30s) rather than at the interval, so
-    // losing the race to engined's key response costs seconds rather than the whole period.
     sm.postAction(std::make_unique<ApiAction>(ApiActionType::RequestKeys));
     m_connectorController.start(sm, *this);
 }
@@ -528,14 +470,13 @@ void ApiService::handleRunPeriodic(CollectordServiceManager& sm, const ApiEvent&
 {
     (void)event;
     const auto now = std::chrono::steady_clock::now();
-    // SASE control-plane health probe + credential auto-refresh; each self-gates its real interval.
     m_statusController.tick(now, *this, sm);
     autoRefreshTick(sm, now);
 }
 
 void ApiService::requestKeys(CollectordServiceManager& serviceManager)
 {
-    LOG_DEBUG("requesting issued api keys from engined");
+    LOG_DEBUG("API credentials requested from engined");
     auto msg = std::make_unique<pz::ipc::IpcMessage>();
     msg->setSrc(pz::ipc::IpcDaemon::Collectord);
     msg->setDst(pz::ipc::IpcDaemon::Engined);
@@ -564,9 +505,6 @@ void ApiService::cacheKeys(const json& payload)
         if (oid.empty())
             continue;
 
-        // The issued key authenticates collection calls (and the SASE health probe, keyed by device
-        // oid). A blob that will not open is a real condition, not a parse error: credentials.key was
-        // replaced or lost. Say how many rather than which, so no oid/key pairing reaches a log.
         const std::string sealed = k.value("key_enc", std::string());
         if (!sealed.empty())
         {
@@ -576,8 +514,6 @@ void ApiService::cacheKeys(const json& payload)
                 ++failed;
         }
 
-        // The durable account credential, for auto-refresh re-issue (owned by collectord since the
-        // keygen/credential lifecycle moved here from probed).
         const std::string idEnc = k.value("id_enc", std::string());
         const std::string pwEnc = k.value("pw_enc", std::string());
         if (!idEnc.empty() && !pwEnc.empty())
@@ -594,13 +530,13 @@ void ApiService::cacheKeys(const json& payload)
 
     if (failed)
     {
-        LOG_WARN("api keys received (usable={}, unreadable={}) — credentials.key may have changed; "
-                 "re-run the key generation for those profiles",
-                 m_issuedKeys.size(), failed);
+        LOG_WARN("API credentials partly unreadable: {} could not be decrypted — credentials.key may have changed; "
+                 "re-run key generation for those auth profiles (usable={})",
+                 failed, m_issuedKeys.size());
     }
     else
     {
-        LOG_INFO("api keys received (usable={})", m_issuedKeys.size());
+        LOG_DEBUG("API credentials loaded from engined (usable={})", m_issuedKeys.size());
     }
 }
 
@@ -627,17 +563,11 @@ void ApiService::rememberCredential(const std::string& oid, std::string id, std:
     m_credentials[oid] = IssuedCredential{std::move(id), std::move(pw)};
 }
 
-// Re-issue key/token for auto-refresh credentials whose interval has elapsed. Reuses the exact
-// issuance path a manual keygen test takes (CredentialController::runKeygenTest) with a headless ticket (seqNo 0), so there is
-// one code path for both. The account credential is opened from the cache engined fed us, and the
-// bound device's target/type/fingerprint come from the running config.
 void ApiService::autoRefreshTick(CollectordServiceManager& sm, std::chrono::steady_clock::time_point now)
 {
     using namespace std::chrono;
 
     const auto& site = pz::config::Config::section(pz::config::scope::kPretzel, "site");
-    // A profile's device may be either kind, so both arrays are searched below; tag device_type
-    // (dropped from config) back on so the keygen path can tell them apart.
     json devices = json::array();
     for (const char* key : {"ngfw_devices", "sase_devices"})
     {
@@ -660,8 +590,6 @@ void ApiService::autoRefreshTick(CollectordServiceManager& sm, std::chrono::stea
         if (it != m_lastRefresh.end() && now - it->second < interval)
             continue;
 
-        // The re-issue needs the account credential; if it has not been cached yet (engined's
-        // response still in flight), leave the timer unset so the next tick retries promptly.
         const IssuedCredential* cred = credentialFor(p.oid);
         if (!cred)
             continue;
@@ -682,7 +610,7 @@ void ApiService::autoRefreshTick(CollectordServiceManager& sm, std::chrono::stea
         }
         if (target.empty())
         {
-            m_lastRefresh[p.oid] = now;   // misconfigured (no device/target) — retry next interval
+            m_lastRefresh[p.oid] = now;
             continue;
         }
 
@@ -698,8 +626,8 @@ void ApiService::autoRefreshTick(CollectordServiceManager& sm, std::chrono::stea
             {"secrets", {{"username", cred->id}, {"password", cred->pw}}},
         };
 
-        LOG_INFO("auto-refresh re-issuing credential (oid={}, type={}, interval_min={})", p.oid, deviceType,
-                 p.refreshIntervalMin);
+        LOG_DEBUG("Credential auto-refresh: re-issuing (oid={}, type={}, interval_min={})", p.oid, deviceType,
+                  p.refreshIntervalMin);
         m_credentialController.runKeygenTest(*this, sm, 0, input);
     }
 }

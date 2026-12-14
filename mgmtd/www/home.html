@@ -5,14 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pretzel</title>
   <link rel="stylesheet" href="css/main.css" />
-  <!-- Pre-paint: stamp the theme (and the collapsed rail) on <html> before the first frame, so the
-       page never flashes the wrong palette on its way to the right one. -->
   <script>try{var t=localStorage.getItem('theme');if(t!=='dark'&&t!=='light')t=(window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';document.documentElement.setAttribute('data-theme',t);if(localStorage.getItem('sidebarCollapsed')==='true')document.documentElement.classList.add('sb-init-collapsed')}catch(e){}</script>
 </head>
 <body>
 <div class="app-shell" id="appShell">
 
-  <aside class="sidebar" id="sidebar"><!-- populated by core/nav.js --></aside>
+  <aside class="sidebar" id="sidebar"> </aside>
   <div class="sidebar-overlay" id="sidebarOverlay"></div>
   <div class="rail-toggle" id="railToggle">
     <button class="rail-toggle-btn" id="railToggleBtn" aria-label="Open sidebar">
@@ -23,10 +21,9 @@
   </div>
 
   <div class="content-wrap">
-    <header class="page-topbar" id="pageTopbar"><!-- populated by core/topbar.js --></header>
+    <header class="page-topbar" id="pageTopbar"> </header>
     <main class="content-body" id="contentBody">
 
-      <!-- Row 1: General Information — full width. Statistics strip + per-site device health. -->
       <div class="info-card" style="margin-bottom:14px">
         <div class="info-card-title">
           General Information <span class="info-hint" id="ovHint">&mdash;</span>
@@ -43,7 +40,6 @@
         </div>
       </div>
 
-      <!-- Row 2: System Status (daemon health). -->
       <div class="home-cols">
         <div class="info-card">
           <div class="info-card-title">System Status <span class="info-hint" id="daemonHint">&mdash;</span></div>
@@ -57,10 +53,6 @@
   </div>
 
 </div>
-<!-- Core, in dependency order: the session guard runs first because a page that renders
-     before it knows the session is valid has already shown the previous person's data; utils
-     before nav because nav draws on it; topbar after nav because the console's shape is nav's
-     to define; boot last, because boot is the only file that runs anything. -->
 <script src="js/core/session.js"></script>
 <script src="js/core/utils.js"></script>
 <script src="js/core/nav.js"></script>
@@ -68,7 +60,6 @@
 <script src="js/core/chrome.js"></script>
 <script src="js/core/boot.js"></script>
 <style>
-  /* Home dot helpers (legend + inline layer/status dots). */
   .gi-dot { display:inline-block; width:9px; height:9px; border-radius:50%; vertical-align:middle; margin-right:4px; }
   .gi-tbl { width:100%; border-collapse:collapse; font-size:13px; }
   .gi-tbl th { padding:6px 8px; color:var(--text-secondary,#666); font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; border-bottom:1px solid var(--border,#eee); }
@@ -76,7 +67,6 @@
   .gi-site-head td { padding:11px 8px 5px; color:var(--text-secondary,#666); font-size:12px; font-weight:600; }
   .gi-layer { display:inline-block; width:11px; height:11px; border-radius:50%; }
   .gi-status { display:inline-flex; align-items:center; gap:7px; font-weight:600; }
-  /* Four donut stat cards: sites / device types / status / credential. Arcs animate on data change. */
   #statRow { grid-template-columns:repeat(auto-fit,minmax(236px,1fr)); gap:14px; }
   .gi-scard { position:relative; display:flex; align-items:center; gap:16px; background:var(--surface);
     border:1px solid var(--border); border-radius:16px; padding:16px 18px; overflow:hidden;
@@ -100,8 +90,6 @@
   @keyframes giPulse { 0%{box-shadow:0 0 0 0 rgba(16,185,129,.5)} 70%{box-shadow:0 0 0 7px rgba(16,185,129,0)} 100%{box-shadow:0 0 0 0 rgba(16,185,129,0)} }
 </style>
 <script>
-  // Home dashboard. One refresh cycle drives the whole page: every 5s (and on the topbar Refresh
-  // button) it re-pulls config, device status and daemon health, then re-renders.
   (function () {
     var PAGE_REFRESH_MS = 5000;
 
@@ -115,17 +103,11 @@
     var hint = document.getElementById('daemonHint');
     var PIN = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>';
 
-    // Latest snapshot, refreshed each cycle; kept so a single failed fetch shows last-known data.
-    var siteData = null;   // config { sites, ngfw_devices, sase_devices } from /api/settings
-    var statusMap = null;  // device oid -> { reachable, credential, api } (each ok/fail/unknown)
-    var daemons = [];      // heartbeat roll-up from /health
+    var siteData = null;
+    var statusMap = null;
+    var daemons = [];
     var healthOk = false;
 
-    // ── Status model ────────────────────────────────────────────────────────────────────────
-    // Each device carries three dependency layers, each ok(active) / fail(inactive) / unknown(not
-    // configured). The layer names differ by device type; the checks are the same shape:
-    //   NGFW : Device (ICMP reachability) · Credential (API key) · API (collection call)
-    //   SASE : Infrastructure (Prisma egress-IP) · Credential (OAuth token) · API (collection call)
     function layerInfo(type) {
       return type === 'sase'
         ? { reach: 'Infrastructure — Prisma egress-IP', cred: 'Credential — OAuth token', api: 'API — collection call' }
@@ -148,11 +130,6 @@
       return '<span class="gi-layer" title="' + esc(label + ': ' + wordFor(state)) + '" style="background:' + colorFor(state) + '"></span>';
     }
 
-    // Common device Status. The API layer is still being built, so active is judged on the two
-    // implemented layers (reachable + credential); it joins here once collection status is wired.
-    //   active (green)         — reachable AND credential both active
-    //   inactive (red)         — either implemented layer is failing
-    //   not configured (gray)  — otherwise (nothing failing, but not fully set up yet)
     function commonStatus(s) {
       var r = s ? s.reachable : 'unknown';
       var c = s ? s.credential : 'unknown';
@@ -161,24 +138,18 @@
       return { word: 'not configured', state: 'unknown' };
     }
 
-    // ── Four donut stat cards (sites / device types / status / credential) ───────────────────
-    // Distinct-enough hues so adjacent site slices never blur together.
     var PALETTE = ['#6366f1', '#f59e0b', '#10b981', '#ec4899', '#0ea5e9', '#ef4444', '#a855f7', '#14b8a6'];
     var C_GREEN = 'var(--green)', C_RED = 'var(--red)', C_GRAY = 'var(--text-muted)';
 
-    // A mini donut. Arcs start collapsed (dasharray "0 C") and expand to data-dash on the next frame,
-    // so a change animates the ring drawing in; the centre number counts up (see playAnim). Segments
-    // are drawn with rounded caps and a small gap between them for a cleaner, segmented look; a lone
-    // full segment gets no gap so it reads as one continuous ring.
     function miniDonut(segs, centerVal, unit) {
       var R = 36, C = 2 * Math.PI * R, cx = 48, cy = 48, sw = 9, off = 0;
       var nz = segs.filter(function (s) { return s.value > 0; });
       var total = nz.reduce(function (a, s) { return a + s.value; }, 0);
-      var gap = nz.length > 1 ? sw : 0;   // circumference px between segments (≈ one stroke width)
+      var gap = nz.length > 1 ? sw : 0;
       var track = '<circle cx="' + cx + '" cy="' + cy + '" r="' + R + '" fill="none" stroke="var(--border,#eee)" stroke-width="' + sw + '" opacity="0.55"/>';
       var arcs = nz.map(function (s) {
         var seg = total ? (s.value / total) * C : 0;
-        var len = Math.max(0.6, seg - gap);   // keep a rounded cap visible even for a tiny slice
+        var len = Math.max(0.6, seg - gap);
         var a = '<circle class="gi-arc" cx="' + cx + '" cy="' + cy + '" r="' + R + '" fill="none" stroke="' + s.color +
                 '" stroke-width="' + sw + '" stroke-linecap="round" stroke-dasharray="0 ' + C.toFixed(2) + '" data-dash="' +
                 len.toFixed(2) + ' ' + (C - len).toFixed(2) + '" stroke-dashoffset="' + (-(off + gap / 2)).toFixed(2) +
@@ -196,15 +167,12 @@
              '<span class="gi-lg-nm">' + esc(name) + '</span><span class="gi-lg-v">' + val + '</span></div>';
     }
 
-    // `accent` tints the card's left edge and hover glow — the card's headline hue.
     function donutCard(title, segs, centerVal, unit, legend, accent) {
       return '<div class="gi-scard" style="--gi-accent:' + (accent || C_GREEN) + '">' + miniDonut(segs, centerVal, unit) +
              '<div class="gi-scard-body"><div class="gi-scard-title">' + esc(title) + '</div>' +
              '<div class="gi-scard-legend">' + legend + '</div></div></div>';
     }
 
-    // Count a <text data-to> up from 0, and expand every arc to its target — played only when the
-    // stat data actually changed (guarded below), so it reads as a live update, not a 5s flicker.
     function playAnim(root) {
       requestAnimationFrame(function () {
         root.querySelectorAll('.gi-arc').forEach(function (a) { a.style.strokeDasharray = a.getAttribute('data-dash'); });
@@ -221,7 +189,6 @@
 
     var lastStatSig = '';
     function renderStatCards(sites, devices, force) {
-      // Per-site groups (+ unassigned).
       var groups = sites.map(function (s, i) {
         return { name: s.name || 'unnamed', devs: devices.filter(function (d) { return (d.site || '') === oidOf(s); }),
                  color: PALETTE[i % PALETTE.length] };
@@ -232,8 +199,8 @@
       var ngfw = devices.filter(function (d) { return d.device_type !== 'sase'; }).length;
       var sase = devices.length - ngfw;
 
-      var active = 0, inactive = 0, notcfg = 0;   // common status roll-up
-      var credOk = 0, credBad = 0, credNone = 0;  // credential layer
+      var active = 0, inactive = 0, notcfg = 0;
+      var credOk = 0, credBad = 0, credNone = 0;
       devices.forEach(function (d) {
         var s = statusMap ? statusMap[oidOf(d)] : null;
         var st = commonStatus(s).state;
@@ -242,8 +209,6 @@
         if (c === 'ok') credOk++; else if (c === 'fail') credBad++; else credNone++;
       });
 
-      // Skip the rebuild (and its animation) unless something actually moved — but an explicit
-      // Refresh (or a fresh page load) forces a rebuild so the animation replays on demand.
       var sig = JSON.stringify([groups.map(function (g) { return [g.name, g.devs.length,
         g.devs.filter(function (d) { return d.device_type !== 'sase'; }).length]; }),
         ngfw, sase, active, inactive, notcfg, credOk, credBad, credNone]);
@@ -274,7 +239,6 @@
       playAnim(statRow);
     }
 
-    // ── Device table (grouped by site) ───────────────────────────────────────────────────────
     function devRow(d) {
       var s = statusMap ? statusMap[oidOf(d)] : null;
       var li = layerInfo(d.device_type);
@@ -322,7 +286,6 @@
       ovBody.innerHTML = '<table class="gi-tbl">' + head + '<tbody>' + body + '</tbody></table>';
     }
 
-    // ── System Status render (green active / red inactive) ──────────────────────────────
     function meta(status) {
       if (status === 'alive' || status === 'active') return { dot: 'dot-green', word: 'active', cls: 'st-active', active: true };
       return { dot: 'dot-red', word: 'inactive', cls: 'st-inactive' };
@@ -347,7 +310,7 @@
     }
 
     function renderStatus() {
-      if (!healthOk) { hint.textContent = 'unreachable'; return; }  // keep last-known rows on a blip
+      if (!healthOk) { hint.textContent = 'unreachable'; return; }
       if (!daemons.length) {
         list.innerHTML = '<div class="home-empty">No daemon data yet &mdash; waiting for the first heartbeat.</div>';
         hint.textContent = '—';
@@ -364,7 +327,6 @@
       hint.textContent = active + ' / ' + daemons.length + ' active';
     }
 
-    // ── Data fetches (each resolves quietly; a failure leaves the prior snapshot in place) ──
     function loadConfig() {
       return fetch('/api/settings', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
         .then(function (r) { if (r.status === 401) { location.href = '/'; return null; } return r.ok ? r.json() : Promise.reject(r.status); })
@@ -384,8 +346,6 @@
         .catch(function () { healthOk = false; });
     }
 
-    // One cycle: pull everything, then render once. The guard skips a tick if the previous is still
-    // in flight (slow network), so overlapping cycles never stack up.
     var busy = false;
     function refreshAll(force) {
       if (busy) return;
@@ -397,11 +357,8 @@
       });
     }
 
-    // First paint (and every browser reload) plays the animation; the 5s poll does not, so it reads
-    // as a live update rather than a flicker.
     refreshAll(true);
     setInterval(function () { refreshAll(false); }, PAGE_REFRESH_MS);
-    // The topbar Refresh button (id=refreshBtn) triggers a full refresh AND replays the animation.
     if (window.NMS && typeof window.NMS.onRefresh === 'function') window.NMS.onRefresh(function () { refreshAll(true); });
   })();
 </script>

@@ -24,15 +24,16 @@ bool IpcHandler::handleRecv(int fd, IpcConnection& conn, pz::io::Epoll& epoll)
         break;
 
     case IoResult::PeerClosed:
-        LOG_INFO("peer closed (fd={})", fd);
+        LOG_DEBUG("IPC peer closed the connection (fd={})", fd);
         return false;
 
     case IoResult::BufferFull:
-        LOG_WARN("rx buffer full, closing (fd={})", fd);
+        LOG_ERROR("IPC connection closed: rx buffer full, peer sent more than one buffer of unframed data (fd={})", fd);
         return false;
 
     case IoResult::Error:
-        LOG_ERROR("recv failed (fd={}, errno={})", fd, ioErrno);
+        LOG_ERROR("IPC connection closed: recv failed (fd={}, errno={}, error={})", fd, ioErrno,
+                  std::strerror(ioErrno));
         return false;
     }
 
@@ -49,7 +50,7 @@ bool IpcHandler::handleSend(int fd, IpcConnection& conn, pz::io::Epoll& epoll)
     case IoResult::Ok:
         if (!epoll.mod(fd, EPOLLIN | EPOLLRDHUP))
         {
-            LOG_ERROR("epoll mod remove EPOLLOUT failed (fd={})", fd);
+            LOG_ERROR("IPC connection closed: epoll disarm EPOLLOUT failed (fd={}, errno={})", fd, errno);
             return false;
         }
         return true;
@@ -57,21 +58,22 @@ bool IpcHandler::handleSend(int fd, IpcConnection& conn, pz::io::Epoll& epoll)
     case IoResult::WouldBlock:
         if (!epoll.mod(fd, EPOLLIN | EPOLLOUT | EPOLLRDHUP))
         {
-            LOG_ERROR("epoll mod keep EPOLLOUT failed (fd={})", fd);
+            LOG_ERROR("IPC connection closed: epoll re-arm EPOLLOUT failed (fd={}, errno={})", fd, errno);
             return false;
         }
         return true;
 
     case IoResult::PeerClosed:
-        LOG_INFO("peer closed while flushing (fd={})", fd);
+        LOG_DEBUG("IPC peer closed the connection during tx flush (fd={})", fd);
         return false;
 
     case IoResult::BufferFull:
-        LOG_ERROR("unexpected BufferFull during flush (fd={})", fd);
+        LOG_ERROR("IPC connection closed: unexpected BufferFull during tx flush (fd={})", fd);
         return false;
 
     case IoResult::Error:
-        LOG_ERROR("flushTx failed (fd={}, errno={})", fd, ioErrno);
+        LOG_ERROR("IPC connection closed: send failed (fd={}, errno={}, error={})", fd, ioErrno,
+                  std::strerror(ioErrno));
         return false;
     }
 
@@ -82,7 +84,7 @@ bool IpcHandler::drainRxFrames(int fd, IpcConnection& conn)
 {
     auto& rx = conn.rx();
 
-    LOG_TRACE("rx buffer state (fd={}, used={}/{}, used_pct={:.2f}, free={})", fd, rx.readable(), rx.capacity(),
+    LOG_TRACE("IPC rx buffer (fd={}, used={}/{}, used_pct={:.2f}, free={})", fd, rx.readable(), rx.capacity(),
               rx.capacity() > 0 ? (static_cast<double>(rx.readable()) * 100.0 / static_cast<double>(rx.capacity()))
                                 : 0.0,
               rx.writable());
@@ -95,7 +97,7 @@ bool IpcHandler::drainRxFrames(int fd, IpcConnection& conn)
         std::uint8_t headerBuf[sizeof(IpcWireHeader)]{};
         if (rx.peek(headerBuf, sizeof(headerBuf)) < sizeof(headerBuf))
         {
-            LOG_TRACE("incomplete header (fd={}, readable={}, header_len={})", fd, rx.readable(),
+            LOG_TRACE("IPC rx waiting for header (fd={}, readable={}, header_len={})", fd, rx.readable(),
                       sizeof(IpcWireHeader));
             return true;
         }
@@ -108,20 +110,22 @@ bool IpcHandler::drainRxFrames(int fd, IpcConnection& conn)
 
         if (peekRc == IpcPeekResult::InvalidFrame)
         {
-            LOG_ERROR("invalid frame header (fd={}, readable={})", fd, rx.readable());
+            LOG_ERROR("IPC connection closed: invalid frame header, stream is out of sync (fd={}, readable={})", fd,
+                      rx.readable());
             return false;
         }
 
         if (frameSize == 0 || frameSize > IPC_MAX_FRAME_SIZE)
         {
-            LOG_ERROR("invalid frame size (fd={}, frame_size={}, max_frame_size={})", fd, frameSize,
-                      IPC_MAX_FRAME_SIZE);
+            LOG_ERROR("IPC connection closed: frame size out of range (fd={}, frame_size={}, max_frame_size={})", fd,
+                      frameSize, IPC_MAX_FRAME_SIZE);
             return false;
         }
 
         if (rx.readable() < frameSize)
         {
-            LOG_TRACE("incomplete frame (fd={}, readable={}, frame_size={})", fd, rx.readable(), frameSize);
+            LOG_TRACE("IPC rx waiting for frame body (fd={}, readable={}, frame_size={})", fd, rx.readable(),
+                      frameSize);
             return true;
         }
 
@@ -129,11 +133,11 @@ bool IpcHandler::drainRxFrames(int fd, IpcConnection& conn)
         {
             IpcFrameView frame{rx.readPtr(), frameSize};
 
-            LOG_TRACE("frame ready (fd={}, frame_size={}, contiguous=true)", fd, frameSize);
+            LOG_TRACE("IPC rx frame ready (fd={}, frame_size={}, contiguous=true)", fd, frameSize);
 
             if (!ingress(fd, frame))
             {
-                LOG_ERROR("ingress failed (fd={}, frame_size={})", fd, frameSize);
+                LOG_ERROR("IPC connection closed: frame handling failed (fd={}, frame_size={})", fd, frameSize);
                 return false;
             }
         }
@@ -143,19 +147,20 @@ bool IpcHandler::drainRxFrames(int fd, IpcConnection& conn)
 
             if (rx.peek(frameBuf.data(), frameSize) < frameSize)
             {
-                LOG_ERROR("failed to peek wrapped frame (fd={}, readable={}, frame_size={})", fd, rx.readable(),
-                          frameSize);
+                LOG_ERROR(
+                    "IPC connection closed: wrapped frame could not be reassembled (fd={}, readable={}, frame_size={})",
+                    fd, rx.readable(), frameSize);
                 return false;
             }
 
             IpcFrameView frame{frameBuf.data(), frameBuf.size()};
 
-            LOG_TRACE("frame ready (fd={}, frame_size={}, contiguous=false, first_chunk={})", fd, frameSize,
+            LOG_TRACE("IPC rx frame ready (fd={}, frame_size={}, contiguous=false, first_chunk={})", fd, frameSize,
                       rx.readLen());
 
             if (!ingress(fd, frame))
             {
-                LOG_ERROR("ingress failed (fd={}, frame_size={})", fd, frameSize);
+                LOG_ERROR("IPC connection closed: frame handling failed (fd={}, frame_size={})", fd, frameSize);
                 return false;
             }
         }

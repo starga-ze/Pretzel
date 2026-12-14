@@ -108,24 +108,21 @@ void MgmtdServiceManager::startReload()
 {
     m_reloadStartedAt = std::chrono::steady_clock::now();
     m_reloadStatus.store(static_cast<int>(ReloadStatus::Reloading), std::memory_order_release);
-    LOG_INFO("reload started");
+    LOG_DEBUG("Config reload tracking started");
 }
 
 void MgmtdServiceManager::completeReload()
 {
     pz::config::Config::invalidateConfigCache();
     m_reloadStatus.store(static_cast<int>(ReloadStatus::Complete), std::memory_order_release);
-    LOG_INFO("reload complete (elapsed_ms={})", reloadElapsedMs());
+    LOG_DEBUG("Config reload confirmed by engined (elapsed_ms={})", reloadElapsedMs());
 }
 
 void MgmtdServiceManager::failReload()
 {
-    // The cache is invalidated on a failure too: engined committed the new running_config before it
-    // asked the fleet to converge, so what mgmtd holds is stale either way. What failed is the
-    // convergence, not the write.
     pz::config::Config::invalidateConfigCache();
     m_reloadStatus.store(static_cast<int>(ReloadStatus::Failed), std::memory_order_release);
-    LOG_ERROR("reload failed (elapsed_ms={})", reloadElapsedMs());
+    LOG_DEBUG("Config reload reported failed by engined (elapsed_ms={})", reloadElapsedMs());
 }
 
 MgmtdServiceManager::ReloadStatus MgmtdServiceManager::reloadStatus() const
@@ -143,7 +140,7 @@ std::int64_t MgmtdServiceManager::reloadElapsedMs() const
 
 void MgmtdServiceManager::setCommitQueue(std::string snapshotJson)
 {
-    LOG_DEBUG("CommitQueue Update ({})", snapshotJson);
+    LOG_TRACE("Commit queue snapshot updated: {}", snapshotJson);
     m_commitQueueSnapshot = std::move(snapshotJson);
 }
 
@@ -165,8 +162,6 @@ bool MgmtdServiceManager::topologyFresh(const std::string& siteOid, std::chrono:
     return it != m_topologyAt.end() && (std::chrono::steady_clock::now() - it->second) < within;
 }
 
-// An outstanding request expires: topologyd may have died mid-compose, and a site stuck "in flight"
-// forever would never be asked again.
 bool MgmtdServiceManager::topologyRequested(const std::string& siteOid) const
 {
     const auto it = m_topologyAsked.find(siteOid);
@@ -207,10 +202,6 @@ std::optional<std::string> MgmtdServiceManager::takeAiModelResult(std::uint32_t 
 
 void MgmtdServiceManager::setChatContext(std::uint32_t ticket, ChatContext ctx)
 {
-    // Bounded the same way the results are, and for the same reason: a browser that navigated away
-    // never comes back for its ticket, and a question nobody will ever see the answer to is worth
-    // nothing. Cleared wholesale rather than aged — the map is small and the alternative is a
-    // timestamp per entry to serve a case that costs one lost turn.
     m_chatContexts.put(ticket, std::move(ctx));
 }
 
@@ -221,8 +212,6 @@ std::optional<MgmtdServiceManager::ChatContext> MgmtdServiceManager::takeChatCon
 
 void MgmtdServiceManager::setChatResult(std::uint32_t ticket, std::string resultJson)
 {
-    // A browser that navigated away never drains its ticket, so the map is bounded the same way
-    // the test results are: an answer nobody came back for is worth nothing.
     m_chatResults.put(ticket, std::move(resultJson));
 }
 
@@ -231,7 +220,6 @@ std::optional<std::string> MgmtdServiceManager::takeChatResult(std::uint32_t tic
     auto out = m_chatResults.take(ticket);
     if (out)
     {
-        // The turn is over; whatever was accumulating for it is now dead weight.
         m_chatPartials.discard(ticket);
     }
     return out;
@@ -239,8 +227,6 @@ std::optional<std::string> MgmtdServiceManager::takeChatResult(std::uint32_t tic
 
 void MgmtdServiceManager::appendChatPartial(std::uint32_t ticket, const std::string& delta)
 {
-    // Bounded like the result map, and for the same reason — a browser that closed mid-answer
-    // leaves a partial nobody will ever poll for.
     m_chatPartials[ticket] += delta;
 }
 
@@ -252,8 +238,6 @@ std::string MgmtdServiceManager::chatPartial(std::uint32_t ticket) const
 
 void MgmtdServiceManager::setRetrievalResult(std::uint32_t ticket, std::string resultJson)
 {
-    // Bounded like the others: a page that navigated away mid-turn leaves its passages
-    // behind, and a retrieval nobody came back for is worth nothing.
     m_retrievalResults.put(ticket, std::move(resultJson));
 }
 
@@ -304,8 +288,6 @@ bool MgmtdServiceManager::beginCorpusRefresh()
         return false;
     }
     m_corpusRefreshing = true;
-    // Cleared rather than kept: the previous run's final message would otherwise be served to the
-    // first poll of this one, which reads as a refresh that finished before it started.
     m_corpusProgress.clear();
     return true;
 }
@@ -326,9 +308,6 @@ bool MgmtdServiceManager::beginBenchtestRun()
         return false;
     }
     m_benchtestRunning = true;
-    // Cleared for the same reason the corpus slot is: the previous run's final message would
-    // otherwise be served to the first poll of this one, which reads as a run that finished
-    // before it started.
     m_benchtestProgress.clear();
     m_benchtestCases.clear();
     return true;
@@ -348,8 +327,6 @@ void MgmtdServiceManager::queueBenchtestCase(std::string json)
     constexpr std::size_t kMaxQueued = 2000;
     if (m_benchtestCases.size() >= kMaxQueued)
     {
-        // Drop the oldest rather than the newest: a console that fell behind wants to catch up to
-        // where the run is now, not to read a transcript from ten minutes ago.
         m_benchtestCases.erase(m_benchtestCases.begin());
     }
     m_benchtestCases.push_back(std::move(json));

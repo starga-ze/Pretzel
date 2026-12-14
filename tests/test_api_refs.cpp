@@ -1,14 +1,3 @@
-// Covers pz::config::checkApiReferences — referential integrity inside collectord.service.api.
-//
-// A connector is almost entirely references: which object, which credential, which endpoint.
-// Endpoints are versioned by the vendor, so an estate accumulates several and connectors get
-// re-pointed between them; the failure this guards against is deleting the one still in use and
-// finding out weeks later that a collection quietly stopped.
-//
-// The rule must hold when a commit carries only ONE of the three arrays, which is the normal
-// case — the endpoints page publishes just `endpoints`. Callers assemble the effective section
-// first; these tests feed that assembled shape directly.
-
 #include "config/ApiRefs.h"
 
 #include <gtest/gtest.h>
@@ -39,8 +28,6 @@ json apiSection()
 
 }
 
-// ── The wired-up case ───────────────────────────────────────────────────────────────────
-
 TEST(ApiRefs, AcceptsASectionWhereEveryReferenceResolves)
 {
     std::string error = "untouched";
@@ -59,18 +46,14 @@ TEST(ApiRefs, AcceptsASectionWithNoConnectors)
 
 TEST(ApiRefs, AcceptsAnEmptyOrMalformedSectionRatherThanCrashing)
 {
-    // Reached during seeding, before anything has been published.
     std::string error;
     EXPECT_TRUE(checkApiReferences(json::object(), error));
     EXPECT_TRUE(checkApiReferences(json::array(), error));
     EXPECT_TRUE(checkApiReferences(json("not an object"), error));
 }
 
-// ── Deleting something still in use ─────────────────────────────────────────────────────
-
 TEST(ApiRefs, RejectsDeletingAnEndpointAConnectorStillUses)
 {
-    // What the endpoints page produces when the operator removes the only endpoint.
     json api = apiSection();
     api["endpoints"] = json::array();
 
@@ -91,8 +74,6 @@ TEST(ApiRefs, RejectsDeletingAnApiKeyAConnectorStillUses)
 
 TEST(ApiRefs, NamesTheConnectorThatIsBlocking)
 {
-    // Without the name the refusal is unactionable: the operator is on the endpoints page and
-    // cannot see which connector objected.
     json api = apiSection();
     api["endpoints"] = json::array();
 
@@ -122,8 +103,6 @@ TEST(ApiRefs, SaysWhatToDoAboutIt)
     EXPECT_NE(std::string::npos, error.find("remove that entry")) << error;
 }
 
-// ── Adding something that points nowhere ────────────────────────────────────────────────
-
 TEST(ApiRefs, RejectsAConnectorPointingAtAnUnknownEndpoint)
 {
     json api = apiSection();
@@ -142,12 +121,8 @@ TEST(ApiRefs, RejectsAConnectorPointingAtAnUnknownApiKey)
     EXPECT_FALSE(checkApiReferences(api, error));
 }
 
-// ── The upgrade this design exists for ──────────────────────────────────────────────────
-
 TEST(ApiRefs, AcceptsTwoEndpointVersionsCoexisting)
 {
-    // A mixed estate: some firewalls on 10.2, some moved to 11.0. Both endpoints stay published
-    // and connectors point at whichever applies — that is the whole point of the reference.
     json api = apiSection();
     api["endpoints"].push_back({{"oid", "ep-v11"},
                                 {"name", "Addresses v11.0"},
@@ -176,8 +151,6 @@ TEST(ApiRefs, AcceptsRePointingAConnectorToTheNewVersion)
 
 TEST(ApiRefs, RejectsRetiringTheOldVersionWhileAConnectorStillUsesIt)
 {
-    // The half-finished upgrade: the new endpoint was published and one connector moved, but
-    // the old endpoint is being deleted while another connector is still on it.
     json api = apiSection();
     api["endpoints"] = json::array({{{"oid", "ep-v11"},
                                      {"name", "Addresses v11.0"},
@@ -194,11 +167,8 @@ TEST(ApiRefs, RejectsRetiringTheOldVersionWhileAConnectorStillUsesIt)
         << "the connector still on the old endpoint should be the one named: " << error;
 }
 
-// ── A connector is a schedule over several endpoints ────────────────────────────────────
-
 TEST(ApiRefs, AcceptsAConnectorCollectingSeveralEndpoints)
 {
-    // The normal shape: one device, one credential, several things pulled at their own rates.
     json api = apiSection();
     api["endpoints"].push_back({{"oid", "ep-sysinfo"}, {"name", "System info"}, {"path", "/api/"}});
     api["connectors"][0]["items"] = json::array({
@@ -212,7 +182,6 @@ TEST(ApiRefs, AcceptsAConnectorCollectingSeveralEndpoints)
 
 TEST(ApiRefs, RejectsWhenOnlyOneOfSeveralItemsDangles)
 {
-    // The realistic deletion: a device collects four things and one endpoint is being removed.
     json api = apiSection();
     api["endpoints"].push_back({{"oid", "ep-sysinfo"}, {"name", "System info"}, {"path", "/api/"}});
     api["connectors"][0]["items"] = json::array({
@@ -228,7 +197,6 @@ TEST(ApiRefs, RejectsWhenOnlyOneOfSeveralItemsDangles)
 
 TEST(ApiRefs, AcceptsAConnectorThatCollectsNothingYet)
 {
-    // An empty schedule is useless but not inconsistent; collectord warns and collects nothing.
     json api = apiSection();
     api["connectors"][0]["items"] = json::array();
 
@@ -238,8 +206,6 @@ TEST(ApiRefs, AcceptsAConnectorThatCollectsNothingYet)
 
 TEST(ApiRefs, DisabledItemsAreStillCheckedForDanglingReferences)
 {
-    // A disabled entry is one the operator intends to re-enable; letting its endpoint be deleted
-    // would turn re-enabling it into a silent no-op later.
     json api = apiSection();
     api["connectors"][0]["items"] = json::array({{{"endpoint", "ep-gone"}, {"enabled", false}}});
 
@@ -247,12 +213,8 @@ TEST(ApiRefs, DisabledItemsAreStillCheckedForDanglingReferences)
     EXPECT_FALSE(checkApiReferences(api, error));
 }
 
-// ── Shapes that must not be mistaken for a valid reference ──────────────────────────────
-
 TEST(ApiRefs, IgnoresAConnectorWithNoReferencesSet)
 {
-    // A half-filled draft is the editor's problem, not this rule's; the field validators reject
-    // it separately. This must not report a dangling reference for an absent one.
     json api = apiSection();
     api["connectors"] = json::array({{{"oid", "conn-blank"}, {"name", "draft"}}});
 
@@ -272,10 +234,8 @@ TEST(ApiRefs, SkipsNonObjectEntries)
 
 TEST(ApiRefs, DoesNotMatchOnNameOrPathInsteadOfOid)
 {
-    // A reference resolves by oid only. Matching a display name would let a rename break the
-    // link silently, which is exactly what oids exist to prevent.
     json api = apiSection();
-    api["connectors"][0]["items"][0]["endpoint"] = "Addresses v10.2";   // the name, not the oid
+    api["connectors"][0]["items"][0]["endpoint"] = "Addresses v10.2";
 
     std::string error;
     EXPECT_FALSE(checkApiReferences(api, error));
@@ -283,7 +243,6 @@ TEST(ApiRefs, DoesNotMatchOnNameOrPathInsteadOfOid)
 
 TEST(ApiRefs, TreatsAMissingArrayAsEmptyRatherThanAsAWildcard)
 {
-    // If `endpoints` is absent entirely, a connector referencing one is still dangling.
     json api = apiSection();
     api.erase("endpoints");
 

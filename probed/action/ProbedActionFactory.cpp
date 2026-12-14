@@ -19,7 +19,7 @@ std::unique_ptr<ProbedAction> ProbedActionFactory::create(ProbedActionDomain dom
         return std::make_unique<IcmpAction>(static_cast<IcmpActionType>(type));
 
     default:
-        LOG_WARN("unhandled action domain (domain={})", static_cast<std::uint32_t>(domain));
+        LOG_WARN("Action dropped: no factory for domain (domain={})", static_cast<std::uint32_t>(domain));
         return nullptr;
     }
 }

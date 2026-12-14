@@ -21,9 +21,6 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// Every character is a digit, and there is at least one. The cast matters: std::isdigit takes an
-// int that must be representable as unsigned char, and passing a negative char is undefined.
 bool allDigits(const std::string& s)
 {
     if (s.empty())
@@ -38,8 +35,6 @@ bool allDigits(const std::string& s)
 
 const std::array<const char*, 7> kKnownDaemons = {"ipcd", "engined", "mgmtd", "authd", "probed", "collectord", "topologyd"};
 
-// A daemon this appliance actually runs. An unknown name is refused rather than returning an
-// empty result set, so a typo in a filter reads as a mistake and not as a quiet log.
 bool isKnownDaemon(const std::string& daemon)
 {
     for (const char* known : kKnownDaemons)
@@ -50,8 +45,6 @@ bool isKnownDaemon(const std::string& daemon)
     return false;
 }
 
-// Severity threshold: a level filter of "warn" returns warn and worse. Accepts a name or a raw digit;
-// returns -1 for "no filter" / unrecognised.
 int levelNameToNum(const std::string& s)
 {
     if (s.empty())
@@ -99,14 +92,6 @@ const char* levelNumToName(int n)
 
 }
 
-// GET /api/logs?daemon=&level=&q=&before=<oid>&limit=
-//   daemon : restrict to one daemon (empty = all)
-//   level  : severity threshold — this level and worse (name or digit; empty = all)
-//   q      : case-insensitive substring match on the message
-//   before : keyset cursor — return rows strictly older than this oid (empty = newest)
-//   limit  : page size, 1..500 (default 100)
-// Rows come back newest-first with a next_cursor for the following page — all filtering and paging is
-// done in postgres, so the client just renders.
 void LogsController::list(MgmtdServiceManager& sm, const pz::http::HttpRequest& req, pz::http::HttpResponse& resp)
 {
     (void)sm;
@@ -117,7 +102,7 @@ void LogsController::list(MgmtdServiceManager& sm, const pz::http::HttpRequest& 
         return fill(resp, 400, json{{"error", "unknown daemon"}}.dump());
 
     const int levelNum = levelNameToNum(queryParam(target, "level"));
-    const std::string q = queryParam(target, "q");   // queryParam decodes
+    const std::string q = queryParam(target, "q");
     const std::string before = queryParam(target, "before");
 
     int limit = 100;
@@ -136,13 +121,9 @@ void LogsController::list(MgmtdServiceManager& sm, const pz::http::HttpRequest& 
         limit = std::clamp(limit, 1, 500);
     }
 
-    // All predicates are optional and collapse to TRUE when their parameter is empty, so one prepared
-    // shape serves every filter combination.
     const auto rows = pz::db::Database::instance().queryRows(
         "SELECT oid, to_char(ts, 'YYYY-MM-DD HH24:MI:SS.MS'), daemon, level, coalesce(loc, ''), message "
         "FROM system_log "
-        // NULLIF guards the casts: an empty filter param would fail as ''::int / ''::bigint, so it is
-        // turned into NULL (never evaluated anyway once the '$n = '''' OR' short-circuits).
         "WHERE ($1 = '' OR daemon = $1) "
         "AND ($2 = '' OR level >= NULLIF($2, '')::int) "
         "AND ($3 = '' OR message ILIKE '%' || $3 || '%') "
@@ -173,7 +154,6 @@ void LogsController::list(MgmtdServiceManager& sm, const pz::http::HttpRequest& 
 
     json body;
     body["rows"] = std::move(arr);
-    // A full page implies more may follow; the cursor is the oldest oid returned.
     if (!rows.empty() && static_cast<int>(rows.size()) == limit)
         body["next_cursor"] = rows.back()[0];
     else

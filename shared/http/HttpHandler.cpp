@@ -31,7 +31,7 @@ void HttpHandler::ingress(HttpRequest request, SessionId id)
 {
     if (!m_rxRouter)
     {
-        LOG_ERROR("rx router is not initialized");
+        LOG_ERROR("HTTP request rejected with 503: rx router is not wired (session_id={})", id);
         egress(HttpResponse{503, "application/json; charset=utf-8", R"({"error":"unavailable"})"}, id);
         return;
     }
@@ -44,7 +44,7 @@ void HttpHandler::egress(HttpResponse response, SessionId id)
     auto it = m_sessions.find(id);
     if (it == m_sessions.end())
     {
-        LOG_TRACE("egress: session already gone (id={})", id);
+        LOG_TRACE("HTTP response dropped: session already closed (session_id={})", id);
         return;
     }
 

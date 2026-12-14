@@ -36,9 +36,6 @@ WWW_SRC = os.path.join(ROOT_DIR, "mgmtd", "www")
 NAME = "pretzel-package"
 
 
-# test-* are development executables with no reason to reach production. pz-pgadmin is excluded
-# too: start.py generates it per host with paths baked in, so shipping one would freeze the
-# wrong paths.
 def _wanted_binary(name):
     return name.startswith("pz-") and not name.startswith("test-")
 
@@ -95,9 +92,6 @@ def _stale_warning(names):
             for f in files:
                 if f.endswith((".cpp", ".h", ".proto")):
                     newest_src = max(newest_src, os.path.getmtime(os.path.join(root, f)))
-    # Compare against the newest binary. Comparing against the oldest would warn every time one
-    # module was rebuilt on its own, because the untouched binaries are older — and a warning
-    # that fires every time is one that gets ignored on the day it is real.
     newest_bin = max(os.path.getmtime(os.path.join(BUILD_BIN_DIR, n)) for n in names)
     if newest_src > newest_bin:
         d = datetime.datetime.fromtimestamp(newest_src).strftime("%m-%d %H:%M")
@@ -124,19 +118,16 @@ def run():
 
     print(f"[*] Building {NAME} — {_os_id()} / {os.uname().machine}")
 
-    # 1. binaries
     bindir = os.path.join(stage, "bin")
     os.makedirs(bindir)
     for n in names:
         shutil.copy2(os.path.join(BUILD_BIN_DIR, n), os.path.join(bindir, n))
-    # The core-dump handler is a repository script, not a build output.
     ch = os.path.join(SCRIPT_BIN_DIR, "pz-core-handler")
     if os.path.isfile(ch):
         shutil.copy2(ch, os.path.join(bindir, "pz-core-handler"))
         names = names + ["pz-core-handler"]
     print(f"  added: bin/  ({len(names)} binaries)")
 
-    # 2. web console
     if os.path.isdir(WWW_SRC):
         dst = os.path.join(stage, "share", "mgmtd", "www")
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -145,19 +136,16 @@ def run():
         cnt = sum(len(f) for _, _, f in os.walk(dst))
         print(f"  added: share/mgmtd/www/  ({cnt} files)")
 
-    # 3. systemd units
     if os.path.isdir(SERVICE_SRC):
         dst = os.path.join(stage, "service")
         shutil.copytree(SERVICE_SRC, dst,
                         ignore=lambda d, ns: [n for n in ns if _skip(n)])
         print(f"  added: service/  ({len(os.listdir(dst))} units)")
 
-    # 4. installer
     installer = os.path.join(stage, NAME)
     shutil.copy2(os.path.join(SCRIPT_DIR, "installer.py"), installer)
     os.chmod(installer, 0o755)
 
-    # 5. checksums
     files = {}
     for root, dirs, fnames in os.walk(stage):
         dirs[:] = [d for d in dirs if not _skip(d)]

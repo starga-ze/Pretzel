@@ -21,13 +21,11 @@ namespace pz::mgmtd
 
 namespace
 {
-
-// grpc_connectivity_state, as the two values this file compares against.
+constexpr int kStateIdle = 0;
 constexpr int kStateConnecting = 1;
 constexpr int kStateReady = 2;
 constexpr int kStateTransientFailure = 3;
 
-// grpc_connectivity_state as a name, for the connection log.
 const char* stateName(int s)
 {
     switch (s)
@@ -57,9 +55,6 @@ std::string jsonEscape(const std::string& raw)
     return escaped;
 }
 
-// A call whose stream never reached the server's answer (the process is down, the connection
-// dropped) still has to resolve whatever the browser is waiting on — so synthesize the document
-// shape that call's controller already knows how to read.
 std::string unreachableDoc(GrpcCmd cmd, const std::string& reason)
 {
     const std::string escaped = jsonEscape(reason);
@@ -70,36 +65,17 @@ std::string unreachableDoc(GrpcCmd cmd, const std::string& reason)
     return R"({"error":")" + escaped + R"("})";
 }
 
-// How much answer text is worth waking the main loop for. The browser polls every 400ms, so a
-// finer batch is invisible to it and costs a queue entry, a JSON document and a lock apiece.
 constexpr std::size_t kDeltaBatchChars = 24;
 
 }
 
-// Three concurrency stories live in here, and they are separate on purpose:
-//
-//   the worker pool   N threads draining `tasks`, one unary call each. Bounded, because a call
-//                     that blocks must not stop the others.
-//   the stream        its own thread. A tech-doc refresh runs for the better part of an hour and
-//                     letting it occupy a worker would starve the turns the console is waiting on.
-//   the channel watch one thread doing nothing but logging connectivity transitions, so a
-//                     pretzel-ai restart is visible from this side without a call being made.
-//
-// They meet in exactly two places — `tasks` on the way in and `done` on the way out — and each of
-// those is a small guarded queue below rather than a mutex and a container side by side in this
-// struct. That is what makes it possible to say what any one lock protects.
 struct GrpcClientHandler::Impl
 {
-    // target is copied for the log line before it is moved into the client.
     explicit Impl(std::string t) : target(t), client(std::move(t)) {}
 
     std::string target;
     GrpcClient client;
 
-    // ── In: the main loop hands work to the pool ────────────────────────────────────────────
-    // `stopping` lives here because it is what the workers wait on beside the queue being
-    // non-empty; a shutdown flag kept elsewhere would be a second thing to reason about at the
-    // same wait.
     struct TaskQueue
     {
         std::mutex mutex;
@@ -116,7 +92,6 @@ struct GrpcClientHandler::Impl
             cv.notify_one();
         }
 
-        // False once there is nothing left to do and the handler is going away.
         bool pop(GrpcMessage& out)
         {
             std::unique_lock<std::mutex> lock(mutex);
@@ -129,7 +104,6 @@ struct GrpcClientHandler::Impl
         }
     } tasks;
 
-    // ── Out: the pool hands answers back to the main loop ───────────────────────────────────
     struct ResultQueue
     {
         std::mutex mutex;
@@ -147,9 +121,6 @@ struct GrpcClientHandler::Impl
             return items.empty();
         }
 
-        // Swapped out under the lock so the caller can deliver without holding it: delivery posts
-        // events on the main loop, and holding this across it would serialise the workers against
-        // the loop for no reason.
         std::deque<std::tuple<GrpcCmd, std::uint32_t, std::string>> take()
         {
             std::deque<std::tuple<GrpcCmd, std::uint32_t, std::string>> out;
@@ -159,15 +130,8 @@ struct GrpcClientHandler::Impl
         }
     } done;
 
-    // Where a drained answer goes. Injected rather than called directly so this transport knows
-    // nothing about the ServiceManager — and, more to the point, so every write to that manager
-    // happens inside an event handler on the main loop rather than on a worker thread. It is the
-    // seam that keeps the manager single-threaded.
     ResultSink sink;
 
-    // Raised by the channel watch when it sees the connection come back, lowered by poll() on
-    // the main loop. An atomic and not a queue entry: what matters is that a reconnect happened
-    // since the last tick, not how many times.
     ReconnectSink reconnectSink;
     std::atomic<bool> reconnected{false};
 
@@ -176,10 +140,6 @@ struct GrpcClientHandler::Impl
     std::thread streamThread;
     std::atomic<bool> streaming{false};
 
-    // Chat deltas waiting to be reported. Only runChat and flushDeltas touch it, and only from the
-    // one worker running that turn — a member rather than a local because the callback that fills
-    // it and the function that drains it are now two named functions instead of two closures over
-    // the same stack slot.
     std::string m_deltaBatch;
 
     void report(GrpcCmd cmd, std::uint32_t ticket, std::string json)
@@ -187,21 +147,6 @@ struct GrpcClientHandler::Impl
         done.push(cmd, ticket, std::move(json));
     }
 
-    // One turn through the chat engine.
-    //
-    // Deltas are reported as they arrive so the poll can show the answer being written. They are
-    // NOT forwarded one per chunk: pretzel-ai re-streams word by word, and a queue entry (plus a
-    // JSON document, plus a lock) per word would cost more than the answer. Batched to roughly a
-    // poll interval's worth instead — the browser reads every 400ms, so anything finer is
-    // invisible to it and pure overhead.
-    //
-    // Note what this is and is not. The gateway call itself is deliberately non-streaming: the
-    // response-side guardrail has to see the whole answer to rule on it. So the text arriving here
-    // has already been scanned and cleared, and this streams a decided answer rather than raw
-    // tokens. A turn the guardrail blocks produces no deltas at all, which is the correct
-    // behaviour — a blocked answer must never appear on screen even briefly.
-    // Deltas are batched before they are reported, so a turn does not become one event per token.
-    // `force` is the end of the stream, where whatever is left goes out however short it is.
     void flushDeltas(std::uint32_t ticket, bool force)
     {
         if (m_deltaBatch.empty() || (!force && m_deltaBatch.size() < kDeltaBatchChars))
@@ -215,8 +160,6 @@ struct GrpcClientHandler::Impl
     {
         m_deltaBatch.clear();
 
-        // The one lambda left here, and it has to be one: client.chat takes a callback and this is
-        // the body of it. It does nothing but hand the delta to the member function above.
         const std::uint32_t ticket = task.ticket;
         auto onDelta = [this, ticket](const std::string& delta)
         {
@@ -231,9 +174,6 @@ struct GrpcClientHandler::Impl
         return std::move(outcome.resultJson);
     }
 
-    // The only answer here that is a file rather than a document. It still travels the ticket path
-    // as JSON — the controller unwraps it and serves the bytes — because a second delivery
-    // mechanism for one call would be a transport with two shapes.
     std::string runBenchtestExport(const GrpcMessage& task, std::string& error)
     {
         auto out = client.benchtestExport(task.datasetId);
@@ -243,10 +183,6 @@ struct GrpcClientHandler::Impl
                               {"error", out.error}}.dump();
     }
 
-    // Which call each command is, and nothing else. Every line is one command and one client
-    // method, so the whole contract with pretzel-ai reads top to bottom — the two that need more
-    // than a line are named above rather than expanded inline, which is what used to bury the
-    // thirteen that do not.
     std::string invoke(const GrpcMessage& task, std::string& error)
     {
         switch (task.cmd)
@@ -305,38 +241,27 @@ struct GrpcClientHandler::Impl
         std::string error;
         std::string json = invoke(task, error);
 
-        // Reaching pretzel-ai at all (even to be told the call failed) is routine; not reaching it
-        // is the connection-level event worth a warning.
         if (json.empty())
         {
-            LOG_WARN("pretzel-ai {} unreachable (ticket={}): {}", grpcCmdToStr(task.cmd),
-                     task.ticket, error.empty() ? "no result" : error);
+            LOG_WARN("pretzel-ai unreachable; request answered with an error (rpc={}, ticket={}, error={})",
+                     grpcCmdToStr(task.cmd), task.ticket, error.empty() ? "no result" : error);
             json = unreachableDoc(task.cmd,
                                   error.empty() ? "pretzel-ai returned no result" : error);
         }
         else if (!error.empty())
         {
-            // Answered, and the answer was "no". Distinct from unreachable above and it has to be
-            // said out loud: for every other command the refusal reaches a browser holding a screen
-            // open on it, but ApplyConfig answers to nobody — so a refused push used to leave this
-            // side logging "answered, 37 bytes" while the service went on running the previous
-            // configuration. The appliance looked converged and was not.
-            LOG_WARN("pretzel-ai {} refused (ticket={}): {}", grpcCmdToStr(task.cmd), task.ticket,
-                     error);
+            LOG_WARN("pretzel-ai refused the request (rpc={}, ticket={}, error={})", grpcCmdToStr(task.cmd),
+                     task.ticket, error);
         }
         else
         {
-            LOG_TRACE("pretzel-ai {} answered (ticket={}, {} bytes)", grpcCmdToStr(task.cmd),
-                      task.ticket, json.size());
+            LOG_TRACE("pretzel-ai answered (rpc={}, ticket={}, bytes={})", grpcCmdToStr(task.cmd), task.ticket,
+                      json.size());
         }
 
         report(task.cmd, task.ticket, std::move(json));
     }
 
-    // The stream thread's entry point. Same reasoning as run() above: an exception that leaves a
-    // std::thread's function is std::terminate. The card in the browser is holding a window open
-    // on this stream and has to be told it ended, which the guard below does by hand — nothing
-    // downstream will do it once the generator has stopped yielding.
     void runStreamGuarded(GrpcMessage task)
     {
         const GrpcCmd cmd = task.cmd;
@@ -347,36 +272,30 @@ struct GrpcClientHandler::Impl
         }
         catch (const std::exception& ex)
         {
-            LOG_ERROR("pretzel-ai stream threw (ticket={}): {}", ticket, ex.what());
+            LOG_ERROR("pretzel-ai stream aborted by exception; run reported as failed (ticket={}, error={})", ticket,
+                      ex.what());
             report(cmd, ticket, unreachableDoc(cmd, ex.what()));
         }
         catch (...)
         {
-            LOG_ERROR("pretzel-ai stream threw a non-standard exception (ticket={})", ticket);
+            LOG_ERROR("pretzel-ai stream aborted by non-standard exception; run reported as failed (ticket={})",
+                      ticket);
             report(cmd, ticket, unreachableDoc(cmd, "an unknown error"));
         }
     }
 
-    // One progress message from a stream: noted if it is the final one, logged, and reported.
-    //
-    // The serializer puts a space after the colon ("final": true), so a pattern without one never
-    // matches and every completed stream reported itself as one that died.
     void reportStreamProgress(const GrpcMessage& task, const char* what, bool& sawFinal, const std::string& json)
     {
         const auto finalKey = json.find("\"final\"");
         if (finalKey != std::string::npos && json.find("true", finalKey) != std::string::npos)
             sawFinal = true;
 
-        LOG_DEBUG("{} progress: {}", what, json.substr(0, 160));
+        LOG_TRACE("pretzel-ai {} progress: {}", what, json.substr(0, 160));
         report(task.cmd, task.ticket, json);
     }
 
     void runStream(GrpcMessage task)
     {
-        // Cleared however this function leaves, not on the way past the last line. It is the flag
-        // that says a stream is in flight, and an exception on the normal path used to leave it
-        // set for the life of the process — after which every tech-doc refresh and every benchtest
-        // run was refused as "one is already running", with nothing running.
         struct ClearStreaming
         {
             std::atomic<bool>& flag;
@@ -387,8 +306,6 @@ struct GrpcClientHandler::Impl
         bool sawFinal = false;
         const char* what = task.cmd == GrpcCmd::BenchtestRun ? "benchtest run" : "tech-doc refresh";
 
-        // A one-line forward to the member below. The streaming call takes a callback, so something
-        // callable has to exist here; what it does lives in a named function with a signature.
         auto onProgress = [this, &task, &sawFinal, what](const std::string& json)
         { reportStreamProgress(task, what, sawFinal, json); };
 
@@ -399,25 +316,20 @@ struct GrpcClientHandler::Impl
         else
             client.refreshCorpus(task.message, task.dryRun, onProgress, error);
 
-        // Only synthesize a terminal message when the server never sent one; otherwise the
-        // server's own final message is the more accurate account of what happened.
         if (!sawFinal)
         {
-            // A cancelled stream also ends without a final message, but it is not a failure — the
-            // operator asked for it, and the pages already written stay written. Reported as its
-            // own stage so the card can say so instead of showing an error nobody caused.
             const bool cancelled = error.find("CANCELLED") != std::string::npos
                                    || error.find("Cancelled") != std::string::npos;
             if (cancelled)
             {
-                LOG_INFO("{} cancelled", what);
+                LOG_INFO("pretzel-ai {} cancelled by operator (ticket={})", what, task.ticket);
                 report(task.cmd, task.ticket,
                        R"({"stage":"cancelled","final":true})");
             }
             else
             {
-                LOG_WARN("{} ended without a final message: {}", what,
-                         error.empty() ? "stream closed" : error);
+                LOG_WARN("pretzel-ai {} ended without a final result; reported as failed (ticket={}, error={})", what,
+                         task.ticket, error.empty() ? "stream closed" : error);
                 report(task.cmd, task.ticket,
                        unreachableDoc(task.cmd,
                                       error.empty() ? "the stream closed" : error));
@@ -425,7 +337,7 @@ struct GrpcClientHandler::Impl
         }
         else
         {
-            LOG_INFO("{} finished", what);
+            LOG_INFO("pretzel-ai {} completed (ticket={})", what, task.ticket);
         }
     }
 
@@ -434,77 +346,60 @@ struct GrpcClientHandler::Impl
         GrpcMessage task;
         while (tasks.pop(task))
         {
-            // An exception that leaves a std::thread's function is std::terminate, so a malformed
-            // answer from pretzel-ai would take the whole management daemon with it — and this
-            // path builds JSON, which throws. Caught per task rather than around the loop: one
-            // unusable answer costs its own ticket and nothing else, and the worker stays in the
-            // pool. The caller is told the same thing it is told about an unreachable service,
-            // because from where it sits the two are the same: no usable answer arrived.
             try
             {
                 runUnary(task);
             }
             catch (const std::exception& ex)
             {
-                LOG_ERROR("pretzel-ai {} threw (ticket={}): {}", grpcCmdToStr(task.cmd),
-                          task.ticket, ex.what());
+                LOG_ERROR("pretzel-ai call aborted by exception; request answered with an error (rpc={}, ticket={}, "
+                          "error={})",
+                          grpcCmdToStr(task.cmd), task.ticket, ex.what());
                 report(task.cmd, task.ticket, unreachableDoc(task.cmd, ex.what()));
             }
             catch (...)
             {
-                LOG_ERROR("pretzel-ai {} threw a non-standard exception (ticket={})",
+                LOG_ERROR("pretzel-ai call aborted by non-standard exception (rpc={}, ticket={})",
                           grpcCmdToStr(task.cmd), task.ticket);
                 report(task.cmd, task.ticket, unreachableDoc(task.cmd, "an unknown error"));
             }
         }
     }
 
-    // Watches the gRPC channel and logs every connectivity transition — connect, drop, reconnect.
-    // This is what makes a pretzel-ai restart visible from the mgmtd side: READY -> TRANSIENT_
-    // FAILURE when it goes down, and back to READY when it returns, with no calls needed in between.
     void monitorLoop()
     {
-        int last = client.connectivityState(/*tryToConnect=*/true);
-        LOG_INFO("pretzel-ai gRPC channel ({}): {}", target, stateName(last));
+        int last = client.connectivityState( true);
+        LOG_INFO("pretzel-ai gRPC channel monitor started (target={}, state={})", target, stateName(last));
 
-        // Whether this connection has ever been up. The first READY is the handshake mgmtd's
-        // own startup push already covers; every later one is a peer that came back.
         bool sawReady = (last == kStateReady);
+        bool lostReported = false;
         while (!tasks.stopping.load())
         {
-            // Block up to 1s for a change, then re-check — the timeout also lets us notice stopping.
             client.waitForStateChange(last, 1000);
             if (tasks.stopping.load())
                 break;
 
-            // Asking to connect, not merely asking. A channel with no traffic goes IDLE and stays
-            // there: it does not notice the peer restart, does not transition, and this loop sees
-            // nothing — which made the watch stop watching exactly when it mattered, because a
-            // peer that restarts during a quiet spell is the case this exists for.
-            //
-            // The cost is one loopback connection held open. The benefit is that the channel is
-            // already up when a turn arrives, and that a restarted peer is seen within a second
-            // rather than at the next call.
-            const int now = client.connectivityState(/*tryToConnect=*/true);
+            const int now = client.connectivityState( true);
             if (now == last)
                 continue;
 
-            LOG_INFO("pretzel-ai gRPC channel: {} -> {}", stateName(last), stateName(now));
+            if (now == kStateReady && (!sawReady || lostReported))
+            {
+                LOG_INFO("pretzel-ai gRPC channel connected (target={}, previous={})", target, stateName(last));
+                lostReported = false;
+            }
+            else if (last == kStateReady && now != kStateIdle)
+            {
+                LOG_WARN("pretzel-ai gRPC channel lost; assistant requests fail until it reconnects (target={}, "
+                         "state={})",
+                         target, stateName(now));
+                lostReported = true;
+            }
+            else
+            {
+                LOG_DEBUG("pretzel-ai gRPC channel state {} -> {}", stateName(last), stateName(now));
+            }
 
-            // Back after having been away. pretzel-ai holds its configuration in memory and
-            // caches it to disk, so a restarted one usually comes back on what it had — but a
-            // fresh install, or one whose cache was lost, comes back mute and nothing else would
-            // ever tell it otherwise. mgmtd pushes on its OWN lifecycle events, not on this
-            // peer's, so without this the assistant stays dead until an operator happens to
-            // commit something.
-            //
-            // Every return to READY, not only the ones from a failed state. A channel goes IDLE
-            // when nothing has used it for a while, so a peer that restarts during a quiet spell
-            // comes back as IDLE -> CONNECTING -> READY — which is the commonest case, and the
-            // one an earlier version of this condition excluded.
-            //
-            // Not the FIRST time: mgmtd's own start already pushes, and a second one a
-            // millisecond later says nothing new. Every one after that is a peer that went away.
             if (now == kStateReady)
             {
                 if (sawReady)
@@ -529,28 +424,26 @@ GrpcClientHandler::GrpcClientHandler(std::string target, std::size_t workers)
     m_impl->monitor = std::thread(
         [this]
         {
-            // Nothing here answers a caller, so a throw has nothing to report to — but it would
-            // still be std::terminate, and losing the daemon because a channel-state log line
-            // failed to format would be an absurd way to go. The watch stops; calls do not need it.
             try
             {
                 m_impl->monitorLoop();
             }
             catch (const std::exception& ex)
             {
-                LOG_ERROR("the pretzel-ai channel watch stopped: {}", ex.what());
+                LOG_ERROR("pretzel-ai channel monitor stopped; reconnect-triggered config pushes are disabled until "
+                          "mgmtd restarts (error={})",
+                          ex.what());
             }
             catch (...)
             {
-                LOG_ERROR("the pretzel-ai channel watch stopped on a non-standard exception");
+                LOG_ERROR("pretzel-ai channel monitor stopped on a non-standard exception; reconnect-triggered config "
+                          "pushes are disabled until mgmtd restarts");
             }
         });
 }
 
 GrpcClientHandler::~GrpcClientHandler()
 {
-    // The flag first, then the wake: a worker parked in pop() is waiting on the condition variable
-    // and would sleep through a notify that arrived before the flag it re-checks.
     m_impl->tasks.stopping.store(true);
     m_impl->tasks.cv.notify_all();
 
@@ -559,8 +452,6 @@ GrpcClientHandler::~GrpcClientHandler()
             t.join();
     if (m_impl->monitor.joinable())
         m_impl->monitor.join();
-    // Last, and not cancelled: a stream is a crawl someone started, and the pages it has written
-    // are written. It notices the flag on its next progress callback.
     if (m_impl->streamThread.joinable())
         m_impl->streamThread.join();
 }
@@ -577,62 +468,43 @@ void GrpcClientHandler::setReconnectSink(ReconnectSink sink)
 
 void GrpcClientHandler::egress(GrpcMessage message)
 {
-    // Cancel does not queue. Every other command waits its turn behind the worker pool, but a
-    // cancel that waited would be a cancel that arrives after the thing it was cancelling — and
-    // the operator pressed it because they want the crawl to stop now. It reaches the in-flight
-    // call's context directly (GrpcClient::cancel*), which is why it needs no thread of its own.
     if (message.cmd == GrpcCmd::CorpusCancel)
     {
-        LOG_INFO("cancelling the in-flight tech-doc refresh");
+        LOG_INFO("Tech-doc refresh cancellation sent to pretzel-ai");
         m_impl->client.cancelRefresh();
         return;
     }
     if (message.cmd == GrpcCmd::BenchtestCancel)
     {
-        LOG_INFO("cancelling the in-flight benchtest run");
+        LOG_INFO("Benchtest run cancellation sent to pretzel-ai");
         m_impl->client.cancelBenchtestRun();
         return;
     }
 
-    // A stream gets its own thread rather than a worker: one runs for the better part of an hour,
-    // and a pool of N would be a pool of N-1 for that long.
     if (grpcCmdStreams(message.cmd))
     {
-        // Whether a second refresh is allowed was already decided by the ServiceManager; this
-        // guard is only here so a bug there cannot leave two threads crawling at once.
         bool expected = false;
         if (!m_impl->streaming.compare_exchange_strong(expected, true))
         {
-            LOG_WARN("refusing a second {} while one is in flight", grpcCmdToStr(message.cmd));
+            LOG_DEBUG("pretzel-ai request refused locally: one is already running (rpc={})", grpcCmdToStr(message.cmd));
             m_impl->report(message.cmd, message.ticket,
                            unreachableDoc(message.cmd, "a refresh is already running"));
             return;
         }
-        // The previous stream's thread has finished its work but may not have been joined yet.
-        // Reached only after the CAS above succeeded, so it is never a join on a live stream.
         if (m_impl->streamThread.joinable())
             m_impl->streamThread.join();
-        // `&Impl::runStreamGuarded, m_impl.get(), std::move(message)` rather than a lambda that
-        // move-captures and is marked `mutable`. std::thread moves its arguments into the new
-        // thread itself, which is the same ownership transfer the capture was spelling out — and
-        // the `mutable` that made it compile said nothing about what it was for.
         m_impl->streamThread = std::thread(&Impl::runStreamGuarded, m_impl.get(), std::move(message));
         return;
     }
 
-    // Everything else is one unary call, and waits its turn.
     m_impl->tasks.push(std::move(message));
 }
 
 void GrpcClientHandler::poll()
 {
-    // Exchange, not load-then-store: the watch may raise the flag again between the two, and a
-    // reconnect that was noticed and then dropped is one the assistant does not come back from.
     if (m_impl->reconnected.exchange(false) && m_impl->reconnectSink)
         m_impl->reconnectSink();
 
-    // Idle fast path: a cheap peek, no work when no worker has produced an answer since the last
-    // tick. Only when the queue is non-empty do we take the delivery path.
     if (m_impl->done.empty())
         return;
     drain();

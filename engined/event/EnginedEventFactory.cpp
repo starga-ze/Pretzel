@@ -40,7 +40,7 @@ std::unique_ptr<EnginedEvent> EnginedEventFactory::create(EnginedEventDomain dom
         return std::make_unique<AdminEvent>(static_cast<AdminEventType>(type));
 
     default:
-        LOG_WARN("unhandled domain (domain={})", static_cast<std::uint32_t>(domain));
+        LOG_WARN("Event dropped: no factory for domain (domain={})", static_cast<std::uint32_t>(domain));
         return nullptr;
     }
 }
@@ -49,7 +49,7 @@ std::unique_ptr<EnginedEvent> EnginedEventFactory::create(std::unique_ptr<pz::ip
 {
     if (!msg)
     {
-        LOG_DEBUG("received empty message — skipping");
+        LOG_DEBUG("IPC message ignored: null message");
         return nullptr;
     }
 
@@ -107,7 +107,8 @@ std::unique_ptr<EnginedEvent> EnginedEventFactory::create(std::unique_ptr<pz::ip
         return std::make_unique<CredentialEvent>(CredentialEventType::ReceiveAiModels, std::move(msg));
 
     default:
-        LOG_WARN("unhandled cmd (cmd={})", static_cast<int>(msg->getCmd()));
+        LOG_DEBUG("IPC message ignored: command not handled by engined (cmd={})",
+                  pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()));
         return nullptr;
     }
 }

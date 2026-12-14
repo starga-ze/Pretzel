@@ -40,7 +40,7 @@ void WebService::handleEvent(MgmtdServiceManager& sm, WebEvent& event)
         return routeGrpcEvent(sm, event);
 
     default:
-        LOG_WARN("web event of no transport — dropping (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Web event dropped: no transport for type (type={})", static_cast<std::uint32_t>(event.type()));
         return;
     }
 }
@@ -53,14 +53,12 @@ void WebService::routeHttpEvent(MgmtdServiceManager& sm, WebEvent& event)
     sm.postAction(std::make_unique<WebAction>(std::move(resp), event.sessionId()));
 }
 
-// An answer from another daemon, forwarded to the controller that owns the route serving it.
-// WebService routes it the same way it routes an HTTP request: it knows the map, not the domain.
 void WebService::routeIpcEvent(MgmtdServiceManager& sm, WebEvent& event)
 {
     const pz::ipc::IpcMessage* msg = event.message();
     if (!msg)
     {
-        LOG_WARN("web IPC event without a message — dropping");
+        LOG_WARN("Web IPC event dropped: event carries no message");
         return;
     }
 
@@ -79,14 +77,11 @@ void WebService::routeIpcEvent(MgmtdServiceManager& sm, WebEvent& event)
         return m_aiController.onModelsUpdateResponse(sm, *msg);
 
     default:
-        LOG_WARN("unhandled web IPC event (type={})", static_cast<std::uint32_t>(event.ipcType()));
+        LOG_WARN("Web IPC event dropped: unhandled type (type={})", static_cast<std::uint32_t>(event.ipcType()));
         return;
     }
 }
 
-// The gRPC counterpart. Same shape and for the same reason: pretzel-ai's answers are answers to
-// routes this service serves, so they end in the controller that asked — which is where reading
-// `partial`, `final` or `stage` out of a vendor-shaped body belongs.
 void WebService::routeGrpcEvent(MgmtdServiceManager& sm, WebEvent& event)
 {
     switch (event.grpcType())
@@ -106,7 +101,7 @@ void WebService::routeGrpcEvent(MgmtdServiceManager& sm, WebEvent& event)
         return m_benchtestController.onGrpcResponse(sm, event);
 
     default:
-        LOG_WARN("dropping pretzel-ai answer with no handler (type={}, ticket={})",
+        LOG_WARN("pretzel-ai response dropped: no handler for type (type={}, ticket={})",
                  static_cast<std::uint32_t>(event.grpcType()), event.ticket());
         return;
     }
@@ -117,10 +112,6 @@ void WebService::handleAction(MgmtdServiceManager& sm, WebAction& action)
     sm.txRouter().handleHttpMessage(std::move(action.response()), action.sessionId());
 }
 
-// ── The route table ────────────────────────────────────────────────────────────────────────────
-// One row per URL, in first-match order. Data only — no function pointers: the row names a WebRoute,
-// and route() switches on it. Adding an endpoint is one row here plus one case in the switch, the
-// same two-step a new ApiEventType is in collectord.
 WebService::Resolved WebService::resolve(const std::string& method, const std::string& target) const
 {
     struct Row
@@ -135,14 +126,11 @@ WebService::Resolved WebService::resolve(const std::string& method, const std::s
 
     // clang-format off
     static const Row kRoutes[] = {
-        // Public.
         {"GET",  "/metrics",                            
             Match::Exact,  WebRoute::Metric,             Access::Public,        false},
         {"GET",  "/health",                             
             Match::Exact,  WebRoute::Health,             Access::Public,        false},
 
-        // Auth — local password sign-in. change-password is authenticated but exempt from the
-        // must-change lock: it is the escape from it.
         {"POST", "/api/login",                          
             Match::Exact,  WebRoute::Login,              Access::Public,        false},
         {"POST", "/api/logout",                         
@@ -151,14 +139,9 @@ WebService::Resolved WebService::resolve(const std::string& method, const std::s
             Match::Exact,  WebRoute::ChangePassword,     Access::Authenticated, true},
         {"GET",  "/api/whoami",
             Match::Exact,  WebRoute::Whoami,             Access::Authenticated, false},
-        // Renewal is its own route because it is the only one allowed to move the expiry: the
-        // frontend fires it only after real operator input, so the TTL stays an idle timeout even
-        // while a live view polls in the background. Kept exempt-free — a session under the
-        // must-change lock has nothing to keep alive but the change-password form.
         {"POST", "/api/session/keepalive",
             Match::Exact,  WebRoute::SessionKeepalive,   Access::Authenticated, false},
 
-        // SSO / SAML.
         {"GET",  "/api/auth/sso/info",                  
             Match::Exact,  WebRoute::SsoInfo,            Access::Public,        false},
         {"GET",  "/api/auth/sso/login",                 
@@ -168,7 +151,6 @@ WebService::Resolved WebService::resolve(const std::string& method, const std::s
         {"GET",  "/api/auth/saml/result",               
             Match::Prefix, WebRoute::SamlResult,         Access::Public,        false},
 
-        // Settings.
         {"GET",  "/api/settings",                       
             Match::Exact,  WebRoute::Settings,           Access::Authenticated, false},
         {"GET",  "/api/settings/running-config",        
@@ -186,17 +168,12 @@ WebService::Resolved WebService::resolve(const std::string& method, const std::s
         {"GET",  "/api/settings/saved-config-content",  
             Match::Prefix, WebRoute::SavedConfigContent, Access::Authenticated, false},
 
-        // Status.
         {"GET",  "/api/status/devices",                 
             Match::Exact,  WebRoute::DeviceStatus,       Access::Authenticated, false},
 
-        // Topology. Prefix, not Exact: the scope travels as ?site=<oid>, and an Exact row stops
-        // matching the moment a query string is appended — which fails as a 404 with no handler ever
-        // called, not as a visible error.
         {"GET",  "/api/topology",
             Match::Prefix, WebRoute::SiteTopology,       Access::Authenticated, false},
 
-        // Connector tests + credential state.
         {"POST", "/api/connector/keygen-test",          
             Match::Exact,  WebRoute::KeygenTest,         Access::Authenticated, false},
         {"POST", "/api/connector/endpoint-test",        
@@ -214,20 +191,11 @@ WebService::Resolved WebService::resolve(const std::string& method, const std::s
         {"GET",  "/api/connector/keys-state",           
             Match::Exact,  WebRoute::KeysState,          Access::Authenticated, false},
 
-        // The assistant's vendor API keys. Separate from the settings-commit path on purpose:
-        // a key is not configuration, so it is neither versioned nor diffed.
         {"GET",  "/api/ai/credentials",
             Match::Exact,  WebRoute::AiCredentials,     Access::Authenticated, false},
         {"POST", "/api/ai/credential",
             Match::Exact,  WebRoute::AiCredentialStore, Access::Authenticated, false},
 
-        // The assistant's model catalog. Not configuration either — the vendors decide what they
-        // serve — so it is fetched into a table and read from there rather than committed.
-        //
-        // The two /models rows are Prefix, not Exact, for the reason the topology row gives: the
-        // result poll travels as ?ticket=<n>, and an Exact row stops matching the moment a query
-        // string is appended. Ordered longest-first so /models/update-result is not swallowed by
-        // the /models prefix above it.
         {"GET",  "/api/ai/models/update-result",
             Match::Prefix, WebRoute::AiModelsUpdateResult, Access::Authenticated, false},
         {"POST", "/api/ai/models/update",
@@ -235,19 +203,6 @@ WebService::Resolved WebService::resolve(const std::string& method, const std::s
         {"GET",  "/api/ai/models",
             Match::Exact,  WebRoute::AiModels,          Access::Authenticated, false},
 
-        // The assistant's conversations. Kept on the appliance so they survive a sign-out and are
-        // there from a second machine — which is what they were not while they lived in a browser.
-        //
-        // Prefix, not Exact, for the reason the topology row gives above: the conversation travels
-        // as ?oid=<id>, and an Exact row stops matching the moment a query string is appended. It
-        // fails as a 404 with no handler ever called — the rail lists the conversations (no query)
-        // while opening one 404s, which reads as a conversation that lost its history rather than
-        // as a routing bug.
-        //
-        // `sessions` must precede `session` for the samples/sample reason: with both Prefix, the
-        // shorter path would otherwise claim the longer one's target. Both are Prefix rather than
-        // leaving the list Exact, so that adding a query parameter to the list tomorrow does not
-        // silently drop it into this row's handler.
         {"GET",  "/api/chat/sessions",
             Match::Prefix, WebRoute::ChatSessions,      Access::Authenticated, false},
         {"GET",  "/api/chat/session",
@@ -257,19 +212,13 @@ WebService::Resolved WebService::resolve(const std::string& method, const std::s
         {"POST", "/api/chat/session/patch",
             Match::Exact,  WebRoute::ChatSessionPatch,  Access::Authenticated, false},
 
-        // The local accounts' passwords. Off the settings-commit path for the same reason a vendor
-        // key is: running_config is append-versioned and diffed, and a password there would be
-        // permanent, readable, and would mint a config version every time it changed.
         {"GET",  "/api/user/credentials",
             Match::Exact,  WebRoute::UserCredentials,     Access::Authenticated, false},
         {"POST", "/api/user/credential",
             Match::Exact,  WebRoute::UserCredentialStore, Access::Authenticated, false},
 
-        // API collection — the read side of the collector's output.
         {"GET",  "/api/collection/overview",
             Match::Prefix, WebRoute::CollectionOverview, Access::Authenticated, false},
-        // `samples` must precede `sample`: Prefix matching would otherwise let the shorter path
-        // claim the longer one's target.
         {"GET",  "/api/collection/samples",
             Match::Prefix, WebRoute::CollectionSamples,  Access::Authenticated, false},
         {"GET",  "/api/collection/sample",
@@ -288,15 +237,11 @@ WebService::Resolved WebService::resolve(const std::string& method, const std::s
         {"POST", "/api/advisory/refresh",
             Match::Exact,  WebRoute::AdvisoryRefresh,  Access::Authenticated, false},
 
-        // The POST is Exact and listed first; the GET is Prefix because it carries ?site= and the
-        // optional filters, and a prefix that matched first would swallow the action path.
         {"POST", "/api/user-requests/action",
             Match::Exact,  WebRoute::UserRequestAction,  Access::Authenticated, false},
         {"GET",  "/api/user-requests",
             Match::Prefix, WebRoute::UserRequests,       Access::Authenticated, false},
 
-        // Assistant. The POST is Exact and the poll is Prefix (it carries ?ticket=); they differ
-        // by method as well, so neither can shadow the other.
         {"POST", "/api/chat",
             Match::Exact,  WebRoute::ChatSend,          Access::Authenticated, false},
         {"GET",  "/api/chat/models",
@@ -304,9 +249,6 @@ WebService::Resolved WebService::resolve(const std::string& method, const std::s
         {"GET",  "/api/chat/result",
             Match::Prefix, WebRoute::ChatResult,        Access::Authenticated, false},
 
-        // Tech-doc knowledge base. /result and /progress are Prefix (the first carries ?ticket=);
-        // /status, /check and /refresh are Exact, and every pair differs by method or by path, so
-        // none of them can shadow another.
         {"GET",  "/api/techdoc/status",
             Match::Exact,  WebRoute::TechDocStatus,     Access::Authenticated, false},
         {"GET",  "/api/techdoc/result",
@@ -317,8 +259,6 @@ WebService::Resolved WebService::resolve(const std::string& method, const std::s
             Match::Exact,  WebRoute::TechDocProgress,   Access::Authenticated, false},
         {"POST", "/api/techdoc/cancel",
             Match::Exact,  WebRoute::TechDocCancel,     Access::Authenticated, false},
-        // Benchtest sets. The three /datasets entries differ by method, so none can shadow
-        // another; /result carries ?ticket= and the rest carry ?id=, so all are Prefix.
         {"GET",  "/api/benchtest/datasets",
             Match::Prefix, WebRoute::BenchtestDatasets,  Access::Authenticated, false},
         {"POST", "/api/benchtest/datasets",
@@ -334,13 +274,10 @@ WebService::Resolved WebService::resolve(const std::string& method, const std::s
         {"GET",  "/api/benchtest/result",
             Match::Prefix, WebRoute::BenchtestResult,    Access::Authenticated, false},
 
-        // Runs. The two longer /run/ paths are Exact and come first: /run is Prefix and would
-        // otherwise claim both of them.
         {"GET",  "/api/benchtest/run/progress",
             Match::Exact,  WebRoute::BenchtestRunProgress, Access::Authenticated, false},
         {"POST", "/api/benchtest/run/cancel",
             Match::Exact,  WebRoute::BenchtestRunCancel,   Access::Authenticated, false},
-        // "runs" before "run": Prefix matching would let the shorter path claim the longer one.
         {"GET",  "/api/benchtest/runs",
             Match::Prefix, WebRoute::BenchtestRuns,        Access::Authenticated, false},
         {"GET",  "/api/benchtest/run",
@@ -357,7 +294,6 @@ WebService::Resolved WebService::resolve(const std::string& method, const std::s
         {"GET",  "/api/techdoc/exceptions",
             Match::Prefix, WebRoute::TechDocExceptions, Access::Authenticated, false},
 
-        // Logs.
         {"GET",  "/api/logs",
             Match::Prefix, WebRoute::Logs,               Access::Authenticated, false},
     };
@@ -375,8 +311,6 @@ WebService::Resolved WebService::resolve(const std::string& method, const std::s
     return Resolved{};
 }
 
-// Resolve, apply the two cross-cutting gates once, then hand off to the owning controller in a single
-// switch — the mgmtd counterpart of collectord's ApiService::route().
 void WebService::route(MgmtdServiceManager& sm, const Request& req, Response& resp)
 {
     LOG_TRACE("HTTP request (method={}, target={})", req.method, req.target);
@@ -384,7 +318,6 @@ void WebService::route(MgmtdServiceManager& sm, const Request& req, Response& re
     const Resolved r = resolve(req.method, req.target);
     if (r.route == WebRoute::None)
     {
-        // Nothing in the table claimed it — a static file (everything outside /api).
         if (isStaticTarget(req.target))
             staticFallback(sm, req, resp);
         return;
@@ -394,13 +327,9 @@ void WebService::route(MgmtdServiceManager& sm, const Request& req, Response& re
     {
         if (!sm.authService().validateSession(sessionCookie(req)))
         {
-            // The code lets the frontend tell a session-expiry 401 (bounce to login) apart from a
-            // semantic 401 like a wrong current password on the change-password form.
             return fill(resp, 401, R"({"error":"unauthorized","code":"UNAUTHENTICATED"})");
         }
 
-        // The must-change-password lock: an authenticated operator with a pending forced change may
-        // reach only the change-password route until it is done.
         if (!r.mustChangeExempt && req.target.rfind("/api/", 0) == 0 &&
             sm.authService().mustChangePassword(sessionCookie(req)))
         {
@@ -504,7 +433,7 @@ void WebService::route(MgmtdServiceManager& sm, const Request& req, Response& re
 
     case WebRoute::Logs:               return m_logsController.list(sm, req, resp);
 
-    case WebRoute::None:               break;   // unreachable — filtered above
+    case WebRoute::None:               break;
     }
 }
 
@@ -514,10 +443,6 @@ void WebService::metric(MgmtdServiceManager& sm, const Request& req, Response& r
     fill(resp, 200, sm.metricService().renderPrometheus(), "text/plain; version=0.0.4; charset=utf-8");
 }
 
-// Unauthenticated liveness probe. Always 200 while mgmtd is serving — reaching this handler is itself
-// proof of that — with the body carrying engined's latest per-daemon heartbeat roll-up
-// ({timestamp_ms, daemons:[{name,status,latency_ms}]}) so the Home page can render a status grid.
-// Until the first heartbeat round lands, the daemon list is empty rather than stale. Public route.
 void WebService::health(MgmtdServiceManager& sm, const Request& req, Response& resp)
 {
     (void)req;

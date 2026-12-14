@@ -1,10 +1,3 @@
-// Covers pz::util::PasswordHash — local-account credential storage.
-//
-// This is authentication code with no second chance: a mistake here either locks every operator
-// out (legacy hashes stop verifying) or silently weakens storage (the KDF is not doing what it
-// claims). Both are invisible until they matter, so the properties are pinned here rather than
-// left to inspection.
-
 #include "util/PasswordHash.h"
 
 #include <gtest/gtest.h>
@@ -15,19 +8,12 @@ using namespace pz::util;
 
 namespace
 {
-
-// Published PBKDF2-HMAC-SHA256 vectors for P="password", S="salt", dkLen=32.
 constexpr const char* kVectorC1 = "pbkdf2$1$120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b";
 constexpr const char* kVectorC4096 = "pbkdf2$4096$c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a";
 
-// sha256("password" + "salt") — exactly what builds before the PBKDF2 change wrote.
 constexpr const char* kLegacyHash = "7a37b85c8918eac19a9089c0fa5a2ab4dce3f90528dcdeec108b23ddf3607b99";
 
 }
-
-// ── The KDF is really PBKDF2-HMAC-SHA256 ────────────────────────────────────────────────
-// These pin the algorithm itself: were the implementation swapped or misconfigured, stored
-// credentials would keep verifying against each other and nothing else would notice.
 
 TEST(PasswordHashKdf, MatchesPublishedVectors)
 {
@@ -43,17 +29,12 @@ TEST(PasswordHashKdf, RejectsANearMiss)
 
 TEST(PasswordHashKdf, HonoursTheCostStoredInTheValue)
 {
-    // Verified at the cost recorded inside the value, not kPbkdf2Iterations — otherwise raising
-    // the cost would lock out every existing account at once.
     ASSERT_NE(1, kPbkdf2Iterations);
     EXPECT_TRUE(verifyPassword("password", "salt", kVectorC1));
 }
 
-// ── Upgrade path from the pre-PBKDF2 format ─────────────────────────────────────────────
-
 TEST(PasswordHashLegacy, OldSha256HashStillVerifies)
 {
-    // If this fails, every already-deployed operator is locked out.
     EXPECT_TRUE(verifyPassword("password", "salt", kLegacyHash));
 }
 
@@ -72,8 +53,6 @@ TEST(PasswordHashLegacy, AHashBelowTheCurrentCostIsFlaggedForRehash)
     EXPECT_TRUE(needsRehash("pbkdf2$1000$aabb"));
 }
 
-// ── Salt ────────────────────────────────────────────────────────────────────────────────
-
 TEST(PasswordHashSalt, IsSixteenBytesHexEncoded)
 {
     EXPECT_EQ(32u, generateSalt().size());
@@ -90,9 +69,6 @@ TEST(PasswordHashSalt, DiffersBetweenCalls)
 {
     EXPECT_NE(generateSalt(), generateSalt());
 }
-
-// ── Round trip ──────────────────────────────────────────────────────────────────────────
-// A fixture so each case starts from a freshly generated credential rather than sharing one.
 
 class PasswordHashRoundTrip : public ::testing::Test
 {
@@ -134,8 +110,6 @@ TEST_F(PasswordHashRoundTrip, FreshHashNeedsNoRehash)
 {
     EXPECT_FALSE(needsRehash(stored));
 }
-
-// ── Malformed input is refused, never accepted by accident ──────────────────────────────
 
 class PasswordHashMalformed : public ::testing::Test
 {

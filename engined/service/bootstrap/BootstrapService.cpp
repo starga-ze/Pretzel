@@ -69,14 +69,14 @@ void BootstrapService::start()
 
     initProcessMap();
 
-    LOG_INFO("bootstrap started");
+    LOG_DEBUG("Bootstrap started: sending ClientHello to ipcd");
 }
 
 std::unique_ptr<EnginedEvent> BootstrapService::schedule(std::chrono::steady_clock::time_point now)
 {
     if (!m_eventFactory)
     {
-        LOG_ERROR("event factory is not initialized");
+        LOG_ERROR("Bootstrap stalled: event factory is not wired");
         return nullptr;
     }
 
@@ -89,7 +89,7 @@ std::unique_ptr<EnginedEvent> BootstrapService::schedule(std::chrono::steady_clo
         m_state = State::WaitHandshake;
         m_lastClientHelloSentAt = now;
 
-        LOG_DEBUG("scheduling ClientHello");
+        LOG_DEBUG("Bootstrap ClientHello scheduled");
 
         return m_eventFactory->create(EnginedEventDomain::Bootstrap,
                                       static_cast<std::uint32_t>(BootstrapEventType::SendClientHello));
@@ -103,7 +103,7 @@ std::unique_ptr<EnginedEvent> BootstrapService::schedule(std::chrono::steady_clo
         {
             m_lastClientHelloSentAt = now;
 
-            LOG_DEBUG("retrying ClientHello");
+            LOG_DEBUG("Bootstrap ClientHello re-sent: no ServerHello yet");
 
             return m_eventFactory->create(EnginedEventDomain::Bootstrap,
                                           static_cast<std::uint32_t>(BootstrapEventType::SendClientHello));
@@ -116,10 +116,9 @@ std::unique_ptr<EnginedEvent> BootstrapService::schedule(std::chrono::steady_clo
     {
         if (m_isReload && now - m_reloadStartedAt >= reloadTimeout())
         {
-            LOG_ERROR("reload did not converge in time, abandoning reload — it stays the "
-                      "committed intent, daemons adopt it as they restart "
-                      "(target_version={}, timeout_s={})",
-                      m_targetVersion, std::chrono::duration_cast<std::chrono::seconds>(reloadTimeout()).count());
+            LOG_ERROR("Config reload did not converge within {}s; commit reported failed. The config stays committed "
+                      "and daemons adopt it as they restart (target_version={})",
+                      std::chrono::duration_cast<std::chrono::seconds>(reloadTimeout()).count(), m_targetVersion);
             m_isReload = false;
 
             return m_eventFactory->create(EnginedEventDomain::Bootstrap,
@@ -154,7 +153,7 @@ void BootstrapService::handleEvent(EnginedServiceManager& serviceManager, const 
 {
     if (!m_actionFactory)
     {
-        LOG_ERROR("action factory is not initialized");
+        LOG_ERROR("Bootstrap event dropped: action factory is not wired");
         return;
     }
 
@@ -174,7 +173,7 @@ void BootstrapService::handleEvent(EnginedServiceManager& serviceManager, const 
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("received empty ServerHello");
+            LOG_WARN("Bootstrap ServerHello dropped: event carries no message");
             return;
         }
 
@@ -196,7 +195,7 @@ void BootstrapService::handleEvent(EnginedServiceManager& serviceManager, const 
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("ReceiveSyncResponse has empty message");
+            LOG_WARN("Bootstrap SyncResponse dropped: event carries no message");
             return;
         }
 
@@ -228,7 +227,7 @@ void BootstrapService::handleEvent(EnginedServiceManager& serviceManager, const 
     }
 
     default:
-        LOG_WARN("unhandled event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Bootstrap event dropped: unhandled type (type={})", static_cast<std::uint32_t>(event.type()));
         break;
     }
 }
@@ -243,11 +242,11 @@ void BootstrapService::handleAction(EnginedServiceManager& serviceManager, const
     {
         if (m_state != State::WaitHandshake)
         {
-            LOG_DEBUG("skip SendClientHello (state={})", static_cast<int>(m_state));
+            LOG_DEBUG("Bootstrap ClientHello skipped: handshake already done (state={})", static_cast<int>(m_state));
             return;
         }
 
-        LOG_INFO("sent ClientHello, awaiting ServerHello");
+        LOG_DEBUG("Bootstrap ClientHello sent; awaiting ServerHello");
         msg = buildClientHelloMessage();
         break;
     }
@@ -256,18 +255,18 @@ void BootstrapService::handleAction(EnginedServiceManager& serviceManager, const
     {
         if (m_state != State::Reconcile)
         {
-            LOG_DEBUG("skip SendSyncRequest (state={})", static_cast<int>(m_state));
+            LOG_DEBUG("Bootstrap SyncRequest skipped: not reconciling (state={})", static_cast<int>(m_state));
             return;
         }
 
-        LOG_TRACE("Tx SyncRequest");
+        LOG_TRACE("Bootstrap SyncRequest sent");
         msg = buildSyncRequestMessage();
         break;
     }
 
     case BootstrapActionType::SendRuntimeStart:
     {
-        LOG_INFO("Tx RuntimeStart, broadcast (target_version={})", m_targetVersion);
+        LOG_INFO("Daemons converged on running config; RuntimeStart broadcast (config_version={})", m_targetVersion);
         msg = buildRuntimeStartMessage();
         serviceManager.txRouter().handleIpcMessage(std::move(msg));
 
@@ -283,13 +282,13 @@ void BootstrapService::handleAction(EnginedServiceManager& serviceManager, const
         m_bootstrapped = true;
         if (firstConvergence)
         {
-            LOG_INFO("initial convergence complete (target_version={})", m_targetVersion);
+            LOG_INFO("Bootstrap complete: all service daemons running config version {}", m_targetVersion);
         }
 
         if (m_isReload)
         {
             m_isReload = false;
-            LOG_INFO("Tx SettingsCommitResponse(ok) to mgmtd");
+            LOG_DEBUG("Commit result sent to mgmtd (ok=true, config_version={})", m_targetVersion);
             serviceManager.txRouter().handleIpcMessage(buildSettingsCommitResponse(true));
 
             auto doneEvent = serviceManager.eventFactory()->create(
@@ -301,7 +300,7 @@ void BootstrapService::handleAction(EnginedServiceManager& serviceManager, const
 
     case BootstrapActionType::SendReloadFailed:
     {
-        LOG_INFO("Tx SettingsCommitResponse(failed) to mgmtd");
+        LOG_DEBUG("Commit result sent to mgmtd (ok=false, config_version={})", m_targetVersion);
         serviceManager.txRouter().handleIpcMessage(buildSettingsCommitResponse(false));
 
         auto failEvent = serviceManager.eventFactory()->create(
@@ -311,7 +310,7 @@ void BootstrapService::handleAction(EnginedServiceManager& serviceManager, const
     }
 
     default:
-        LOG_WARN("unhandled action (type={})", static_cast<std::uint32_t>(action.type()));
+        LOG_WARN("Bootstrap action dropped: unhandled type (type={})", static_cast<std::uint32_t>(action.type()));
         return;
     }
 
@@ -324,14 +323,14 @@ void BootstrapService::onServerHello(EnginedServiceManager& serviceManager, cons
 
     if (m_state != State::WaitHandshake)
     {
-        LOG_WARN("ServerHello in unexpected state (state={})", static_cast<int>(m_state));
+        LOG_DEBUG("Bootstrap ServerHello ignored: handshake already done (state={})", static_cast<int>(m_state));
         return;
     }
 
     m_state = State::Reconcile;
     m_lastSyncRequestSentAt = std::chrono::steady_clock::now();
 
-    LOG_INFO("handshake complete, entering Reconcile (target_version={})", m_targetVersion);
+    LOG_DEBUG("Bootstrap handshake with ipcd complete; reconciling daemons (target_version={})", m_targetVersion);
 
     auto action = m_actionFactory->create(EnginedActionDomain::Bootstrap,
                                           static_cast<std::uint32_t>(BootstrapActionType::SendSyncRequest));
@@ -343,20 +342,20 @@ void BootstrapService::onSyncResponse(EnginedServiceManager& serviceManager, con
 {
     if (m_state != State::Reconcile)
     {
-        LOG_WARN("SyncResponse in unexpected state (state={})", static_cast<int>(m_state));
+        LOG_DEBUG("Bootstrap SyncResponse ignored: not reconciling (state={})", static_cast<int>(m_state));
         return;
     }
 
     if (!updateProcessMap(msg))
     {
-        LOG_WARN("SyncResponse parse failed");
+        LOG_WARN("Bootstrap SyncResponse dropped: payload could not be parsed; waiting for the next one");
         dumpProcessMap();
         return;
     }
 
     if (!isAllProcessReady())
     {
-        LOG_DEBUG("fleet not yet converged (target_version={})", m_targetVersion);
+        LOG_DEBUG("Daemons not yet converged (target_version={})", m_targetVersion);
         dumpProcessMap();
         return;
     }
@@ -376,10 +375,7 @@ void BootstrapService::onSyncResponse(EnginedServiceManager& serviceManager, con
         return;
     }
 
-    // Symmetric with the "fleet not yet converged" path above: dump the now all-ready readiness
-    // so the log shows exactly which daemons converged at the moment RuntimeStart is sent, rather
-    // than leaving the last not-ready snapshot as the most recent dump.
-    LOG_DEBUG("fleet converged, sending RuntimeStart (target_version={})", m_targetVersion);
+    LOG_DEBUG("Daemons converged; sending RuntimeStart (target_version={})", m_targetVersion);
     dumpProcessMap();
 
     auto action = m_actionFactory->create(EnginedActionDomain::Bootstrap,
@@ -400,8 +396,8 @@ void BootstrapService::warnIfBootSlow(std::chrono::steady_clock::time_point now,
     }
 
     m_lastBootWarnAt = now;
-    LOG_WARN("still waiting on bootstrap, service daemons not yet converged, will keep "
-             "retrying (state={}, waited_s={}, target_version={})",
+    LOG_WARN("Daemons still not converged on running config; retrying — see the process map below for the laggards "
+             "(state={}, waited_s={}, target_version={})",
              stateName, std::chrono::duration_cast<std::chrono::seconds>(now - m_startedAt).count(), m_targetVersion);
     dumpProcessMap();
 }
@@ -415,14 +411,10 @@ void BootstrapService::initProcessMap()
     m_processMap[pz::ipc::IpcDaemon::Collectord] = {false, 0, 0};
     m_processMap[pz::ipc::IpcDaemon::Topologyd] = {false, 0, 0};
     m_processMap[pz::ipc::IpcDaemon::Apid] = {false, 0, 0};
-    // The assistant is deliberately absent. pretzel-ai consumes the running config like a service
-    // daemon does, but it is not on this fabric — it is reached over gRPC and answers no SyncRequest,
-    // so waiting on it here would be waiting forever. Its section is delivered by mgmtd over that
-    // gRPC edge (ApplyConfig) instead, and the fleet converges without it.
 
     m_targetVersion = pz::config::Config::runningConfigVersion();
 
-    LOG_INFO("cold-start target running-config (target_version={})", m_targetVersion);
+    LOG_INFO("Cold start: converging daemons to running config (target_version={})", m_targetVersion);
 }
 
 void BootstrapService::scheduleServiceReload()
@@ -432,7 +424,8 @@ void BootstrapService::scheduleServiceReload()
     m_isReload = true;
     m_reloadStartedAt = std::chrono::steady_clock::now();
 
-    LOG_INFO("service-layer reload, converging to running-config (target_version={})", m_targetVersion);
+    LOG_INFO("Config reload started: converging daemons to running config (target_version={}, timeout={}s)",
+             m_targetVersion, std::chrono::duration_cast<std::chrono::seconds>(reloadTimeout()).count());
 }
 
 bool BootstrapService::updateProcessMap(const pz::ipc::IpcMessage& msg)
@@ -440,7 +433,7 @@ bool BootstrapService::updateProcessMap(const pz::ipc::IpcMessage& msg)
     const auto& payload = msg.getPayload();
     if (payload.empty())
     {
-        LOG_WARN("SyncResponse payload is empty");
+        LOG_WARN("Bootstrap SyncResponse dropped: payload is empty");
         return false;
     }
 
@@ -452,7 +445,7 @@ bool BootstrapService::updateProcessMap(const pz::ipc::IpcMessage& msg)
 
         if (!root.contains("daemons") || !root["daemons"].is_array())
         {
-            LOG_WARN("SyncResponse invalid json: missing daemons array");
+            LOG_WARN("Bootstrap SyncResponse dropped: 'daemons' array missing");
             return false;
         }
 
@@ -462,7 +455,7 @@ bool BootstrapService::updateProcessMap(const pz::ipc::IpcMessage& msg)
         {
             if (!item.contains("daemon") || !item["daemon"].is_string())
             {
-                LOG_WARN("SyncResponse daemon item invalid (item={})", item.dump());
+                LOG_WARN("Bootstrap SyncResponse entry skipped: malformed (item={})", item.dump());
                 continue;
             }
 
@@ -476,7 +469,7 @@ bool BootstrapService::updateProcessMap(const pz::ipc::IpcMessage& msg)
             auto it = m_processMap.find(daemon);
             if (it == m_processMap.end())
             {
-                LOG_TRACE("ignore unknown daemon (daemon={})", daemonName);
+                LOG_TRACE("Bootstrap SyncResponse entry ignored: daemon not tracked (daemon={})", daemonName);
                 continue;
             }
 
@@ -497,7 +490,7 @@ bool BootstrapService::updateProcessMap(const pz::ipc::IpcMessage& msg)
     }
     catch (const std::exception& e)
     {
-        LOG_ERROR("SyncResponse json parse failed (error={})", e.what());
+        LOG_WARN("Bootstrap SyncResponse dropped: JSON parse failed (error={})", e.what());
         return false;
     }
 
@@ -519,7 +512,7 @@ bool BootstrapService::isAllProcessReady() const
 {
     if (m_processMap.empty())
     {
-        LOG_WARN("process map is empty");
+        LOG_WARN("Bootstrap convergence check: process map is empty");
         return false;
     }
 

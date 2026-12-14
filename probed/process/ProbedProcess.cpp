@@ -18,13 +18,13 @@ bool ProbedProcess::start()
 {
     if (!m_ipcClientEngine)
     {
-        LOG_ERROR("IpcClient is not initialized");
+        LOG_ERROR("probed process not started: IPC client is not wired");
         return false;
     }
 
     if (!m_serviceManager)
     {
-        LOG_ERROR("ServiceManager is not initialized");
+        LOG_ERROR("probed process not started: service manager is not wired");
         return false;
     }
 
@@ -39,10 +39,6 @@ void ProbedProcess::tick()
 
     m_icmpEngine->poll(kIcmpEngineTimeoutMs);
 
-    // Runs whatever outbound device calls (connector tests, auto-refresh keygen) became ready and
-    // returns; the ipc/icmp polls above already pace the loop, so this never spins. poll() leaves
-    // the context stopped once it runs dry, and a stopped context ignores work queued afterwards —
-    // so restart it, or the next test would never start.
     if (m_ioContext)
     {
         m_ioContext->poll();

@@ -1,5 +1,6 @@
 #include "service/ingest/IngestRouting.h"
 
+#include "util/LogThrottle.h"
 #include "util/Logger.h"
 
 #include <nlohmann/json.hpp>
@@ -27,11 +28,19 @@ void routeIngest(const pz::http::HttpRequest& req, const std::string& ingestToke
 
     if (req.method == "POST" && req.target == "/api/probe/egress")
     {
-        // An empty configured token rejects everything rather than accepting everything: a missing
-        // token is a misconfiguration, and the safe reading of it is "nobody is authorised".
         if (ingestToken.empty() || bearerToken(req.authorization) != ingestToken)
         {
-            LOG_WARN("egress report rejected (bad or missing bearer token)");
+            static pz::util::LogThrottle s_rejectThrottle{std::chrono::seconds(60)};
+            if (s_rejectThrottle.allow())
+            {
+                if (ingestToken.empty())
+                    LOG_ERROR("Egress report rejected with 401: no ingest token is configured, so every report is "
+                              "refused — set PZ_APID_TOKEN (suppressed={})",
+                              s_rejectThrottle.suppressed());
+                else
+                    LOG_WARN("Egress report rejected with 401: bearer token missing or wrong (suppressed={})",
+                             s_rejectThrottle.suppressed());
+            }
             resp.status = 401;
             resp.body = R"({"error":"unauthorized"})";
             return;
@@ -40,6 +49,7 @@ void routeIngest(const pz::http::HttpRequest& req, const std::string& ingestToke
         nlohmann::json obs = nlohmann::json::parse(req.body, nullptr, false);
         if (obs.is_discarded() || !obs.is_object())
         {
+            LOG_DEBUG("Egress report rejected with 400: body is not a JSON object (bytes={})", req.body.size());
             resp.status = 400;
             resp.body = R"({"error":"invalid json"})";
             return;
@@ -50,7 +60,7 @@ void routeIngest(const pz::http::HttpRequest& req, const std::string& ingestToke
         const std::string deviceId = obs.value("device_id", "");
         const std::string ip = obs.value("ip", "");
 
-        LOG_INFO("egress report accepted (path={}, tenant={}, device_id={}, ip={})", path, tenant, deviceId, ip);
+        LOG_DEBUG("Egress report accepted (path={}, tenant={}, device_id={}, ip={})", path, tenant, deviceId, ip);
 
         resp.status = 202;
         resp.body = R"({"status":"accepted"})";

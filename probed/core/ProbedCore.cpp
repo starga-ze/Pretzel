@@ -1,6 +1,10 @@
 #include "ProbedCore.h"
 #include "util/Logger.h"
 
+#include <cerrno>
+#include <cstring>
+#include <unistd.h>
+
 namespace pz::probed
 {
 
@@ -10,13 +14,13 @@ ProbedCore::ProbedCore() : Core("probed")
 
 bool ProbedCore::onInit()
 {
-    LOG_INFO("probed: starting up");
+    LOG_INFO("probed starting: ICMP reachability prober (pid={})", ::getpid());
 
     m_ipcClient = std::make_unique<pz::ipc::IpcClient>(ipcConfig(), pz::ipc::IpcDaemon::Probed);
 
     if (!m_ipcClient->init())
     {
-        LOG_ERROR("failed to initialize IPC client");
+        LOG_ERROR("probed startup aborted: IPC client failed to initialise; probe results cannot be reported");
         return false;
     }
 
@@ -24,7 +28,9 @@ bool ProbedCore::onInit()
 
     if (!m_icmpEngine->init())
     {
-        LOG_ERROR("IcmpEngine init failed");
+        LOG_ERROR("probed startup aborted: ICMP engine failed to initialise — raw ICMP socket needs CAP_NET_RAW or "
+                  "root (last_error={})",
+                  std::strerror(errno));
         return false;
     }
 
@@ -36,7 +42,7 @@ bool ProbedCore::onInit()
 
     if (!m_txRouter or !m_rxRouter)
     {
-        LOG_ERROR("failed to initialize IPC router");
+        LOG_ERROR("probed startup aborted: IPC router failed to initialise");
         return false;
     }
 
@@ -46,7 +52,7 @@ bool ProbedCore::onInit()
                                                               m_txRouter.get(), m_ioContext.get());
     if (!m_serviceManager)
     {
-        LOG_ERROR("failed to initialize service manager");
+        LOG_ERROR("probed startup aborted: service manager failed to initialise");
         return false;
     }
 
@@ -55,7 +61,7 @@ bool ProbedCore::onInit()
 
     if (!m_process)
     {
-        LOG_ERROR("failed to initialize process");
+        LOG_ERROR("probed startup aborted: process loop failed to initialise");
         return false;
     }
 
@@ -71,7 +77,7 @@ void ProbedCore::onLoop()
 {
     if (!m_process->start())
     {
-        LOG_ERROR("process failed to start");
+        LOG_ERROR("probed main loop not entered: process failed to start; daemon will exit");
         return;
     }
 
@@ -84,7 +90,7 @@ void ProbedCore::onLoop()
 
 void ProbedCore::onShutdown()
 {
-    LOG_INFO("shutting down");
+    LOG_INFO("probed stopping");
 
     pz::util::Logger::Shutdown();
 }

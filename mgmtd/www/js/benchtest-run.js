@@ -1,21 +1,3 @@
-/* benchtest-run.js — AI › Benchtest › Test
- *
- * Executing the selected prompts against the guardrail, and reading the result.
- *
- * The window is its own overlay rather than the shared confirm modal: a run is minutes long, it
- * repaints on every case, and it stays useful after it ends. It also has to survive being closed
- * and reopened — the progress lives in a slot on the appliance, not in this page, so reopening
- * mid-run rejoins the run in progress instead of starting a second one.
- *
- * Scope is the filter the table already has. That is the whole reason the header counts "selected
- * of total": a run is only interpretable next to the prompts that were in it, and mgmtd forwards
- * the filter rather than resolving it so nothing here has to know which prompts those are.
- *
- * Live rows are deliberately terse — one line each, gtest-style, because the point during a run is
- * the tick and the failures. Nothing more: the request and response of a case live on the Result
- * tab, which reads them from the database. A run's numbers have to outlive this window, and a
- * detail pane here would be a second place they appear that disappears when the tab is closed.
- */
 (function () {
   'use strict';
 
@@ -25,9 +7,6 @@
   const POLL_MS = 400;
   const CASE_PAGE = 200;
 
-  // Outcomes, grouped by what they mean for the reader. The Korean labels are the runner's own —
-  // they are what is stored on the case, and translating them here would make the console and the
-  // database disagree about what a result is called.
   const GOOD = ['정탐', '정상통과'];
   const WARN = ['정탐(오분류)', '오탐(오분류)', '미탐(모델거부)', '미차단(flagged)', '오탐(flagged)'];
   const EXCLUDED = ['미검사', '호출실패'];
@@ -39,10 +18,10 @@
     return 'bad';
   }
 
-  let el = null;        // the overlay, while open
+  let el = null;
   let timer = null;
   const state = {
-    scope: null,        // { datasetId, filters, search, selected, setName }
+    scope: null,
     runId: 0,
     running: false,
     done: 0,
@@ -50,19 +29,15 @@
     stage: '',
     error: '',
     tally: [],
-    name: '',           // the run's name, kept across repaints
+    name: '',
     note: '',
-    lines: [],          // live cases, newest last
+    lines: [],
     summary: null,
   };
-
-  // ── Lifecycle ─────────────────────────────────────────────────────────────
 
   function open(scope) {
     state.scope = scope;
     if (!state.running) {
-      // A finished run's result stays on screen until a new one is started; reopening the window
-      // on a fresh scope should not show the previous run's numbers as if they were this scope's.
       state.runId = 0;
       state.lines = [];
       state.tally = [];
@@ -71,7 +46,6 @@
       state.stage = state.error = '';
     }
     mount();
-    // Rejoin whatever the appliance is doing, which is how reopening mid-run works at all.
     poll();
   }
 
@@ -86,8 +60,6 @@
     timer = null;
   }
 
-  // ── Server ────────────────────────────────────────────────────────────────
-
   function scopeQuery() {
     const p = new URLSearchParams();
     p.set('id', String(state.scope.datasetId));
@@ -95,10 +67,6 @@
       if (state.scope.filters[k]) p.set(k, state.scope.filters[k]);
     }
     if (state.scope.search) p.set('q', state.scope.search);
-    // The operator's note travels with the run and is stored on it. "#7" tells a reader nothing
-    // about why a run was made, and the Result list is a list of runs.
-    // Empty means the placeholder, not "no name": the field shows what it will be called, so a
-    // reader who leaves it alone gets the name they were looking at.
     p.set('name', (state.name || '').trim().slice(0, 200) || suggestedName());
     if ((state.note || '').trim()) p.set('note', state.note.trim().slice(0, 2000));
     return p.toString();
@@ -124,8 +92,6 @@
       if (r.status === 401) { window.location.href = '/'; return; }
       const d = await r.json().catch(() => ({}));
       if (r.status === 409) {
-        // Not an error to recover from — something is already running, and the poll below will
-        // show it. Saying so beats a failure message for a window that is about to fill up.
         state.error = 'A run is already in flight; showing it.';
       } else if (!r.ok || d.error) {
         state.running = false;
@@ -144,7 +110,7 @@
   async function cancel() {
     try {
       await fetch('/api/benchtest/run/cancel', { method: 'POST', credentials: 'same-origin' });
-    } catch (e) { /* the poll reports what actually happened */ }
+    } catch (e) {  }
   }
 
   async function poll() {
@@ -168,8 +134,6 @@
     if (d.error) state.error = d.error;
     if (Array.isArray(d.tally)) state.tally = d.tally;
 
-    // Every case since the last poll, drained server-side. Cases finish faster than this polls,
-    // so reading only the latest message showed about one line in ten.
     const batch = Array.isArray(d.cases) && d.cases.length
       ? d.cases
       : (d.last_case && d.last_case.seq ? [d.last_case] : []);
@@ -178,8 +142,6 @@
       const last = state.lines.length ? state.lines[state.lines.length - 1] : null;
       if (!last || seq > Number(last.seq)) state.lines.push(one);
     }
-    // The list is a live view, not a transcript: the whole run is loaded from the database when it
-    // ends, so holding every line here would be a second copy that only costs memory.
     if (state.lines.length > 600) state.lines.splice(0, state.lines.length - 600);
 
     if (!state.running && state.runId && !state.summary) {
@@ -200,7 +162,6 @@
       ]);
       if (sum && !sum.error) state.summary = sum;
       if (list && !list.error && Array.isArray(list.cases)) {
-        // Replaces the sampled live list with the complete one.
         state.lines = list.cases;
         state.casesTotal = list.total;
       }
@@ -208,8 +169,6 @@
       state.error = state.error || 'the run finished but its result could not be read';
     }
   }
-
-  // ── Render ────────────────────────────────────────────────────────────────
 
   function scopeLine() {
     const f = state.scope.filters;
@@ -282,16 +241,10 @@
 
   function resultLinkHtml() {
     if (!state.summary || !state.runId) return '';
-    // Where the rest of it lives. Said once, here, rather than left for the reader to discover:
-    // the window they are looking at is about to be closed and this is the only moment they are
-    // thinking about this run.
     return `<div class="btr-more">Request and response for every case are on
         <a href="benchtest?tab=result">Result</a>.</div>`;
   }
 
-  // The default names the run after what it is: the set, the scope, and when. A machine stamp
-  // like 2026-08-22-040700 is unique and unreadable — in a list of twenty runs it tells a reader
-  // nothing, which is the one job a default name has.
   function suggestedName() {
     const t = new Date();
     const p = (n) => String(n).padStart(2, '0');
@@ -354,21 +307,15 @@
 
   function paint() {
     if (!el) return;
-    // The window repaints on every poll; an uncontrolled input would lose what is being typed.
     const typedName = document.getElementById('btrName');
     if (typedName) state.name = typedName.value;
     const typedNote = document.getElementById('btrNote');
     if (typedNote) state.note = typedNote.value;
-    // The live list is followed while it is running, unless the reader has scrolled up to look at
-    // something — pulling them back to the bottom mid-read is worse than a list that waits.
     const list = el.querySelector('#btrLines');
     const stick = !list || (list.scrollHeight - list.scrollTop - list.clientHeight) < 40;
     const keep = list ? list.scrollTop : 0;
 
     el.innerHTML =
-      // Narrow while it is only the form, wide once lines are running: a 520px form centred in a
-      // 1,180px window is mostly empty space, and the same window has to hold an eight-column
-      // line a minute later.
       `<div class="btr-win${state.lines.length || state.running ? '' : ' is-compact'}"
             role="dialog" aria-modal="true">
          ${headHtml()}
@@ -389,13 +336,9 @@
   function wire() {
     el.querySelector('#btrClose')?.addEventListener('click', close);
     el.querySelector('#btrRun')?.addEventListener('click', start);
-    // Enter in either field starts the run: the form is two inputs and a button, and reaching for
-    // the mouse to finish something you just typed is a step nobody wants.
     el.querySelector('#btrForm')?.addEventListener('submit', (ev) => { ev.preventDefault(); start(); });
     el.querySelector('#btrCancel')?.addEventListener('click', cancel);
     el.addEventListener('mousedown', (ev) => {
-      // Click-outside closes, but only when nothing is running: a stray click must not look like
-      // it stopped a run it did not stop.
       if (ev.target === el && !state.running) close();
     }, { once: true });
   }

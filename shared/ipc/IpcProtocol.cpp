@@ -190,12 +190,9 @@ CmdCategory IpcProtocol::classify(IpcCmd cmd) noexcept
 {
     switch (cmd)
     {
-    // Config distribution. The broadcast alone: SettingsCommitResponse is engined's reply on the
-    // commit flow and is classified with the other status replies below.
     case IpcCmd::ConfigApply:
         return CmdCategory::Config;
 
-    // mgmtd → authd delegated auth.
     case IpcCmd::AuthLoginRequest:
     case IpcCmd::AuthLoginResponse:
     case IpcCmd::AuthOidcStartRequest:
@@ -208,7 +205,6 @@ CmdCategory IpcProtocol::classify(IpcCmd cmd) noexcept
     case IpcCmd::AuthSamlAcsResponse:
         return CmdCategory::Auth;
 
-    // Ask a worker to act on a device.
     case IpcCmd::ProbeRequest:
     case IpcCmd::ScanRequest:
     case IpcCmd::ApiKeygenRequest:
@@ -225,7 +221,6 @@ CmdCategory IpcProtocol::classify(IpcCmd cmd) noexcept
     case IpcCmd::AdvisoryRefreshRequest:
         return CmdCategory::DeviceOp;
 
-    // Mutate engined's store — dst must be Engined.
     case IpcCmd::SettingsCommitRequest:
     case IpcCmd::ChatTurnStore:
     case IpcCmd::LocalUserUpdate:
@@ -240,7 +235,6 @@ CmdCategory IpcProtocol::classify(IpcCmd cmd) noexcept
     case IpcCmd::AdvisoryUpdate:
         return CmdCategory::Write;
 
-    // Query another daemon's store or derived view.
     case IpcCmd::ApiCredentialStateRequest:
     case IpcCmd::ApiCredentialStateResponse:
     case IpcCmd::AiCredentialStateRequest:
@@ -249,9 +243,6 @@ CmdCategory IpcProtocol::classify(IpcCmd cmd) noexcept
     case IpcCmd::TopologyResponse:
         return CmdCategory::Read;
 
-    // Handshake, sync, runtime, heartbeat, transport error, and status replies — infra, not a
-    // feature edge (SettingsCommitResponse and SettingsCommitStatus are engined's replies on the
-    // commit flow, not writes to it).
     case IpcCmd::ClientHello:
     case IpcCmd::ServerHello:
     case IpcCmd::SyncRequest:
@@ -270,13 +261,11 @@ CmdCategory IpcProtocol::classify(IpcCmd cmd) noexcept
     }
 }
 
-bool IpcProtocol::isRoutingAllowed(IpcDaemon /*src*/, IpcDaemon dst, IpcCmd cmd) noexcept
+bool IpcProtocol::isRoutingAllowed(IpcDaemon , IpcDaemon dst, IpcCmd cmd) noexcept
 {
     switch (classify(cmd))
     {
     case CmdCategory::Write:
-        // Only engined persists state, so a Write addressed to any other daemon is a misroute. This
-        // is the one invariant that is complete and safe to enforce today.
         return dst == IpcDaemon::Engined;
 
     case CmdCategory::Lifecycle:
@@ -285,8 +274,6 @@ bool IpcProtocol::isRoutingAllowed(IpcDaemon /*src*/, IpcDaemon dst, IpcCmd cmd)
     case CmdCategory::DeviceOp:
     case CmdCategory::Read:
     default:
-        // Not yet constrained — a per-edge allowlist is a later tightening. Permissive so wiring
-        // this in warn-only mode cannot drop valid traffic.
         return true;
     }
 }
@@ -296,8 +283,6 @@ std::string IpcProtocol::flagsToStr(std::uint8_t flags)
     if (flags == static_cast<std::uint8_t>(IpcFlag::None))
         return "None";
 
-    // A table and one loop, rather than four ifs each calling a closure that appends with a
-    // separator. The separator rule — only between names, never leading — lives in one place.
     static const struct
     {
         IpcFlag flag;

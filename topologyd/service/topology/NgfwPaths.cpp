@@ -16,8 +16,6 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// A <member> list, whichever way it was written: a list, one object, or a bare value.
 json members(const json& node)
 {
     const json& list = node.is_object() && node.contains("member") ? node["member"] : node;
@@ -39,7 +37,6 @@ json membersAt(const json& o, const char* key)
     return it == o.end() ? json::array() : members(*it);
 }
 
-// What a rule's member stands for. One address is written without its /32.
 std::string resolved(const std::string& name, const Addresses& objects)
 {
     const auto it = objects.find(name);
@@ -62,7 +59,6 @@ bool has(const json& list, const std::string& value)
     return std::find(list.begin(), list.end(), value) != list.end();
 }
 
-// An empty list means the element was not written, which PAN-OS reads as any.
 bool anyOr(const json& list, const std::string& value)
 {
     return list.empty() || has(list, "any") || has(list, value);
@@ -99,7 +95,6 @@ std::optional<std::uint32_t> v4(const std::string& s)
     return out;
 }
 
-// "10.0.0.0/8", "10.0.0.1" or "10.0.0.1-10.0.0.9". Nothing when it is the name of an object.
 std::optional<Range> rangeOf(const std::string& s)
 {
     if (const auto dash = s.find('-'); dash != std::string::npos)
@@ -118,7 +113,6 @@ std::optional<Range> rangeOf(const std::string& s)
 
 enum class Match { No, Some, All };
 
-// How much of what is behind a port a rule's source covers.
 Match sourceMatch(const json& source, const std::vector<Range>& networks)
 {
     if (source.empty() || has(source, "any"))
@@ -150,10 +144,6 @@ struct Port
     std::vector<Range> networks;
 };
 
-// The source NAT traffic from one port to another gets: the first rule that takes all of it, or
-// failing that the first that takes part. Only rules for any destination, which is what the Internet
-// is; one written for a named destination says nothing about the rest. With `towards` it is those
-// networks that are asked about instead.
 json natFor(const json& rules, const Port& from, const Port& to, const std::vector<Range>& towards = {})
 {
     json partly;
@@ -195,7 +185,6 @@ struct Way
     bool active{false};
 };
 
-// Every default route of a router, followed through the routers it hands the traffic to.
 void defaultsOf(const json& routes, const std::string& router, bool active, json via, std::vector<Way>& out)
 {
     if (via.size() > 4 || has(via, router))
@@ -343,6 +332,9 @@ json readSecurityRules(const json& doc, const Addresses& objects)
                        {"application", membersAt(e, "application")},
                        {"service", membersAt(e, "service")},
                        {"action", str(e, "action")},
+                       {"rule_type", str(e, "rule-type").empty() ? std::string("universal") : str(e, "rule-type")},
+                       {"negate_source", str(e, "negate-source") == "yes"},
+                       {"negate_destination", str(e, "negate-destination") == "yes"},
                        {"disabled", disabled(e)}});
     }
     return out;
@@ -412,7 +404,7 @@ std::unordered_map<std::string, Port> readPorts(const PathInputs& in)
 
 std::string cidr(const Range& r)
 {
-    const std::uint32_t size = r.second - r.first;   // one less than how many there are
+    const std::uint32_t size = r.second - r.first;
     int bits = 32;
     for (std::uint32_t s = size; s; s >>= 1)
         --bits;
@@ -427,7 +419,6 @@ std::string cidr(const Range& r)
 
 bool covers(const Range& outer, const Range& inner) { return outer.first <= inner.first && inner.second <= outer.second; }
 
-// Private, shared (RFC 6598) or link-local: nothing the Internet could carry.
 bool isInside(const Range& r)
 {
     static const std::vector<Range> kInside = {*rangeOf("10.0.0.0/8"), *rangeOf("172.16.0.0/12"), *rangeOf("192.168.0.0/16"),
@@ -446,7 +437,6 @@ json reachOf(const PathInputs& in, const std::string& tunnel, bool everything, c
         return out;
     const Port& from = self->second;
 
-    // What each port of the same router has behind it, in the order the interfaces are listed.
     struct At { std::string name; bool outside; std::vector<Range> reached; };
     std::vector<At> at;
     for (const auto& i : in.interfaces)
@@ -463,7 +453,7 @@ json reachOf(const PathInputs& in, const std::string& tunnel, bool everything, c
         for (auto& a : at)
             if (!a.outside)
                 for (const auto& n : ports.at(a.name).networks)
-                    if (!covers(*rangeOf("169.254.0.0/16"), n))   // the link between two tunnel ends
+                    if (!covers(*rangeOf("169.254.0.0/16"), n))
                         a.reached.push_back(n);
     }
     else
@@ -487,7 +477,7 @@ json reachOf(const PathInputs& in, const std::string& tunnel, bool everything, c
                             narrowest = n;
                         }
                     }
-                    else if (covers(*want, n))   // part of what was asked for has a route of its own
+                    else if (covers(*want, n))
                     {
                         a.reached.push_back(n);
                         found = found || !a.outside;
@@ -504,7 +494,6 @@ json reachOf(const PathInputs& in, const std::string& tunnel, bool everything, c
 
     for (auto& a : at)
     {
-        // A tunnel with no more than its own address behind it leads nowhere anyone would go.
         const bool site = a.name.rfind("tunnel", 0) == 0;
         const std::size_t own = site && everything ? in.routes.value("networks", json::object()).count(a.name) : 1;
         if (a.reached.empty() || !own)
@@ -534,7 +523,6 @@ json reachOf(const PathInputs& in, const std::string& tunnel, bool everything, c
         out["inside"].push_back(std::move(row));
     }
     out["internet"] = everything || !out["online"].empty();
-    // Ports before tunnels, and where most of it is first.
     std::stable_sort(out["inside"].begin(), out["inside"].end(), [](const json& a, const json& b)
     {
         return std::make_pair(a.contains("tunnel"), -a["total"].get<int>()) < std::make_pair(b.contains("tunnel"), -b["total"].get<int>());
@@ -583,7 +571,6 @@ json pathsOut(const PathInputs& in)
             return out.back();
         };
 
-        // Forwarding rules are read before the routing table, and the first that fits ends it.
         bool overruled = false;
         for (const auto& r : in.pbf)
         {
@@ -613,9 +600,6 @@ json pathsOut(const PathInputs& in)
             way["via"] = w.via;
         }
 
-        // Without a routing table, a source NAT rule from this zone to an outside port's is the word
-        // on where its traffic goes: through its own router, or failing that the one that router hands
-        // the traffic to.
         if (in.routes.empty() && !overruled)
         {
             std::vector<std::string> same, other;

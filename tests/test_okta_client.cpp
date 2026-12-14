@@ -1,13 +1,3 @@
-// authd's OIDC client, over the half that never touches the network.
-//
-// buildAuthorizeUrl() is where the browser is sent, so every security parameter of the flow is
-// decided here and nowhere else: the PKCE challenge, the single-use state, the nonce. A mistake in
-// this string is not a failure — the login still works — it is a downgrade nobody notices.
-//
-// exchangeAndVerify() is exercised only up to the point where it would call the IdP; the guards
-// before that (disabled, unknown state, replayed state) are what stop a forged callback, and they
-// all run before a single byte leaves the process.
-
 #include "service/auth/OktaClient.h"
 
 #include "util/Logger.h"
@@ -42,8 +32,6 @@ OktaClient configured(const OktaClient::Config& cfg)
     return c;
 }
 
-// Split "https://host/path?a=1&b=2" into its query parameters, leaving the values percent-encoded
-// so the encoding itself stays visible to the assertions.
 std::map<std::string, std::string> queryOf(const std::string& url)
 {
     std::map<std::string, std::string> out;
@@ -82,9 +70,6 @@ bool isLowerHex(const std::string& s)
     return !s.empty();
 }
 
-// An IdP that cannot be reached and cannot be resolved either: port 1 on the loopback refuses
-// immediately, so a test that walks into the HTTP call fails in microseconds instead of waiting
-// out a timeout, and never depends on the machine having a network.
 OktaClient::Config unreachableIdp()
 {
     auto cfg = baseConfig();
@@ -94,8 +79,6 @@ OktaClient::Config unreachableIdp()
 }
 
 }
-
-// ── buildAuthorizeUrl: refusals ─────────────────────────────────────────────────────────────────
 
 TEST(OktaAuthorizeUrl, RefusesWhenOidcIsDisabled)
 {
@@ -132,8 +115,6 @@ TEST(OktaAuthorizeUrl, RefusesAnIssuerWithNoHost)
     EXPECT_EQ("bad issuer", r.error);
 }
 
-// ── buildAuthorizeUrl: the parameters that make the flow safe ───────────────────────────────────
-
 TEST(OktaAuthorizeUrl, CarriesEveryParameterTheFlowDependsOn)
 {
     const auto r = configured(baseConfig()).buildAuthorizeUrl();
@@ -156,7 +137,6 @@ TEST(OktaAuthorizeUrl, PkceChallengeIsBase64UrlOfASha256Digest)
     const auto q = queryOf(configured(baseConfig()).buildAuthorizeUrl().authorizeUrl);
     const std::string challenge = q.at("code_challenge");
 
-    // 32 raw bytes, unpadded base64url: 43 characters from an alphabet that needs no escaping.
     EXPECT_EQ(43u, challenge.size());
     EXPECT_EQ(std::string::npos, challenge.find_first_not_of(
                                      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"))
@@ -168,8 +148,6 @@ TEST(OktaAuthorizeUrl, ReturnedStateIsTheOneInTheUrl)
     const auto r = configured(baseConfig()).buildAuthorizeUrl();
     ASSERT_TRUE(r.success) << r.error;
 
-    // The caller stores r.state to match the callback against; if it ever diverged from the URL,
-    // every login would fail closed — or worse, be matched against the wrong pending transaction.
     EXPECT_EQ(r.state, queryOf(r.authorizeUrl).at("state"));
     EXPECT_EQ(32u, r.state.size());
     EXPECT_TRUE(isLowerHex(r.state)) << r.state;
@@ -189,8 +167,6 @@ TEST(OktaAuthorizeUrl, EveryCallMintsFreshStateNonceAndChallenge)
     EXPECT_NE(queryOf(first.authorizeUrl).at("code_challenge"), queryOf(second.authorizeUrl).at("code_challenge"))
         << "a reused verifier makes PKCE decorative";
 }
-
-// ── buildAuthorizeUrl: the issuer becomes the origin ────────────────────────────────────────────
 
 TEST(OktaAuthorizeUrl, OmitsTheDefaultPortAndKeepsAnyOther)
 {
@@ -222,14 +198,10 @@ TEST(OktaAuthorizeUrl, HandlesAnIssuerWithNoPathAndOneWithATrailingSlash)
         << "a trailing slash must not produce a doubled separator";
 }
 
-// ── buildAuthorizeUrl: encoding ─────────────────────────────────────────────────────────────────
-
 TEST(OktaAuthorizeUrl, PercentEncodesTheRedirectUri)
 {
     const auto q = queryOf(configured(baseConfig()).buildAuthorizeUrl().authorizeUrl);
 
-    // Left raw, the ':' and '/' of the redirect URI would read as structure to whatever parses the
-    // query next.
     EXPECT_EQ("https%3A%2F%2Fpretzel.local%2Fapi%2Fauth%2Foidc%2Fcallback", q.at("redirect_uri"));
 }
 
@@ -252,8 +224,6 @@ TEST(OktaAuthorizeUrl, PercentEncodesAClientIdContainingQueryDelimiters)
     EXPECT_EQ(0u, q.count("injected")) << "an unescaped '&' would have smuggled in a parameter";
 }
 
-// ── exchangeAndVerify: the guards that run before any network call ──────────────────────────────
-
 TEST(OktaExchange, RefusesWhenOidcIsDisabled)
 {
     auto cfg = baseConfig();
@@ -267,7 +237,7 @@ TEST(OktaExchange, RefusesWhenOidcIsDisabled)
 TEST(OktaExchange, RejectsAStateItNeverIssued)
 {
     auto client = configured(baseConfig());
-    client.buildAuthorizeUrl();   // a pending transaction exists, just not this one
+    client.buildAuthorizeUrl();
 
     const auto r = client.exchangeAndVerify("code", "0123456789abcdef0123456789abcdef");
     EXPECT_FALSE(r.success);
@@ -291,8 +261,6 @@ TEST(OktaExchange, ConsumesTheStateSoACallbackCannotBeReplayed)
     const auto start = client.buildAuthorizeUrl();
     ASSERT_TRUE(start.success) << start.error;
 
-    // First use gets past the state check and dies at the token endpoint, which is unreachable by
-    // construction — the point is only that the transaction was spent on the way through.
     const auto first = client.exchangeAndVerify("code", start.state);
     EXPECT_FALSE(first.success);
     EXPECT_NE("unknown or expired state", first.error) << "the state should have been accepted: " << first.error;
@@ -311,14 +279,10 @@ TEST(OktaExchange, ReportsTheTransportFailureRatherThanASilentFalse)
     const auto r = client.exchangeAndVerify("code", start.state);
     ASSERT_FALSE(r.success);
 
-    // Whatever went wrong, the operator needs more than "login failed" in the log.
     EXPECT_NE(std::string::npos, r.error.find("token endpoint failed")) << r.error;
     EXPECT_LT(std::string("token endpoint failed: ").size(), r.error.size()) << "no detail after the prefix";
 }
 
-// OktaClient::configure() logs, and LOG_* dereferences the logger without checking it — an
-// uninitialised one is a null shared_ptr, so the first enabled config would segfault. Initialise it
-// into a scratch file and mute it: this suite asserts on return values, not on log lines.
 int main(int argc, char** argv)
 {
     const auto logFile = std::filesystem::temp_directory_path() / "pretzel-tests" / "okta-client.log";

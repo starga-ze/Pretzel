@@ -1,19 +1,7 @@
-/* ============================================================
-   collection.css — Insight › API Collection
-   ------------------------------------------------------------
-   Sibling of topology.css and deliberately its opposite surface. Infrastructure is a picture, drawn
-   on a dark operations canvas; API Collection is a READING — hundreds of streams whose payloads
-   share no schema, so the only thing that can be shown across all of them is the rhythm of the
-   calls. That wants a light, dense, scannable page, not a wall display.
-
-   The streams themselves are an NMS.table, styled in main.css with the Configuration tables. What is
-   here is this page's own: the stat tiles, the spark, the waiting states and the drawer.
-   ============================================================ */
-
 .col-page {
   display: flex;
   flex-direction: column;
-  gap: 20px;   /* .cfg-page's */
+  gap: 20px;
   min-height: 0;
 }
 
@@ -36,7 +24,6 @@
   100% { box-shadow: 0 0 0 0 rgba(22,163,74,0); }
 }
 
-/* ── Site and device ────────────────────────────────────────────────────────── */
 .col-scope { display: flex; flex-wrap: wrap; gap: 8px 18px; }
 .col-scope:empty { display: none; }
 .col-pick { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-muted); }
@@ -44,7 +31,6 @@
 .col-pick + .col-pick .cs { width: 270px; }
 .col-pick .cs-trigger { height: 28px; padding: 0 10px; font-size: 11.5px; }
 
-/* ── Summary tiles ──────────────────────────────────────────────────────────── */
 .col-tiles {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(158px, 1fr)); gap: 9px;
 }
@@ -66,7 +52,6 @@
 .col-tile.is-alert .col-tile-v { color: var(--red); }
 .col-tile.is-warn  .col-tile-v { color: var(--orange); }
 
-/* ── Shared by the table and the drawer ─────────────────────────────────────── */
 .col-kind {
   font-size: 9px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
   padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-muted);
@@ -94,9 +79,6 @@
 .col-state.disabled { color: var(--text-muted); }
 .col-state.error    { color: var(--ink-red); }
 
-/* Spark — one bar per poll, height by latency, colour by outcome. Bars are drawn at a fixed 4px and
-   must stay 4px, or the same rhythm would look different from row to row; a narrower column crops the
-   oldest ones (see sparkHtml). */
 .col-spark { display: block; width: 100%; max-width: 118px; height: 26px; }
 .col-spark rect { fill: var(--green); }
 .col-spark rect.bad { fill: var(--red); }
@@ -107,7 +89,6 @@
   font-size: 10.5px; color: var(--text-muted); padding: 2px 2px 0;
 }
 
-/* ── Drawer ─────────────────────────────────────────────────────────────────── */
 .col-drawer {
   position: fixed; top: 0; right: 0; bottom: 0; width: min(720px, 92vw);
   background: var(--surface); border-left: 1px solid var(--border); box-shadow: var(--shadow);
@@ -165,7 +146,6 @@
 .col-banner.warn { background: var(--tint-orange); border-color: color-mix(in srgb, var(--orange) 30%, var(--border)); color: var(--ink-orange); }
 .col-banner.warn b { color: var(--ink-orange); }
 
-/* Success ratio bar for the window. */
 .col-ratio { height: 8px; border-radius: 999px; background: var(--tint-red); overflow: hidden; }
 .col-ratio > span { display: block; height: 100%; background: var(--green); }
 
@@ -177,7 +157,6 @@
 .col-mini-v { font-size: 15px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; margin-top: 2px; }
 .col-mini-v small { font-size: 10px; font-weight: 600; color: var(--text-muted); }
 
-/* Sample timeline. */
 .col-samples { display: flex; flex-direction: column; }
 .col-sample {
   display: grid; grid-template-columns: 8px 1fr 54px 62px 60px; align-items: center; gap: 9px;
@@ -200,8 +179,6 @@
 .col-more:hover { color: var(--text); }
 .col-more[disabled] { opacity: .55; cursor: default; }
 
-/* Derived record table — columns come from the payload itself, so it scrolls sideways rather than
-   compressing values that a different API would need at full width. */
 .col-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 9px; }
 table.col-table { border-collapse: collapse; width: 100%; font-size: 11px; }
 table.col-table th, table.col-table td {
@@ -221,7 +198,6 @@ table.col-table tr:hover td { background: var(--surface-hover); }
 }
 .col-null { color: var(--text-muted); opacity: .6; }
 
-/* JSON tree. */
 .col-tree { font-family: var(--font-mono); font-size: 10.5px; line-height: 1.65; color: var(--text); }
 .col-tree .k { color: var(--ink-violet); }
 .col-tree .s { color: var(--ink-green); }
@@ -242,8 +218,6 @@ table.col-table tr:hover td { background: var(--surface-hover); }
   padding: 10px 12px; margin: 0; white-space: pre-wrap; word-break: break-word;
   max-height: 62vh; overflow: auto;
 }
-/* Not `.col-actions`: main.css already owns that name for a table's actions COLUMN and pins it to
-   90px, which silently squeezed this row until every chip wrapped onto its own line. */
 .col-toolrow { display: flex; align-items: center; gap: 7px; margin-bottom: 9px; flex-wrap: wrap; }
 .col-btn {
   font: inherit; font-size: 11px; font-weight: 600; color: var(--text-secondary);
@@ -259,23 +233,6 @@ table.col-table tr:hover td { background: var(--surface-hover); }
   .col-kv dd { margin-bottom: 7px; }
 }
 
-/* ── Fetching ────────────────────────────────────────────────────────────────
-   The same waiting indicator Insight ▸ Infrastructure uses, in this page's palette. The two fetch
-   very differently — that one asks a daemon to compose, this one reads the database — but from the
-   operator's side both are "the scope changed, the page is getting it", and one waiting state for
-   both is one thing to learn instead of two.
-
-   Its own height rather than absolute positioning: the container is sized by its content, so
-   `inset: 0` over an empty one collapses and pins this to the top. */
-/* The full-page states — "pick a site" and the fetching ring — share one shell with Insight ▸
-   Infrastructure's canvas: same 460px floor, same corner radius, same gradient geometry. Same
-   component, each page's own palette, so moving between the two Insight pages does not feel like
-   moving between two products.
-
-   Takes the space left on the page, so "centre" is the centre of what the operator sees
-   rather than of a fixed box near the top. `.content-body` already fills the viewport, so the
-   container only has to claim the remainder — and only while it holds one of these, leaving the
-   table alone. */
 .col-main:has(.col-panel) { flex: 1 1 auto; }
 .col-panel {
   min-height: 460px; height: 100%;
@@ -283,12 +240,6 @@ table.col-table tr:hover td { background: var(--surface-hover); }
   gap: 2px; text-align: center; padding: 24px;
   border: 1px solid var(--border); border-radius: var(--radius);
 
-  /* The exact wash Insight ▸ Infrastructure's canvas uses, per theme — same geometry, same hues,
-     same alphas. Copied as literals rather than built from --blue/--accent: those tokens shift hue
-     between themes (#2563eb vs #60a5fa), so the "same" gradient would have come out a different
-     colour on each, which is what made the two pages look unrelated. The wash is also tuned per
-     theme rather than shared, because an 8% tint reads as a glow on near-black and as nothing at
-     all on paper-white. */
   background:
     radial-gradient(1100px 460px at 50% -10%, rgba(37,99,235,.07), transparent 65%),
     radial-gradient(700px 420px at 100% 110%, rgba(249,115,22,.06), transparent 60%),
@@ -307,7 +258,7 @@ table.col-table tr:hover td { background: var(--surface-hover); }
 .col-panel-s { font-size: 13px; color: var(--text-muted); max-width: 460px; line-height: 1.5; }
 
 .col-ring-wrap { position: relative; width: 128px; height: 128px; }
-.col-ring { width: 100%; height: 100%; transform: rotate(-90deg); }   /* 0% starts at 12 o'clock */
+.col-ring { width: 100%; height: 100%; transform: rotate(-90deg); }
 .col-ring .cr-track { fill: none; stroke: var(--border); stroke-width: 6; }
 .col-ring .cr-fill {
   fill: none; stroke: var(--accent); stroke-width: 6; stroke-linecap: round;
@@ -321,8 +272,6 @@ table.col-table tr:hover td { background: var(--surface-hover); }
 }
 .col-ring-pct small { font-size: 12px; font-weight: 600; color: var(--text-muted); margin-left: 1px; }
 
-/* A slow sweep behind the ring, so it still reads as alive at the moments the percentage is not
-   visibly moving. */
 .col-ring-wrap::after {
   content: ''; position: absolute; inset: -6px; border-radius: 50%;
   border: 1px solid transparent; border-top-color: var(--accent); opacity: .4;

@@ -3,10 +3,13 @@
 #include "ipc/IpcProtocol.h"
 #include "ipc/IpcServer.h"
 #include "util/Logger.h"
+#include "util/LogThrottle.h"
 
 #include <cerrno>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
+#include <cstring>
 
 using namespace pz::ipc;
 
@@ -37,13 +40,14 @@ void IpcServerHandler::handleAccept(pz::socket::UnixDomainSocket& listener,
                 break;
             }
 
-            LOG_ERROR("accept failed (errno={})", errno);
+            LOG_ERROR("IPC accept failed; pending daemon connections deferred to next event (errno={}, error={})",
+                      errno, std::strerror(errno));
             break;
         }
 
         if (connections.size() >= static_cast<std::size_t>(m_cfg.maxConnections))
         {
-            LOG_WARN("max connections reached (max={}, fd={})", m_cfg.maxConnections, fd);
+            LOG_WARN("IPC connection refused: connection limit reached (max={}, fd={})", m_cfg.maxConnections, fd);
             ::close(fd);
             continue;
         }
@@ -53,21 +57,21 @@ void IpcServerHandler::handleAccept(pz::socket::UnixDomainSocket& listener,
 
         if (!conn)
         {
-            LOG_ERROR("connection allocation failed (fd={})", fd);
+            LOG_ERROR("IPC connection refused: allocation failed (fd={})", fd);
             ::close(fd);
             continue;
         }
 
         if (!epoll.add(fd, EPOLLIN | EPOLLRDHUP))
         {
-            LOG_ERROR("epoll add connection failed (fd={})", fd);
+            LOG_ERROR("IPC connection refused: epoll registration failed (fd={}, errno={})", fd, errno);
             ::close(fd);
             continue;
         }
 
         connections.emplace(fd, std::move(conn));
 
-        LOG_INFO("accepted connection (fd={}, total={})", fd, connections.size());
+        LOG_DEBUG("IPC connection accepted (fd={}, connections={})", fd, connections.size());
     }
 }
 
@@ -122,20 +126,20 @@ void IpcServerHandler::closeConnection(int fd,
     epoll.del(fd);
     connections.erase(it);
 
-    LOG_INFO("connection removed (fd={}, total={})", fd, connections.size());
+    LOG_DEBUG("IPC connection closed (fd={}, connections={})", fd, connections.size());
 }
 
 bool IpcServerHandler::ingress(int fd, pz::ipc::IpcFrameView frame)
 {
     if (frame.empty())
     {
-        LOG_WARN("ingress frame is empty (fd={})", fd);
+        LOG_WARN("IPC frame dropped: empty frame (fd={})", fd);
         return false;
     }
 
     if (!m_rxRouter)
     {
-        LOG_WARN("RxRouter is not initialized");
+        LOG_ERROR("IPC frame dropped: rx router is not wired (fd={})", fd);
         return false;
     }
 
@@ -144,24 +148,26 @@ bool IpcServerHandler::ingress(int fd, pz::ipc::IpcFrameView frame)
     const auto rc = m_codec.decode(frame, msg);
     if (rc != pz::ipc::IpcDecodeResult::Ok)
     {
-        LOG_ERROR("ingress decode failed (fd={}, rc={}, frame_size={})", fd, static_cast<int>(rc), frame.size);
+        LOG_ERROR(
+            "IPC frame dropped: decode failed — protocol mismatch between daemons? (fd={}, rc={}, frame_bytes={})", fd,
+            static_cast<int>(rc), frame.size);
         return false;
     }
 
     if (!msg)
     {
-        LOG_ERROR("ingress decode returned null message (fd={}, frame_size={})", fd, frame.size);
+        LOG_ERROR("IPC frame dropped: decoder returned no message (fd={}, frame_bytes={})", fd, frame.size);
         return false;
     }
 
     if (!bindRoute(msg->getSrc(), fd))
     {
-        LOG_ERROR("ingress rejected, route validation failed (src={}, fd={})",
+        LOG_ERROR("IPC message rejected: sender's route is bound to another connection (src={}, fd={})",
                   pz::ipc::IpcProtocol::daemonToStr(msg->getSrc()), fd);
         return false;
     }
 
-    LOG_TRACE("IPC ingress message dump:\n{}", msg->dump());
+    LOG_TRACE("IPC rx message:\n{}", msg->dump());
 
     m_rxRouter->handleIpcMessage(std::move(msg));
 
@@ -172,13 +178,13 @@ void IpcServerHandler::egress(std::unique_ptr<pz::ipc::IpcMessage> msg)
 {
     if (!msg)
     {
-        LOG_WARN("egress message is not initialized");
+        LOG_WARN("IPC send dropped: message is null");
         return;
     }
 
     if (!m_ipcServer)
     {
-        LOG_ERROR("ipcServer is not initialized");
+        LOG_ERROR("IPC send dropped: IPC server is not wired");
         return;
     }
 
@@ -202,7 +208,12 @@ void IpcServerHandler::unicast(std::unique_ptr<pz::ipc::IpcMessage> msg)
     const int fd = findRoute(msg->getDst());
     if (fd < 0)
     {
-        LOG_WARN("no route for unicast (dst={})", pz::ipc::IpcProtocol::daemonToStr(msg->getDst()));
+        static std::unordered_map<int, pz::util::LogThrottle> s_noRouteThrottle;
+        auto& throttle = s_noRouteThrottle.try_emplace(static_cast<int>(msg->getDst()), std::chrono::seconds(60)).first->second;
+        if (throttle.allow())
+            LOG_WARN("IPC message dropped: destination daemon is not connected (dst={}, src={}, cmd={}, suppressed={})",
+                     pz::ipc::IpcProtocol::daemonToStr(msg->getDst()), pz::ipc::IpcProtocol::daemonToStr(msg->getSrc()),
+                     pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()), throttle.suppressed());
         return;
     }
 
@@ -216,13 +227,13 @@ void IpcServerHandler::broadcast(std::unique_ptr<pz::ipc::IpcMessage> msg)
         return;
     }
 
-    LOG_TRACE("IPC broadcast message dump:\n{}", msg->dump());
+    LOG_TRACE("IPC broadcast message:\n{}", msg->dump());
 
     std::vector<std::uint8_t> frame = m_codec.encode(msg);
     if (frame.empty())
     {
-        LOG_WARN("broadcast encode failed (cmd={}, payload_bytes={})", pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()),
-                 msg->getPayloadLen());
+        LOG_ERROR("IPC broadcast dropped: encode failed (cmd={}, payload_bytes={})",
+                  pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()), msg->getPayloadLen());
         return;
     }
 
@@ -242,8 +253,9 @@ void IpcServerHandler::broadcast(std::unique_ptr<pz::ipc::IpcMessage> msg)
 
         if (!m_ipcServer->enqueueFrame(state.fd, std::move(copiedFrame)))
         {
-            LOG_WARN("broadcast enqueue failed (daemon={}, fd={}, frame_bytes={})",
-                     pz::ipc::IpcProtocol::daemonToStr(daemon), state.fd, frame.size());
+            LOG_WARN("IPC broadcast not delivered to one daemon: enqueue failed (daemon={}, cmd={}, frame_bytes={})",
+                     pz::ipc::IpcProtocol::daemonToStr(daemon), pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()),
+                     frame.size());
         }
     }
 }
@@ -252,18 +264,18 @@ bool IpcServerHandler::sendFrame(int fd, const std::unique_ptr<pz::ipc::IpcMessa
 {
     if (!msg)
     {
-        LOG_WARN("sendFrame message is not initialized");
+        LOG_WARN("IPC send dropped: message is null (fd={})", fd);
         return false;
     }
 
-    LOG_TRACE("IPC egress message dump:\n{}", msg->dump());
+    LOG_TRACE("IPC tx message:\n{}", msg->dump());
 
     std::vector<std::uint8_t> frame = m_codec.encode(msg);
     if (frame.empty())
     {
-        LOG_WARN("egress encode failed (fd={}, dst={}, cmd={}, payload_bytes={})", fd,
-                 pz::ipc::IpcProtocol::daemonToStr(msg->getDst()), pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()),
-                 msg->getPayloadLen());
+        LOG_ERROR("IPC send dropped: encode failed (dst={}, cmd={}, payload_bytes={})",
+                  pz::ipc::IpcProtocol::daemonToStr(msg->getDst()), pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()),
+                  msg->getPayloadLen());
         return false;
     }
 
@@ -271,7 +283,8 @@ bool IpcServerHandler::sendFrame(int fd, const std::unique_ptr<pz::ipc::IpcMessa
 
     if (!m_ipcServer->enqueueFrame(fd, std::move(frame)))
     {
-        LOG_WARN("egress enqueue failed (fd={}, frame_bytes={})", fd, frameSize);
+        LOG_DEBUG("IPC send dropped: enqueue rejected (fd={}, dst={}, frame_bytes={})", fd,
+                  pz::ipc::IpcProtocol::daemonToStr(msg->getDst()), frameSize);
         return false;
     }
 
@@ -290,8 +303,8 @@ bool IpcServerHandler::bindRoute(pz::ipc::IpcDaemon daemon, int fd)
 
         m_runtimeTable.emplace(daemon, state);
 
-        LOG_DEBUG("runtime route added (daemon={}, fd={}, gen=1, total={})", pz::ipc::IpcProtocol::daemonToStr(daemon),
-                  fd, m_runtimeTable.size());
+        LOG_INFO("IPC peer registered (daemon={}, fd={}, peers={})", pz::ipc::IpcProtocol::daemonToStr(daemon), fd,
+                 m_runtimeTable.size());
         return true;
     }
 
@@ -299,14 +312,15 @@ bool IpcServerHandler::bindRoute(pz::ipc::IpcDaemon daemon, int fd)
 
     if (state.fd == fd)
     {
-        LOG_TRACE("runtime route unchanged (daemon={}, fd={}, ready={}, gen={})",
-                  pz::ipc::IpcProtocol::daemonToStr(daemon), fd, state.ready, state.generation);
+        LOG_TRACE("IPC route unchanged (daemon={}, fd={}, ready={}, gen={})", pz::ipc::IpcProtocol::daemonToStr(daemon),
+                  fd, state.ready, state.generation);
         return true;
     }
 
     if (state.fd >= 0 && state.fd != fd)
     {
-        LOG_ERROR("runtime route hijack attempt blocked (daemon={}, old_fd={}, new_fd={})",
+        LOG_ERROR("IPC route takeover refused: daemon is already bound to a live connection — duplicate daemon "
+                  "instance? (daemon={}, bound_fd={}, new_fd={})",
                   pz::ipc::IpcProtocol::daemonToStr(daemon), state.fd, fd);
         return false;
     }
@@ -316,8 +330,8 @@ bool IpcServerHandler::bindRoute(pz::ipc::IpcDaemon daemon, int fd)
     state.appliedVersion = 0;
     state.generation++;
 
-    LOG_DEBUG("runtime route rebound (daemon={}, fd={}, ready=false, gen={})",
-              pz::ipc::IpcProtocol::daemonToStr(daemon), fd, state.generation);
+    LOG_INFO("IPC peer reconnected (daemon={}, fd={}, gen={})", pz::ipc::IpcProtocol::daemonToStr(daemon), fd,
+             state.generation);
 
     return true;
 }
@@ -353,7 +367,8 @@ void IpcServerHandler::removeRoute(int fd)
         state.ready = false;
         state.appliedVersion = 0;
 
-        LOG_DEBUG("runtime route removed (daemon={}, fd={})", pz::ipc::IpcProtocol::daemonToStr(daemon), fd);
+        LOG_INFO("IPC peer disconnected; messages to it are dropped until it reconnects (daemon={}, fd={})",
+                 pz::ipc::IpcProtocol::daemonToStr(daemon), fd);
     }
 }
 
@@ -362,7 +377,8 @@ void IpcServerHandler::markRuntimeReady(pz::ipc::IpcDaemon daemon, bool ready, u
     auto it = m_runtimeTable.find(daemon);
     if (it == m_runtimeTable.end())
     {
-        LOG_WARN("markRuntimeReady failed, daemon not found (daemon={})", pz::ipc::IpcProtocol::daemonToStr(daemon));
+        LOG_WARN("RuntimeReady ignored: daemon never sent ClientHello (daemon={})",
+                 pz::ipc::IpcProtocol::daemonToStr(daemon));
         return;
     }
 
@@ -378,8 +394,8 @@ void IpcServerHandler::markRuntimeReady(pz::ipc::IpcDaemon daemon, bool ready, u
 
     if (it->second.ready != prevReady || it->second.appliedVersion != prevVersion)
     {
-        LOG_INFO("runtime ready changed (daemon={}, fd={}, ready={}, applied_version={})",
-                 pz::ipc::IpcProtocol::daemonToStr(daemon), it->second.fd, it->second.ready, it->second.appliedVersion);
+        LOG_INFO("Daemon runtime state changed (daemon={}, ready={}, applied_version={})",
+                 pz::ipc::IpcProtocol::daemonToStr(daemon), it->second.ready, it->second.appliedVersion);
     }
 }
 

@@ -11,6 +11,7 @@
 #include "ipc/IpcMessage.h"
 #include "ipc/IpcProtocol.h"
 #include "util/Logger.h"
+#include "util/LogThrottle.h"
 
 #include <nlohmann/json.hpp>
 
@@ -26,13 +27,6 @@ namespace pz::mgmtd
 
 using json = nlohmann::json;
 
-// Every managed device is judged on the same three-layer dependency ladder, regardless of type:
-//   reachable  — can we reach it at all      (NGFW: ICMP · SASE: getPrismaAccessIP control-plane)
-//   credential — do we hold valid access     (the device's bound API Key / OAuth token)
-//   api        — does a real API call answer  (the device's connector's last collection sample)
-// Each layer is "ok" / "fail" / "unknown" (unknown = nothing configured for that layer yet). engined
-// owns devices.status (reachable); the credential and api layers are derived here by joining the
-// operator's config (which API Key / connector each device carries) with the runtime state tables.
 void StatusController::deviceStatus(MgmtdServiceManager& sm, const pz::http::HttpRequest& req, pz::http::HttpResponse& resp)
 {
     (void)sm;
@@ -43,9 +37,8 @@ void StatusController::deviceStatus(MgmtdServiceManager& sm, const pz::http::Htt
     {
         auto& db = pz::db::Database::instance();
 
-        // credential state, keyed by API Key (auth_profile) oid.
-        std::unordered_map<std::string, bool> credOk;   // oid -> healthy (stored + last test ok + unexpired)
-        std::unordered_map<std::string, bool> credSeen;  // oid -> a row exists
+        std::unordered_map<std::string, bool> credOk;
+        std::unordered_map<std::string, bool> credSeen;
         for (const auto& r : db.queryRows(
                  "SELECT oid, (key_enc IS NOT NULL AND last_test_ok "
                  "AND (expires_at IS NULL OR expires_at > now()))::int FROM api_credential_state"))
@@ -56,7 +49,6 @@ void StatusController::deviceStatus(MgmtdServiceManager& sm, const pz::http::Htt
             credOk[r[0]] = (r[1] == "1");
         }
 
-        // latest collection outcome per connector.
         std::unordered_map<std::string, bool> apiOk;
         for (const auto& r : db.queryRows(
                  "SELECT DISTINCT ON (connector_oid) connector_oid, ok::int "
@@ -67,8 +59,7 @@ void StatusController::deviceStatus(MgmtdServiceManager& sm, const pz::http::Htt
             apiOk[r[0]] = (r[1] == "1");
         }
 
-        // device reachability from engined's projection.
-        std::unordered_map<std::string, std::string> reachable;   // device oid -> status
+        std::unordered_map<std::string, std::string> reachable;
         for (const auto& r : db.queryRows("SELECT oid, COALESCE(status,'') FROM ngfw_device "
                                           "UNION ALL SELECT oid, COALESCE(status,'') FROM sase_device"))
         {
@@ -76,11 +67,9 @@ void StatusController::deviceStatus(MgmtdServiceManager& sm, const pz::http::Htt
                 reachable[r[0]] = r.size() > 1 ? r[1] : std::string();
         }
 
-        // config: which API Key / connector each device carries.
         const auto& api = pz::config::Config::section(pz::config::scope::kPretzel, "connector");
         const auto& site = pz::config::Config::section(pz::config::scope::kPretzel, "site");
 
-        // device oid -> best credential layer across its bound API Keys.
         std::unordered_map<std::string, std::string> credLayer;
         for (const auto& p : api.value("api_credentials", json::array()))
         {
@@ -93,12 +82,10 @@ void StatusController::deviceStatus(MgmtdServiceManager& sm, const pz::http::Htt
             const bool seen = credSeen.count(oid) != 0;
             const std::string layer = !seen ? "unknown" : (credOk[oid] ? "ok" : "fail");
             auto& cur = credLayer[dev];
-            // ok wins over fail wins over unknown.
             if (cur.empty() || layer == "ok" || (layer == "fail" && cur == "unknown"))
                 cur = layer;
         }
 
-        // device oid -> best api layer across its connectors.
         std::unordered_map<std::string, std::string> apiLayer;
         for (const auto& c : api.value("connectors", json::array()))
         {
@@ -138,7 +125,10 @@ void StatusController::deviceStatus(MgmtdServiceManager& sm, const pz::http::Htt
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("device status query failed: {}", e.what());
+        static pz::util::LogThrottle s_queryThrottle{std::chrono::seconds(60)};
+        if (s_queryThrottle.allow())
+            LOG_ERROR("Device status query failed; request answered with an error (error={}, suppressed={})", e.what(),
+                      s_queryThrottle.suppressed());
     }
 
     fill(resp, 200, out.dump());

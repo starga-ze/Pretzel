@@ -66,7 +66,6 @@ std::vector<std::string> probeExcludedIps()
     return result;
 }
 
-// A device target is host[:port]; the port belongs to its HTTPS API and ICMP has none.
 std::string pingAddress(const std::string& target)
 {
     const auto colon = target.find(':');
@@ -75,13 +74,9 @@ std::string pingAddress(const std::string& target)
     return target.substr(0, colon);
 }
 
-// Explicit per-object targets (Inventory). Only `direct` (IP-based) objects are ICMP-probed —
-// `tenant` objects have no IP and are health-checked elsewhere. Disabled objects are skipped.
 std::vector<std::string> probeExplicitTargets()
 {
     std::vector<std::string> result;
-    // Only NGFW devices have an address to ping (SASE is reached through its tenant API), so read
-    // just the ngfw_devices array. Devices are declared once, next to the sites they belong to.
     const auto& cfg = pz::config::Config::section(pz::config::scope::kPretzel, "site");
     for (const auto& t : cfg.value("ngfw_devices", nlohmann::json::array()))
     {
@@ -109,14 +104,14 @@ void IcmpService::start()
     for (const auto& ip : probeExcludedIps())
         m_localIps.insert(ip);
 
-    LOG_INFO("probe service started");
+    LOG_DEBUG("ICMP probe service started (excluded_local_ips={})", m_localIps.size());
 }
 
 std::unique_ptr<ProbedEvent> IcmpService::schedule(std::chrono::steady_clock::time_point now)
 {
     if (!m_eventFactory)
     {
-        LOG_ERROR("EventFactory is not initialized");
+        LOG_ERROR("ICMP probe scheduling stalled: event factory is not wired");
         return nullptr;
     }
 
@@ -140,7 +135,7 @@ std::unique_ptr<ProbedEvent> IcmpService::schedule(std::chrono::steady_clock::ti
             m_lastReplyAt = now;
             m_state = State::WaitingReplies;
 
-            LOG_TRACE("all probes sent, waiting replies (idle_timeout_ms={}, max_timeout_ms={})",
+            LOG_TRACE("ICMP sweep: all echoes sent, waiting for replies (idle_timeout_ms={}, max_timeout_ms={})",
                       std::chrono::duration_cast<std::chrono::milliseconds>(replyIdleTimeout()).count(),
                       std::chrono::duration_cast<std::chrono::milliseconds>(replyMaxWaitTimeout()).count());
         }
@@ -167,7 +162,7 @@ void IcmpService::handleEvent(ProbedServiceManager& serviceManager, const IcmpEv
 {
     if (!m_actionFactory)
     {
-        LOG_ERROR("ActionFactory is not initialized");
+        LOG_ERROR("ICMP probe event dropped: action factory is not wired");
         return;
     }
 
@@ -210,7 +205,7 @@ void IcmpService::handleEvent(ProbedServiceManager& serviceManager, const IcmpEv
 
     default:
     {
-        LOG_DEBUG("unhandled event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_DEBUG("ICMP probe event ignored: unhandled type (type={})", static_cast<std::uint32_t>(event.type()));
         break;
     }
     }
@@ -224,7 +219,7 @@ void IcmpService::handleAction(ProbedServiceManager& serviceManager, const IcmpA
     {
         if (m_state == State::Sending || m_state == State::WaitingReplies)
         {
-            LOG_DEBUG("skip StartProbe while active (state={})", static_cast<int>(m_state));
+            LOG_DEBUG("ICMP sweep request ignored: a sweep is already running (state={})", static_cast<int>(m_state));
             return;
         }
 
@@ -243,7 +238,7 @@ void IcmpService::handleAction(ProbedServiceManager& serviceManager, const IcmpA
     {
         if (m_state != State::Sending)
         {
-            LOG_DEBUG("skip SendProbeBatch (state={})", static_cast<int>(m_state));
+            LOG_DEBUG("ICMP batch skipped: not in sending state (state={})", static_cast<int>(m_state));
             return;
         }
 
@@ -259,7 +254,7 @@ void IcmpService::handleAction(ProbedServiceManager& serviceManager, const IcmpA
 
     default:
     {
-        LOG_DEBUG("unhandled action (type={})", static_cast<std::uint32_t>(action.type()));
+        LOG_DEBUG("ICMP probe action ignored: unhandled type (type={})", static_cast<std::uint32_t>(action.type()));
         break;
     }
     }
@@ -279,11 +274,13 @@ void IcmpService::beginProbeSession()
     {
         m_lastAliveCount = 0;
         m_state = State::Idle;
-        LOG_INFO("no devices configured — skipping probe sweep (reporting 0 alive)");
+        if (!m_noTargetsReported)
+            LOG_INFO("ICMP sweep skipped: no devices with a management IP are configured; reporting 0 reachable");
+        m_noTargetsReported = true;
+        m_reportedAliveCount.reset();
         return;
     }
 
-    // Explicit per-object targets only (scan_cidr sweep removed). Skip excluded/local IPs.
     for (const auto& configured : explicitTargets)
     {
         const std::string ip = pingAddress(configured);
@@ -315,7 +312,7 @@ void IcmpService::beginProbeSession()
     m_lastReplyAt = {};
     m_state = State::Sending;
 
-    LOG_DEBUG("starting probe cycle (targets={})", m_targets.size());
+    LOG_DEBUG("ICMP sweep started (targets={})", m_targets.size());
 }
 
 void IcmpService::sendProbeBatch(ProbedServiceManager& serviceManager)
@@ -328,7 +325,7 @@ void IcmpService::sendProbeBatch(ProbedServiceManager& serviceManager)
     {
         auto& target = m_targets[m_nextSendIndex];
 
-        LOG_TRACE("send echo request (dst={}, seq={})", target.ip, target.sequence);
+        LOG_TRACE("ICMP echo request queued (dst={}, seq={})", target.ip, target.sequence);
 
         auto packet = buildEchoRequestPacket(target.sequence);
         serviceManager.txRouter().handleIcmpPacket(std::move(packet), target.ip);
@@ -339,7 +336,7 @@ void IcmpService::sendProbeBatch(ProbedServiceManager& serviceManager)
 
     m_lastBatchSentAt = now;
 
-    LOG_DEBUG("sent batch (count={}, progress={}/{})", sentCount, m_nextSendIndex, m_targets.size());
+    LOG_TRACE("ICMP batch sent (count={}, progress={}/{})", sentCount, m_nextSendIndex, m_targets.size());
 }
 
 void IcmpService::onEchoReply(const IcmpEvent& event)
@@ -349,20 +346,21 @@ void IcmpService::onEchoReply(const IcmpEvent& event)
     auto it = m_targetIndexByIp.find(srcIp);
     if (it == m_targetIndexByIp.end())
     {
-        LOG_TRACE("ignore echo reply from unknown (ip={})", srcIp);
+        LOG_TRACE("ICMP echo reply ignored: source is not a probe target (src={})", srcIp);
         return;
     }
 
     if (!canAcceptReply())
     {
-        LOG_DEBUG("late echo reply ignored (src={}, state={})", srcIp, static_cast<int>(m_state));
+        LOG_DEBUG("ICMP echo reply ignored: arrived after the sweep closed (src={}, state={})", srcIp,
+                  static_cast<int>(m_state));
         return;
     }
 
     const auto* packet = event.packet();
     if (!packet)
     {
-        LOG_WARN("ignore echo reply with null packet (src={})", srcIp);
+        LOG_DEBUG("ICMP echo reply ignored: null packet (src={})", srcIp);
         return;
     }
 
@@ -370,15 +368,15 @@ void IcmpService::onEchoReply(const IcmpEvent& event)
 
     if (packet->identifier() != m_identifier)
     {
-        LOG_TRACE("ignore echo reply id mismatch (src={}, recv={}, expected={})", srcIp, packet->identifier(),
-                  m_identifier);
+        LOG_TRACE("ICMP echo reply ignored: identifier mismatch (src={}, recv={}, expected={})", srcIp,
+                  packet->identifier(), m_identifier);
         return;
     }
 
     if (packet->sequence() != target.sequence)
     {
-        LOG_TRACE("ignore echo reply seq mismatch (src={}, recv={}, expected={})", srcIp, packet->sequence(),
-                  target.sequence);
+        LOG_TRACE("ICMP echo reply ignored: sequence mismatch (src={}, recv={}, expected={})", srcIp,
+                  packet->sequence(), target.sequence);
         return;
     }
 
@@ -389,14 +387,14 @@ void IcmpService::onEchoReply(const IcmpEvent& event)
 
     target.alive = true;
 
-    LOG_TRACE("reachable (ip={})", srcIp);
+    LOG_TRACE("ICMP echo reply matched; target reachable (ip={})", srcIp);
 }
 
 void IcmpService::completeProbeSession()
 {
     if (m_state != State::WaitingReplies)
     {
-        LOG_DEBUG("skip complete (state={})", static_cast<int>(m_state));
+        LOG_DEBUG("ICMP sweep completion skipped: not waiting for replies (state={})", static_cast<int>(m_state));
         return;
     }
 
@@ -414,12 +412,22 @@ void IcmpService::completeProbeSession()
 
     m_lastAliveCount = static_cast<std::uint32_t>(aliveIps.size());
 
-    LOG_TRACE("probe cycle complete (total={}, alive={}, dead={}, elapsed_ms={})", m_targets.size(), aliveIps.size(),
-             m_targets.size() - aliveIps.size(),
-             std::chrono::duration_cast<std::chrono::milliseconds>(now - m_probeStartedAt).count());
+    LOG_DEBUG("ICMP sweep complete (targets={}, reachable={}, unreachable={}, elapsed_ms={})", m_targets.size(),
+              aliveIps.size(), m_targets.size() - aliveIps.size(),
+              std::chrono::duration_cast<std::chrono::milliseconds>(now - m_probeStartedAt).count());
+
+    m_noTargetsReported = false;
+    if (!m_reportedAliveCount || *m_reportedAliveCount != m_lastAliveCount ||
+        m_reportedTargetCount != m_targets.size())
+    {
+        LOG_INFO("ICMP reachability changed (reachable={}/{}, previous={})", m_lastAliveCount, m_targets.size(),
+                 m_reportedAliveCount ? std::to_string(*m_reportedAliveCount) : std::string("none"));
+        m_reportedAliveCount = m_lastAliveCount;
+        m_reportedTargetCount = m_targets.size();
+    }
 
     for (const auto& ip : aliveIps)
-        LOG_TRACE("reachable (ip={})", ip);
+        LOG_TRACE("ICMP sweep: reachable (ip={})", ip);
 
     m_lastProbeCompletedAt = now;
     m_state = State::Idle;
@@ -449,7 +457,7 @@ bool IcmpService::replyWaitExpired(std::chrono::steady_clock::time_point now) co
             reason = "ReplyIdleTimeout|ReplyMaxWaitTimeout";
         }
 
-        LOG_DEBUG("probe wait expired (reason={}, idle_elapsed_ms={}/{}, max_elapsed_ms={}/{})", reason,
+        LOG_DEBUG("ICMP reply wait ended (reason={}, idle_elapsed_ms={}/{}, max_elapsed_ms={}/{})", reason,
                   idleElapsed.count(), duration_cast<milliseconds>(replyIdleTimeout()).count(), maxElapsed.count(),
                   duration_cast<milliseconds>(replyMaxWaitTimeout()).count());
     }
@@ -483,7 +491,6 @@ void IcmpService::sendProbeResult(ProbedServiceManager& serviceManager)
     {
         if (!t.alive)
             continue;
-        // engined matches these against ngfw_device.target, so report them as configured.
         for (const auto& configured : t.configured)
             ips.push_back(configured);
     }
@@ -498,7 +505,7 @@ void IcmpService::sendProbeResult(ProbedServiceManager& serviceManager)
     msg->setFlags(pz::ipc::IpcProtocol::toFlag(pz::ipc::IpcFlag::Response));
     msg->setPayload(reinterpret_cast<const std::uint8_t*>(payloadStr.data()), payloadStr.size());
 
-    LOG_DEBUG("sending ProbeResult to engined (alive={})", m_lastAliveCount);
+    LOG_DEBUG("ICMP probe result sent to engined (reachable={})", m_lastAliveCount);
 
     serviceManager.txRouter().handleIpcMessage(std::move(msg));
 }

@@ -1,36 +1,14 @@
-/* api-keys.js — Configuration ▸ API Credentials.
- *
- * An API Key is the credential pretzel uses against one device. It is bound to a Device rather
- * than floating free, because a PAN-OS key is issued by a specific box and is worthless on any
- * other — so "one credential, many devices" would be a fiction. The device also decides the
- * credential shape (NGFW: username/password today; SASE comes later).
- *
- * The operator supplies the key-generation endpoint, since customer estates run releases we do
- * not control. Testing happens from the list, not the editor: a key is a thing you keep and
- * re-verify, so the row carries its own Test action and Status.
- *
- * Config vs state: the record below is what the operator declared — name, device, endpoint,
- * account. Everything the system produces about the key (the issued secret, when it expires,
- * how the last test went) is runtime state and is kept apart, because writing it into
- * running_config would mint a configuration version every time a key was re-issued and would
- * show machine noise in the operator's review diff. The database has api_key_state for exactly
- * this; until the encrypted credential store lands the same fields live per browser tab, which
- * is also why mgmtd refuses a commit carrying password/secret/api_key.
- */
 (function () {
   'use strict';
 
   window.NMS = window.NMS || {};
 
-  // Read live (not once): settings tabs switch client-side without a page load (see core/topbar.js).
   const activeTab = () => new URLSearchParams(location.search).get('tab') || window.NMS.settingsDefaultTab;
   const DRAFT_KEY = 'api_credentials';
   const SECRET_KEY = 'api_key_secrets';
 
   const { esc, newUuid } = window.NMS.utils;
 
-  // Credential shape per device type. SASE uses a different scheme (client id/secret against a
-  // tenant), so it is declared but left unimplemented rather than faked with id/pw.
   const CREDENTIALS = {
     ngfw: {
       supported: true,
@@ -40,14 +18,8 @@
         ['password', 'Password', 'password', ''],
       ],
     },
-    // SASE (Prisma Access) issues a short-lived OAuth2 bearer token from a service account. The token
-    // URL is fixed on Palo Alto's auth server (no operator endpoint), and the tenant (TSG) comes from
-    // the device's target. Client ID / Client Secret reuse the username/password slots, so they land
-    // in the same api_key_state id_enc/pw_enc as an NGFW account.
     sase: {
       supported: true,
-      // The endpoint is the auth server host+path (editable, for a different region/cloud), not a
-      // device path — so it is shown and validated differently from NGFW.
       hostEndpoint: true,
       keygenHint: 'auth.apps.paloaltonetworks.com/oauth2/access_token',
       fields: [
@@ -58,15 +30,6 @@
   };
   const credSpec = (deviceType) => CREDENTIALS[deviceType] || CREDENTIALS.ngfw;
 
-  // How a key is kept alive, decided by what issued it rather than by the operator.
-  //
-  // A PAN-OS key does not expire, so there is nothing for a schedule to do and 'auto' would be a
-  // timer re-issuing a credential that was still good. A Prisma Access bearer token expires in about
-  // fifteen minutes, so 'manual' would be a key that is dead by the time anyone uses it — the only
-  // question left is how often, and the answer has to leave room before the token lapses.
-  //
-  // Offered as a Manual/Auto pair for both, it was a question with one right answer on each side and
-  // a way to get it wrong on either.
   const SASE_INTERVAL_MIN = 1;
   const SASE_INTERVAL_MAX = 10;
   const SASE_INTERVAL_DEFAULT = 5;
@@ -83,30 +46,21 @@
     return Math.min(pol.max, Math.max(pol.min, Math.round(n)));
   };
 
-  // The password never comes back from the appliance — only whether one is sealed there. So a saved
-  // credential is rendered as bullets, the same way the SASE device editor renders its api-key: the
-  // field shows a mask and a line saying where the secret lives. The mask is a sentinel, not a value;
-  // collect() drops it so leaving the field untouched cannot overwrite the sealed password with dots.
   const KEY_MASK = '••••••••••••••••';
 
   const state = { keys: [] };
   let deployed = [];
   let editIdx = null;
   let draftOid = null;
-  let draftSite = '';   // Editor-only: the site whose devices the Device select is scoped to.
+  let draftSite = '';
 
-  // ── Key runtime state ─────────────────────────────────────────────────────────
-  // Split by ownership. The stored-key flag, expiry and last-test outcome are server truth, shared
-  // across sessions — engined persists them in api_key_state and mgmtd serves them at
-  // /api/connector/keys-state. The password the operator types stays browser-local (sessionStorage
-  // via NMS.draft): it is never persisted here and goes nowhere but a test request.
   let serverState = {};
 
   async function loadKeyState() {
     try {
       const r = await fetch('/api/connector/keys-state', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
       if (r.ok) serverState = (await r.json()) || {};
-    } catch (_) { /* keep the last snapshot on a blip */ }
+    } catch (_) {  }
   }
 
   const secrets = {
@@ -118,10 +72,10 @@
         has_credential: !!srv.has_credential,
         expires_at: srv.expires_at || null,
         last_test: srv.last_test || null,
-        password: local.password,   // browser-local, this session only
+        password: local.password,
       };
     },
-    put(oid, vals) {   // browser-local store — only the typed password is kept here
+    put(oid, vals) {
       const s = window.NMS.draft.get(SECRET_KEY, {});
       s[oid] = Object.assign(s[oid] || {}, vals);
       window.NMS.draft.set(SECRET_KEY, s);
@@ -136,14 +90,12 @@
 
   function normalize(k) {
     return {
-      // `uuid`/`id` = legacy keys from before the identifier merge.
       oid: (typeof k.oid === 'string' && k.oid) ? k.oid : (k.uuid || k.id || newUuid()),
       name: k.name || '',
       description: k.description || '',
-      device: k.device || '',        // Device oid — decides the credential shape
-      endpoint: k.endpoint || '',    // key-generation path, operator-entered
+      device: k.device || '',
+      endpoint: k.endpoint || '',
       username: k.username || '',
-      // Refresh policy: 'manual' re-issues on Test; 'auto' re-issues on the interval (minutes).
       refresh_mode: k.refresh_mode === 'auto' ? 'auto' : 'manual',
       refresh_interval_min: Number(k.refresh_interval_min) > 0 ? Number(k.refresh_interval_min) : 60,
     };
@@ -151,18 +103,9 @@
 
   const blank = () => normalize({ endpoint: CREDENTIALS.ngfw.keygenHint });
 
-  // ── Staging ──────────────────────────────────────────────────────────────────
   const stage = () => { window.NMS.draft.set(DRAFT_KEY, state.keys); refreshPending(); };
   const refreshPending = () => window.NMS.staging.refresh();
 
-  // ── Data load ────────────────────────────────────────────────────────────────
-  // `deployed` is published in the same breath as `state.keys`, never before it.
-  //
-  // staging.refresh() asks EVERY registered provider whether it is dirty, and the other seven
-  // modules call it whenever their own load finishes — so anything this one leaves half-assigned
-  // is read by somebody. With `deployed` set before the await below and `state.keys` only after
-  // it, this provider spent that await claiming every credential had been deleted: the Config
-  // Review button lit up with a count on arrival and went out again a moment later.
   async function load() {
     let next = [];
     try {
@@ -171,7 +114,7 @@
       const api = ((d.scopes || {}).pretzel || {}).connector || {};
       next = (Array.isArray(api.api_credentials) ? api.api_credentials : []).map(normalize);
     } catch (_) { next = []; }
-    await loadKeyState();   // shared per-key runtime state (stored/expiry/last test)
+    await loadKeyState();
     const staged = window.NMS.draft.get(DRAFT_KEY, null);
     deployed = next;
     state.keys = Array.isArray(staged) ? staged.map(normalize) : JSON.parse(JSON.stringify(deployed));
@@ -190,10 +133,6 @@
       deployed = JSON.parse(JSON.stringify(state.keys));
       window.NMS.draft.clear(DRAFT_KEY);
     },
-    // The typed passwords go with the credentials they belong to. They are not part of dirty()
-    // — a password alone never enabled Publish, because it rides its own path — but they are
-    // part of the candidate, and a revert that left them behind would hand the next edit a
-    // password the operator believes they discarded.
     revert() {
       state.keys = JSON.parse(JSON.stringify(deployed));
       window.NMS.draft.clear(DRAFT_KEY);
@@ -207,7 +146,6 @@
     },
   });
 
-  // ── Cross-module surface ─────────────────────────────────────────────────────
   window.NMS.apiKeys = {
     list: () => state.keys.map(k => ({ oid: k.oid, name: k.name, device: k.device })),
     byOid: (oid) => state.keys.find(k => k.oid === oid) || null,
@@ -215,17 +153,12 @@
       const k = state.keys.find(x => x.oid === oid);
       return k ? k.name : null;
     },
-    // The key is held by the appliance, not the browser; callers that need a call made with it
-    // ask mgmtd to make it.
     hasKey: (oid) => !!secrets.for(oid).stored,
   };
 
-  // ── Render ───────────────────────────────────────────────────────────────────
   const deviceOf = (k) => (window.NMS.devices && window.NMS.devices.byOid(k.device)) || null;
   const devices = () => (window.NMS.devices && window.NMS.devices.list()) || [];
 
-  // Endpoint column: the stored endpoint, or the device type's default when none was saved yet
-  // (that default is exactly what the backend falls back to), so SASE and NGFW both always show one.
   function endpointCell(k) {
     const dev = deviceOf(k);
     const spec = credSpec(dev ? dev.device_type : 'ngfw');
@@ -233,8 +166,6 @@
     return ep ? `<span class="ep-path" title="${esc(ep)}">${esc(ep)}</span>` : '<span class="muted">—</span>';
   }
 
-  // Credential column: the account id, plus a masked marker when a secret is held (typed this
-  // session or stored on the appliance) — the secret itself never reaches the browser.
   function credCell(k) {
     const st = secrets.for(k.oid);
     const user = k.username
@@ -245,15 +176,10 @@
   const sites = () => (window.NMS.sites && window.NMS.sites.list()) || [];
   const siteName = (oid) => (window.NMS.sites && window.NMS.sites.label(oid)) || '';
 
-  // Devices are picked Site-first: choose a site, then only that site's devices are offered.
   function deviceOptsForSite(siteOid, selectedOid) {
     if (!siteOid) return '<option value="">— select a site first —</option>';
     const inSite = devices().filter(d => d.site === siteOid);
     if (!inSite.length) return '<option value="">— no devices in this site —</option>';
-    // The "nothing chosen yet" row, and only while nothing is chosen. Kept because a select with no
-    // such row has no way to be unset — it would open on the first item and an operator could save a
-    // choice they never made — and dropped once there IS a choice, where it is a line that says what
-    // the closed select already shows.
     return (selectedOid ? [] : ['<option value="">— select a device —</option>']).concat(
       inSite.map(d => `<option value="${esc(d.oid)}" ${d.oid === selectedOid ? 'selected' : ''}>${
         esc(d.name || d.target)} (${esc(window.NMS.devices.typeLabel(d.device_type))})</option>`)
@@ -267,8 +193,6 @@
             <div class="cell-sub">${esc(window.NMS.devices.typeLabel(d.device_type))} · ${esc(d.target)}</div>`;
   }
 
-  // The key itself never comes back to the browser — it is encrypted and stored by engined, so
-  // there is nothing here to mask. The row reports whether one is held.
   function keyCell(k) {
     const st = secrets.for(k.oid);
     if (!st.stored) return `<span class="muted">not generated</span>`;
@@ -277,9 +201,6 @@
 
   const parseTs = (s) => window.NMS.utils.parseTs(s);
 
-  // SASE tokens live ~15 minutes, so a day-granularity "today" says nothing useful. Remaining life
-  // is bucketed into the tiers an operator acts on — 15m / 10m / 5m / 1m / expired — rounding up to
-  // the tier that still holds, so "5m" means "no more than five minutes left, not yet under one".
   const EXPIRY_TIERS = [
     { ms:  1 * 60000, label: '1m',  cls: 'st-fail' },
     { ms:  5 * 60000, label: '5m',  cls: 'st-warn' },
@@ -291,7 +212,6 @@
     const st = secrets.for(k.oid);
     if (!st.stored) return `<span class="muted">—</span>`;
     if (!st.expires_at) {
-      // PAN-OS keys do not expire unless an API key lifetime is configured on the device.
       return `<span class="st-never" title="No API key lifetime set on the device">no</span>`;
     }
     const when = parseTs(st.expires_at);
@@ -303,20 +223,17 @@
     const tier = EXPIRY_TIERS.find(t => left <= t.ms);
     if (tier) return `<span class="${tier.cls}" title="Expires ${at}">${tier.label}</span>`;
 
-    // Longer-lived keys (an NGFW lifetime configured on the device) keep the coarse view.
     const days = Math.floor(left / 86400000);
     return `<span class="${days <= 7 ? 'st-warn' : 'st-ok'}" title="Expires ${at}">${
       days > 0 ? days + 'd left' : Math.floor(left / 3600000) + 'h left'}</span>`;
   }
 
-  // Refresh policy at a glance.
   function refreshCell(k) {
     return k.refresh_mode === 'auto'
       ? `<span class="st-ok" title="Re-issued automatically">auto · ${esc(k.refresh_interval_min || 60)}m</span>`
       : `<span class="muted" title="Re-issued on Test">manual</span>`;
   }
 
-  // Status reflects whether a currently-valid token/key is held: none, expired (invalid), or valid.
   function statusCell(k) {
     const st = secrets.for(k.oid);
     if (!st.stored) return `<span class="st-never">no token</span>`;
@@ -326,12 +243,6 @@
     return `<span class="st-ok">valid</span>`;
   }
 
-  // ── Expiry ticker ────────────────────────────────────────────────────────────
-  // A 15-minute token walks down a tier while the page sits open, so the Expiry column is repainted
-  // once a minute — the finest tier the display distinguishes. Only those cells are touched: a full
-  // render() would fight an open editor or a running test. The remaining time is recomputed from the
-  // expires_at already held, except once a key reads expired — then the state is re-fetched first,
-  // since an auto-refresh key has likely been re-issued on the appliance and the row is stale.
   const EXPIRY_TICK_MS = 60000;
   let expiryTimer = null;
 
@@ -361,10 +272,6 @@
     }, EXPIRY_TICK_MS);
   }
 
-  // ── Column accessors ─────────────────────────────────────────────────────────
-  // What each cell says in plain text — what the search box reads, what the filters offer, and what
-  // the column is ordered by unless a sortValue overrides it.
-  // The site is derived from the bound device, not stored on the key.
   const siteText = (k) => { const d = deviceOf(k); return d ? (siteName(d.site) || '') : ''; };
   const deviceText = (k) => {
     const d = deviceOf(k);
@@ -378,8 +285,6 @@
   };
   const keyText = (k) => (secrets.for(k.oid).stored ? 'stored' : 'not generated');
   const refreshText = (k) => (k.refresh_mode === 'auto' ? 'auto' : 'manual');
-  // Manual keys have no interval, so they sort past every automatic one rather than pretending to be
-  // a zero-minute schedule.
   const refreshRank = (k) =>
     (k.refresh_mode === 'auto' ? (Number(k.refresh_interval_min) || 60) : Number.MAX_SAFE_INTEGER);
 
@@ -390,9 +295,6 @@
     return (when && when.getTime() <= Date.now()) ? 'invalid (expired)' : 'valid';
   };
 
-  // Expiry is ordered by the instant it happens, not by the label — "5m" and "3d left" are the same
-  // kind of thing and must not sort alphabetically. A key with no token sorts last (nothing to run
-  // out); one that never expires sorts after every one that does.
   function expiryText(k) {
     const st = secrets.for(k.oid);
     if (!st.stored) return '';
@@ -409,13 +311,12 @@
 
   function expiryRank(k) {
     const st = secrets.for(k.oid);
-    if (!st.stored) return '';                       // blank — sorts last in both directions
+    if (!st.stored) return '';
     if (!st.expires_at) return Number.MAX_SAFE_INTEGER;
     const when = parseTs(st.expires_at);
     return when ? when.getTime() : Number.MAX_SAFE_INTEGER - 1;
   }
 
-  // ── Table (sort / filter / search) ───────────────────────────────────────────
   const table = window.NMS.table.create({
     id: 'cfg.api-keys',
     tableClass: 'cfg-table-apikey',
@@ -442,8 +343,6 @@
         text: (k) => k.username, cell: credCell },
       { key: 'key', label: 'Key', cls: 'col-key', width: 9, min: 76, filter: 'enum',
         text: keyText, cell: keyCell },
-      // Filtering on a countdown would be a filter that stops being true while you read it; Status
-      // is the durable question ("which of these cannot authenticate right now") and carries it.
       { key: 'expiry', label: 'Expiry', cls: 'col-expiry', width: 8, min: 76, filter: false,
         text: expiryText, sortValue: expiryRank,
         cell: (k) => `<span data-expiry-oid="${esc(k.oid)}">${expiryCell(k)}</span>` },
@@ -493,8 +392,6 @@
     startExpiryTicker();
   }
 
-  // ── Editor ───────────────────────────────────────────────────────────────────
-  // `req` marks the label; per-field example placeholders are gone. See main.css.
   function fieldRow(label, key, val, type, req) {
     return `<div class="field-row"><label${req ? ' class="req"' : ''}>${esc(label)}</label>
         <input type="${type === 'password' ? 'password' : 'text'}"${
@@ -512,10 +409,6 @@
       sites().map(s => `<option value="${esc(s.oid)}" ${draftSite === s.oid ? 'selected' : ''}>${esc(s.name)}</option>`)
     ).join('');
 
-    // Bullets when there is a password behind them, empty when there is not — typed but unsaved and
-    // sealed on the appliance look the same, and the second is server truth (has_credential), so
-    // another host or browser session sees the bullets too. The sentence that used to say which of
-    // the two it was is gone; the mask is the whole of what this field reports now.
     const pwVal = (held.password || held.has_credential) ? KEY_MASK : '';
 
     const creds = spec.supported
@@ -556,8 +449,6 @@
       const el = body.querySelector(`[data-f="${f}"]`);
       return el ? el.value.trim() : '';
     };
-    // The device decides the mode, so it is read from the device rather than from the form. A form
-    // that no longer offers the choice must not still carry an answer to it.
     const device = g('device');
     const dev = devices().find(d => d.oid === device);
     const pol = refreshPolicy(credSpec(dev ? dev.device_type : 'ngfw'));
@@ -573,8 +464,6 @@
       refresh_interval_min: clampInterval(g('refresh_interval_min'), pol),
     });
 
-    // Typed passwords go straight to the browser-held store, never into the record. The mask is what
-    // an untouched field carries when a secret is already held, so it is not a password.
     const pw = g('password');
     if (pw && pw !== KEY_MASK) secrets.put(draftOid, { password: pw });
     return out;
@@ -584,7 +473,7 @@
     editIdx = idx;
     const k = idx == null ? blank() : normalize(JSON.parse(JSON.stringify(state.keys[idx])));
     draftOid = k.oid;
-    draftSite = (deviceOf(k) || {}).site || '';   // scope the Device select to the current device's site
+    draftSite = (deviceOf(k) || {}).site || '';
     document.getElementById('akTitle').textContent = idx == null ? 'Add API Credential' : 'Edit API Credential';
     document.getElementById('akBody').innerHTML = editorForm(k);
     document.getElementById('akFoot').innerHTML = `
@@ -605,7 +494,6 @@
   function wireEditor() {
     const body = document.getElementById('akBody');
 
-    // Picking a site re-scopes the device list and clears any prior device.
     body.querySelector('[data-sitesel]')?.addEventListener('change', (e) => {
       draftSite = e.target.value;
       const k = collect(body);
@@ -614,9 +502,6 @@
       wireEditor();
     });
 
-    // Device decides the credential shape, so changing it rebuilds the form. The endpoint form
-    // differs by type (device path vs full token URL), so reset it to the new type's default unless
-    // the operator already typed one that still fits that type.
     body.querySelector('[data-devsel]')?.addEventListener('change', () => {
       const k = collect(body);
       const dev = (window.NMS.devices && window.NMS.devices.byOid(k.device)) || null;
@@ -627,8 +512,6 @@
       wireEditor();
     });
 
-    // A masked field is showing that a secret exists, not its value — so the first keystroke replaces
-    // it wholesale rather than appending to the bullets.
     const pwEl = body.querySelector('[data-f="password"]');
     if (pwEl && pwEl.value === KEY_MASK) {
       const clear = () => { if (pwEl.value === KEY_MASK) pwEl.value = ''; };
@@ -636,7 +519,6 @@
       pwEl.addEventListener('beforeinput', clear);
     }
 
-    // Site and Device selects get the themed dropdown (consistent across OSes).
     window.NMS.utils.enhanceSelects(body);
 
     document.getElementById('akCancel').onclick = closeEditor;
@@ -662,10 +544,6 @@
         return window.NMS.utils.editorError(body, 'Endpoint must be a path starting with /', 'endpoint');
       }
 
-      // A password typed here goes to the appliance now, sealed, rather than sitting in this
-      // browser's storage waiting for a test to pass — otherwise it is invisible from any other
-      // browser or machine. Once stored the local copy is dropped; the row shows ***** from the
-      // server's has_credential.
       const typed = secrets.for(k.oid).password;
       if (typed) {
         const btn = document.getElementById('akSave');
@@ -674,7 +552,7 @@
           const res = await storeCredential(k.oid, k.username, typed);
           if (!res.ok) { window.NMS.notice(res.message || 'The password could not be saved.'); return; }
           secrets.drop(k.oid);
-          await loadKeyState();   // pick up has_credential so the row renders *****
+          await loadKeyState();
         } catch (e) {
           window.NMS.notice(e.message || 'The password could not be saved.');
           return;
@@ -712,17 +590,9 @@
     return true;
   }
 
-  // ── Key generation test ─────────────────────────────────────────────────────
-  // Runs from the row: a key is something you keep and re-verify, so it is not buried in an
-  // editor. The browser cannot reach a customer's firewall, so mgmtd hands the call to collectord and
-  // returns a ticket we poll — neither daemon blocks its single loop on a slow device.
   const POLL_MS = 700;
   const POLL_LIMIT = 40;
 
-  // Seal + store this key's account credential on the appliance. Called on Save, so the password
-  // survives a refresh, a different browser and a different machine — it is the same ticket/poll
-  // shape as the tests, since collectord (which holds credentials.key) does the sealing — only
-  // quicker: nothing is dialled, the daemon just encrypts and hands the blob to engined.
   const storeCredential = (oid, username, password) =>
     window.NMS.utils.runConnectorTest('/api/connector/credential',
                                       { oid, secrets: { username, password } },
@@ -730,17 +600,11 @@
                                         startError: 'could not save the password',
                                         timeoutError: 'saving the password timed out' });
 
-  // Dispatch-and-poll lives in NMS.utils: three pages were carrying a copy of it, and only one of
-  // them redirected to login when the session had expired mid-test.
   const runDeviceTest = (path, payload) =>
     window.NMS.utils.runConnectorTest(path, payload, { everyMs: POLL_MS, tries: POLL_LIMIT });
 
   const stepRow = (label, st) => window.NMS.testPanel.step(label, st);
 
-  // The issued key/token, shown back in the moment it was generated. The device minted it from the
-  // operator's own account and a PAN-OS key is routinely copied out for other tooling, so hiding it
-  // would just mean generating it twice. It appears only here: the stored copy is sealed, the test
-  // ticket it rode in on is drained on read, and nothing about it is logged.
   function keyBlock(res, isSase) {
     if (!res.key) return '';
     const label = isSase ? 'Access token' : 'API key';
@@ -761,8 +625,6 @@
 
     const held = secrets.for(k.oid);
     const isSase = dev.device_type === 'sase';
-    // A stored credential is enough: collectord opens its own sealed copy, so a test runs from a
-    // browser that never saw the password. Only a key with neither has nothing to try.
     if (!held.password && !held.has_credential) {
       window.NMS.notice(isSase ? 'Enter the Client Secret first — edit the key and save it.'
                    : 'Enter the password first — edit the key and save it.');
@@ -785,14 +647,10 @@
         device_type: dev.device_type,
         fingerprint: dev.fingerprint,
         endpoint: k.endpoint,
-        // No password when the browser has none — collectord falls back to the sealed copy it holds,
-        // which stored_credential tells mgmtd's pre-flight to expect.
         secrets: { username: k.username, password: held.password || '' },
         stored_credential: !!held.has_credential,
       });
     } catch (e) {
-      // The test never reached the appliance (client-side/network error), so there is no persisted
-      // outcome to show; surface it in the modal and leave the shared row state untouched.
       run.stop();
       render();
       modal.open('API Key Generation Test', body(`<div class="test-panel err"><div class="ts-note">${esc(e.message)}</div></div>`));
@@ -802,9 +660,6 @@
     const secs = run.stop();
     const steps = res.steps || {};
 
-    // A first contact stops at the certificate — HttpClient will not transmit credentials to an
-    // unpinned peer. The pin belongs to the device, so confirming it updates the device. SASE uses a
-    // public CA endpoint (no pinning), so there is never a fingerprint to trust.
     const trust = (!isSase && res.fingerprint && !res.fingerprint_trusted)
       ? `<div class="fp-prompt">
            <div class="fp-warn">Certificate is not trusted yet (self-signed)</div>
@@ -814,8 +669,6 @@
          </div>`
       : '';
 
-    // The outcome (and any newly issued/sealed key) was persisted by engined; re-pull the shared
-    // state so this row — and every other session — reflects what was actually kept.
     await loadKeyState();
 
     modal.open('API Key Generation Test', body(`
@@ -842,7 +695,6 @@
     render();
   }
 
-  // Re-run after every body paint: sorting or filtering replaces the rows these buttons live in.
   function wireRows(scope) {
     scope.querySelectorAll('[data-edit]').forEach(b =>
       b.addEventListener('click', () => openEditor(+b.dataset.edit)));
@@ -857,7 +709,6 @@
     table.mount(document.getElementById('akTable'), state.keys);
   }
 
-  // ── Init ─────────────────────────────────────────────────────────────────────
   const keysRefresh = async () => { await load(); render(); };
 
   function activate() {
@@ -875,7 +726,6 @@
     if (e.detail.tab === 'api-key') activate();
   });
 
-  // Device names and the connector usage count load independently.
   document.addEventListener('nms:devices-ready', () => { if (activeTab() === 'api-key') render(); });
   document.addEventListener('nms:sites-ready', () => { if (activeTab() === 'api-key') render(); });
   document.addEventListener('nms:connectors-ready', () => { if (activeTab() === 'api-key') render(); });

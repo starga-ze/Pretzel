@@ -55,14 +55,14 @@ void BootstrapService::start()
     m_lastRuntimeReadySentAt = {};
     m_bootSlowWarned = false;
 
-    LOG_INFO("bootstrap started");
+    LOG_DEBUG("Bootstrap started: sending ClientHello to ipcd");
 }
 
 std::unique_ptr<AuthdEvent> BootstrapService::schedule(std::chrono::steady_clock::time_point now)
 {
     if (!m_eventFactory)
     {
-        LOG_ERROR("event factory is not initialized");
+        LOG_ERROR("Bootstrap stalled: event factory is not wired");
         return nullptr;
     }
 
@@ -121,7 +121,7 @@ std::unique_ptr<AuthdEvent> BootstrapService::schedule(std::chrono::steady_clock
     case State::Ready:
     {
         m_state = State::Running;
-        LOG_INFO("bootstrap complete (state=Running)");
+        LOG_INFO("Bootstrap complete: registered with ipcd and released by RuntimeStart; serving requests");
         return nullptr;
     }
 
@@ -142,7 +142,7 @@ void BootstrapService::handleEvent(AuthdServiceManager& serviceManager, const Bo
 {
     if (!m_actionFactory)
     {
-        LOG_ERROR("action factory is not initialized");
+        LOG_ERROR("Bootstrap event dropped: action factory is not wired");
         return;
     }
 
@@ -162,7 +162,7 @@ void BootstrapService::handleEvent(AuthdServiceManager& serviceManager, const Bo
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("received empty ServerHello");
+            LOG_WARN("Bootstrap ServerHello dropped: event carries no message");
             return;
         }
 
@@ -184,7 +184,7 @@ void BootstrapService::handleEvent(AuthdServiceManager& serviceManager, const Bo
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("received empty RuntimeStart");
+            LOG_WARN("Bootstrap RuntimeStart dropped: event carries no message");
             return;
         }
 
@@ -193,7 +193,7 @@ void BootstrapService::handleEvent(AuthdServiceManager& serviceManager, const Bo
     }
 
     default:
-        LOG_WARN("unhandled event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Bootstrap event dropped: unhandled type (type={})", static_cast<std::uint32_t>(event.type()));
         break;
     }
 }
@@ -211,7 +211,7 @@ void BootstrapService::handleAction(AuthdServiceManager& serviceManager, const B
             return;
         }
 
-        LOG_DEBUG("sent ClientHello, awaiting ServerHello");
+        LOG_DEBUG("Bootstrap ClientHello sent; awaiting ServerHello");
         msg = buildClientHelloMessage();
         break;
     }
@@ -223,13 +223,13 @@ void BootstrapService::handleAction(AuthdServiceManager& serviceManager, const B
             return;
         }
 
-        LOG_DEBUG("sent RuntimeReady, awaiting RuntimeStart");
+        LOG_DEBUG("Bootstrap RuntimeReady sent; awaiting RuntimeStart");
         msg = buildRuntimeReadyMessage();
         break;
     }
 
     default:
-        LOG_WARN("unhandled action (type={})", static_cast<std::uint32_t>(action.type()));
+        LOG_WARN("Bootstrap action dropped: unhandled type (type={})", static_cast<std::uint32_t>(action.type()));
         return;
     }
 
@@ -242,14 +242,15 @@ void BootstrapService::onServerHello(AuthdServiceManager& serviceManager, const 
 
     if (m_state != State::WaitServerHello)
     {
-        LOG_WARN("ServerHello received in unexpected bootstrap state (state={})", static_cast<int>(m_state));
+        LOG_DEBUG("Bootstrap ServerHello ignored: handshake already past that step (state={})",
+                  static_cast<int>(m_state));
         return;
     }
 
     m_state = State::WaitRuntimeStart;
     m_lastRuntimeReadySentAt = std::chrono::steady_clock::now();
 
-    LOG_DEBUG("state changed (state=WaitRuntimeStart)");
+    LOG_DEBUG("Bootstrap state -> WaitRuntimeStart");
 
     auto action = m_actionFactory->create(AuthdActionDomain::Bootstrap,
                                           static_cast<std::uint32_t>(BootstrapActionType::SendRuntimeReady));
@@ -263,13 +264,13 @@ void BootstrapService::onRuntimeStart(const pz::ipc::IpcMessage& msg)
 
     if (m_state != State::WaitRuntimeStart)
     {
-        LOG_TRACE("RuntimeStart ignored (already past handshake, state={})", static_cast<int>(m_state));
+        LOG_TRACE("Bootstrap RuntimeStart ignored: already past handshake (state={})", static_cast<int>(m_state));
         return;
     }
 
     m_state = State::Ready;
 
-    LOG_DEBUG("state changed (state=Ready)");
+    LOG_DEBUG("Bootstrap state -> Ready");
 }
 
 bool BootstrapService::checkTimeout(std::chrono::steady_clock::time_point now, const char* stateName)
@@ -277,7 +278,7 @@ bool BootstrapService::checkTimeout(std::chrono::steady_clock::time_point now, c
     if (now - m_startedAt >= bootstrapTimeout() && !m_bootSlowWarned)
     {
         m_bootSlowWarned = true;
-        LOG_WARN("still waiting on bootstrap, will keep retrying (state={}, waited_s={})", stateName,
+        LOG_WARN("Bootstrap still incomplete; retrying — is ipcd/engined up? (state={}, waited_s={})", stateName,
                  std::chrono::duration_cast<std::chrono::seconds>(now - m_startedAt).count());
     }
     return false;

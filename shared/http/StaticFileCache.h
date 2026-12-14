@@ -21,10 +21,6 @@ public:
 
     std::optional<Entry> get(const std::string& target) const;
 
-    // Pure helpers: they read no member and hold no invariant, and live in the class only for
-    // namespacing. Public so they can be tested directly — safeTarget in particular is the only
-    // guard between a request target and the filesystem, and it deserves to be pinned by name
-    // rather than exercised indirectly through get().
     static bool safeTarget(const std::string& target);
     static std::string normalize(const std::string& target);
     static std::string contentType(const std::string& target);

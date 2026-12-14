@@ -3,8 +3,10 @@
 #include "icmp/IcmpEngine.h"
 #include "router/ProbedRxRouter.h"
 #include "util/Logger.h"
+#include "util/LogThrottle.h"
 
 #include <sys/epoll.h>
+#include <cstring>
 
 namespace pz::probed
 {
@@ -27,15 +29,20 @@ bool IcmpEngineHandler::handleRecv(int fd, IcmpConnection& conn, pz::io::Epoll& 
         break;
 
     case IcmpIoResult::BufferFull:
-        LOG_WARN("rx queue full (fd={}, queued={})", fd, conn.rxQueueSize());
+        static pz::util::LogThrottle s_rxFullThrottle{std::chrono::seconds(60)};
+        if (s_rxFullThrottle.allow())
+            LOG_WARN("ICMP rx queue full; replies dropped and targets may be reported unreachable (fd={}, queued={}, "
+                     "suppressed={})",
+                     fd, conn.rxQueueSize(), s_rxFullThrottle.suppressed());
         break;
 
     case IcmpIoResult::PeerClosed:
-        LOG_WARN("recv peer closed (fd={})", fd);
+        LOG_WARN("ICMP socket recv reported peer closed; socket will be reopened (fd={})", fd);
         return false;
 
     case IcmpIoResult::Error:
-        LOG_WARN("recv failed (fd={}, errno={})", fd, outErrno);
+        LOG_WARN("ICMP socket recv failed; socket will be reopened (fd={}, errno={}, error={})", fd, outErrno,
+                 std::strerror(outErrno));
         return false;
     }
 
@@ -68,15 +75,16 @@ bool IcmpEngineHandler::handleSend(int fd, IcmpConnection& conn, pz::io::Epoll& 
         return true;
 
     case IcmpIoResult::BufferFull:
-        LOG_WARN("unexpected tx buffer full (fd={})", fd);
+        LOG_WARN("ICMP socket tx flush hit unexpected BufferFull; socket will be reopened (fd={})", fd);
         return true;
 
     case IcmpIoResult::PeerClosed:
-        LOG_WARN("send peer closed (fd={})", fd);
+        LOG_WARN("ICMP socket send reported peer closed; socket will be reopened (fd={})", fd);
         return false;
 
     case IcmpIoResult::Error:
-        LOG_WARN("send failed (fd={}, errno={})", fd, outErrno);
+        LOG_WARN("ICMP socket send failed; socket will be reopened (fd={}, errno={}, error={})", fd, outErrno,
+                 std::strerror(outErrno));
         return false;
     }
 
@@ -84,7 +92,7 @@ bool IcmpEngineHandler::handleSend(int fd, IcmpConnection& conn, pz::io::Epoll& 
     {
         if (!epoll.mod(fd, EPOLLIN | EPOLLRDHUP))
         {
-            LOG_ERROR("epoll mod remove EPOLLOUT failed (fd={})", fd);
+            LOG_ERROR("ICMP socket stalled: epoll disarm EPOLLOUT failed (fd={}, errno={})", fd, errno);
             return false;
         }
     }
@@ -96,7 +104,7 @@ bool IcmpEngineHandler::ingress(int fd, const std::string& srcIp, IcmpFrameView 
 {
     if (frame.empty())
     {
-        LOG_WARN("ingress packet is empty (fd={}, src={})", fd, srcIp);
+        LOG_TRACE("ICMP packet ignored: empty (fd={}, src={})", fd, srcIp);
         return false;
     }
 
@@ -104,21 +112,22 @@ bool IcmpEngineHandler::ingress(int fd, const std::string& srcIp, IcmpFrameView 
     const auto rc = m_codec.decode(frame, packet);
     if (rc != IcmpDecodeResult::Ok)
     {
-        LOG_WARN("ingress decode failed (fd={}, src={}, rc={}, size={})", fd, srcIp, static_cast<int>(rc), frame.size);
+        LOG_TRACE("ICMP packet ignored: decode failed (src={}, rc={}, bytes={})", srcIp, static_cast<int>(rc),
+                  frame.size);
         return true;
     }
 
     if (!packet)
     {
-        LOG_WARN("ingress decode returned nullptr (fd={}, src={})", fd, srcIp);
+        LOG_TRACE("ICMP packet ignored: decoder returned no packet (src={})", srcIp);
         return true;
     }
 
-    LOG_TRACE("ICMP ingress packet dump (src={}):\n{}", srcIp, packet->dump());
+    LOG_TRACE("ICMP rx packet (src={}):\n{}", srcIp, packet->dump());
 
     if (!m_rxRouter)
     {
-        LOG_WARN("rxRouter is nullptr, drop packet (src={})", srcIp);
+        LOG_ERROR("ICMP packet dropped: rx router is not wired (src={})", srcIp);
         return true;
     }
 
@@ -130,33 +139,33 @@ void IcmpEngineHandler::egress(std::unique_ptr<IcmpPacket> packet, std::string d
 {
     if (!packet)
     {
-        LOG_WARN("egress packet is nullptr (dst={})", dstIp);
+        LOG_WARN("ICMP send dropped: packet is null (dst={})", dstIp);
         return;
     }
 
     if (dstIp.empty())
     {
-        LOG_WARN("egress dstIp is empty");
+        LOG_WARN("ICMP send dropped: destination is empty");
         return;
     }
 
     if (!m_icmpEngine)
     {
-        LOG_ERROR("IcmpEngine is not initialized");
+        LOG_ERROR("ICMP send dropped: ICMP engine is not wired");
         return;
     }
 
-    LOG_TRACE("ICMP egress packet dump (dst={}):\n{}", dstIp, packet->dump());
+    LOG_TRACE("ICMP tx packet (dst={}):\n{}", dstIp, packet->dump());
 
     std::vector<std::uint8_t> frame = m_codec.encode(packet);
     if (frame.empty())
     {
-        LOG_WARN("encode failed (dst={})", dstIp);
+        LOG_ERROR("ICMP send dropped: encode failed (dst={})", dstIp);
         return;
     }
 
     if (!m_icmpEngine->enqueueFrame(std::move(frame), std::move(dstIp)))
-        LOG_WARN("egress enqueue failed");
+        LOG_DEBUG("ICMP send dropped: enqueue rejected");
 }
 
 void IcmpEngineHandler::setRxRouter(ProbedRxRouter* rxRouter)

@@ -1,12 +1,3 @@
-// probed's ICMP wire codec: IcmpPacket <-> the bytes that go on a raw socket.
-//
-// Two things make this worth pinning down. The checksum is the one piece of the echo path a
-// device silently ignores when it is wrong — a bad checksum does not error, it just never gets
-// answered, and every target then reads as "down". And decode() has to serve two framings from
-// the same socket: what we send is bare ICMP, but what the kernel hands back on an IPv4 raw
-// socket still carries the IP header, so the codec peels a variable-length prefix that is only
-// ever identified by the first nibble of the frame.
-
 #include "icmp/IcmpCodec.h"
 #include "icmp/IcmpPacket.h"
 #include "icmp/IcmpProtocol.h"
@@ -46,9 +37,6 @@ std::uint16_t u16At(const std::vector<std::uint8_t>& f, std::size_t off)
     return static_cast<std::uint16_t>((f[off] << 8) | f[off + 1]);
 }
 
-// RFC 1071 one's-complement sum, written out independently of the codec's own implementation so
-// a bug in that one cannot make these assertions agree with it. Over a frame whose checksum field
-// is already filled in, the result is 0xFFFF — that is what "the checksum is right" means.
 std::uint16_t onesComplementSum(const std::vector<std::uint8_t>& f)
 {
     std::uint32_t sum = 0;
@@ -64,12 +52,10 @@ std::uint16_t onesComplementSum(const std::vector<std::uint8_t>& f)
     return static_cast<std::uint16_t>(sum);
 }
 
-// A 20-byte IPv4 header with the given IHL (in 32-bit words), as the kernel prepends on an IPv4
-// raw socket. Only the first byte matters to the codec; the rest is filler so the length is real.
 std::vector<std::uint8_t> ipv4Header(std::uint8_t ihlWords = 5)
 {
     std::vector<std::uint8_t> h(static_cast<std::size_t>(ihlWords) * 4U, 0x00);
-    h[0] = static_cast<std::uint8_t>(0x40U | (ihlWords & 0x0FU));   // version 4, IHL
+    h[0] = static_cast<std::uint8_t>(0x40U | (ihlWords & 0x0FU));
     return h;
 }
 
@@ -80,8 +66,6 @@ std::vector<std::uint8_t> concat(std::vector<std::uint8_t> a, const std::vector<
 }
 
 }
-
-// ── encode: field placement ─────────────────────────────────────────────────────────────────────
 
 TEST(IcmpEncode, EchoRequestWithoutPayloadIsExactlyTheEightByteHeader)
 {
@@ -98,8 +82,6 @@ TEST(IcmpEncode, IdentifierAndSequenceGoOnTheWireBigEndian)
     const IcmpCodec codec;
     const auto frame = codec.encode(echoRequest(0x1234, 0x00FF));
 
-    // Spelled out per byte rather than through a helper: the whole point is that the high byte
-    // comes first, so reading it back with the same byte order would prove nothing.
     EXPECT_EQ(0x12, frame[4]);
     EXPECT_EQ(0x34, frame[5]);
     EXPECT_EQ(0x00, frame[6]);
@@ -149,8 +131,6 @@ TEST(IcmpEncode, PointerAndReferenceOverloadsAgree)
     EXPECT_EQ(codec.encode(packet), codec.encode(owned));
 }
 
-// ── encode: checksum ────────────────────────────────────────────────────────────────────────────
-
 TEST(IcmpChecksum, EmittedFrameVerifiesToAllOnes)
 {
     const IcmpCodec codec;
@@ -168,8 +148,6 @@ TEST(IcmpChecksum, OddLengthPayloadPadsTheFinalByteHighRatherThanDroppingIt)
 {
     const IcmpCodec codec;
 
-    // 0xFF as a lone trailing byte is the case that separates "pad high" from "pad low": read the
-    // wrong way it contributes 0x00FF instead of 0xFF00 and the checksum silently differs.
     const auto frame = codec.encode(echoRequest(1, 1, {0xFF}));
 
     ASSERT_EQ(kHeaderLen + 1, frame.size());
@@ -181,7 +159,6 @@ TEST(IcmpChecksum, KnownFrameMatchesItsHandComputedValue)
 {
     const IcmpCodec codec;
 
-    // type 8, code 0, id 0x1234, seq 0x0001, payload "abcdefgh" — computed outside this codebase.
     EXPECT_EQ(0x5435, u16At(codec.encode(echoRequest(0x1234, 1, bytesOf("abcdefgh"))), 2));
     EXPECT_EQ(0x4C2B, u16At(codec.encode(echoRequest(0xABCD, 7)), 2));
 }
@@ -200,15 +177,11 @@ TEST(IcmpChecksum, IsComputedOverTheFrameWithTheFieldZeroedNotWithStaleBytes)
 {
     const IcmpCodec codec;
 
-    // A packet carrying a bogus checksum in its header must encode to the same bytes as one with
-    // the field left at zero — otherwise re-encoding a decoded packet would fold the old value in.
     auto stale = echoRequest(0x1234, 1, bytesOf("abcdefgh"));
     stale.header().setChecksum(0xDEAD);
 
     EXPECT_EQ(codec.encode(echoRequest(0x1234, 1, bytesOf("abcdefgh"))), codec.encode(stale));
 }
-
-// ── decode: bare ICMP, as we send it ────────────────────────────────────────────────────────────
 
 TEST(IcmpDecode, RoundTripsEveryHeaderFieldAndThePayload)
 {
@@ -232,8 +205,6 @@ TEST(IcmpDecode, EchoReplyTypeZeroIsNotMistakenForAnIpHeader)
 {
     const IcmpCodec codec;
 
-    // The IP-vs-bare decision reads the first nibble. An echo reply starts 0x00, an echo request
-    // 0x08 — neither is 4, which is exactly why the heuristic works for the traffic we handle.
     auto reply = echoRequest(5, 5, bytesOf("pong"));
     reply.header().setType(IcmpType::EchoReply);
     const auto frame = codec.encode(reply);
@@ -300,16 +271,11 @@ TEST(IcmpDecode, AcceptsAFrameWhoseChecksumIsWrong)
     auto frame = codec.encode(echoRequest(1, 1, bytesOf("corrupt me")));
     frame[2] ^= 0xFF;
 
-    // Pinning current behaviour, not endorsing it: decode reports the checksum it read and leaves
-    // the verdict to the caller. If validation ever moves in here, this expectation is the thing
-    // that should be changed deliberately rather than discovered.
     std::unique_ptr<IcmpPacket> out;
     ASSERT_EQ(IcmpDecodeResult::Ok, codec.decode(view(frame), out));
     ASSERT_NE(nullptr, out);
     EXPECT_NE(0xFFFF, onesComplementSum(frame));
 }
-
-// ── decode: IPv4-wrapped, as the kernel returns it ──────────────────────────────────────────────
 
 TEST(IcmpDecodeIpv4, PeelsTheMinimumTwentyByteHeader)
 {
@@ -331,7 +297,6 @@ TEST(IcmpDecodeIpv4, HonoursTheIhlFieldWhenOptionsArePresent)
     const IcmpCodec codec;
     const auto payload = bytesOf("with options");
 
-    // IHL 6..15 means 24..60 bytes of IP header. Taking a fixed 20 would shift every later field.
     for (std::uint8_t ihl = 6; ihl <= 15; ++ihl)
     {
         const auto frame = concat(ipv4Header(ihl), codec.encode(echoRequest(0x0A0B, ihl, payload)));
@@ -353,7 +318,7 @@ TEST(IcmpDecodeIpv4, RejectsAnIhlBelowTheMinimumHeaderLength)
     for (std::uint8_t ihl = 0; ihl < 5; ++ihl)
     {
         auto frame = concat(ipv4Header(5), codec.encode(echoRequest(1, 1, bytesOf("payload"))));
-        frame[0] = static_cast<std::uint8_t>(0x40U | ihl);   // claim a header shorter than 20 bytes
+        frame[0] = static_cast<std::uint8_t>(0x40U | ihl);
 
         EXPECT_EQ(IcmpDecodeResult::InvalidFrame, codec.decode(view(frame), out)) << "ihl " << int(ihl);
         EXPECT_EQ(nullptr, out) << "ihl " << int(ihl);
@@ -365,7 +330,7 @@ TEST(IcmpDecodeIpv4, RejectsAnIhlThatRunsPastTheEndOfTheFrame)
     const IcmpCodec codec;
 
     auto frame = concat(ipv4Header(5), codec.encode(echoRequest(1, 1)));
-    frame[0] = 0x4F;   // IHL 15 = 60 bytes, but the frame is only 28
+    frame[0] = 0x4F;
 
     std::unique_ptr<IcmpPacket> out;
     EXPECT_EQ(IcmpDecodeResult::InvalidFrame, codec.decode(view(frame), out));
@@ -377,8 +342,6 @@ TEST(IcmpDecodeIpv4, RejectsAFrameWithNoRoomForIcmpAfterTheIpHeader)
     const IcmpCodec codec;
     std::unique_ptr<IcmpPacket> out;
 
-    // 20-byte header plus fewer than 8 bytes: long enough to look like IPv4, too short to carry an
-    // echo header. Rejecting here is what stops the decoder reading past the buffer.
     for (std::size_t tail = 0; tail < kHeaderLen; ++tail)
     {
         const auto frame = concat(ipv4Header(5), std::vector<std::uint8_t>(tail, 0x00));
@@ -390,16 +353,12 @@ TEST(IcmpDecodeIpv4, AFrameShorterThanTwentyBytesIsRejectedRatherThanTreatedAsBa
 {
     const IcmpCodec codec;
 
-    // First nibble 4 commits the frame to the IPv4 path; there is no falling back to "maybe it was
-    // bare ICMP after all", because an ICMP type of 0x4X is not one we ever send or expect.
     std::vector<std::uint8_t> frame(kHeaderLen + 4, 0x00);
     frame[0] = 0x45;
 
     std::unique_ptr<IcmpPacket> out;
     EXPECT_EQ(IcmpDecodeResult::InvalidFrame, codec.decode(view(frame), out));
 }
-
-// ── protocol names ──────────────────────────────────────────────────────────────────────────────
 
 TEST(IcmpProtocolNames, EveryDeclaredTypeHasItsOwnName)
 {
@@ -421,7 +380,6 @@ TEST(IcmpProtocolNames, EchoCodeIsNamedOnlyForTheEchoTypes)
     EXPECT_STREQ("Echo", IcmpProtocol::codeToStr(IcmpType::EchoRequest, IcmpCode::Echo));
     EXPECT_STREQ("Echo", IcmpProtocol::codeToStr(IcmpType::EchoReply, IcmpCode::Echo));
 
-    // Code 0 means something else entirely under these types, so it must not read back as "Echo".
     EXPECT_STREQ("Unknown", IcmpProtocol::codeToStr(IcmpType::DestinationUnreachable, IcmpCode::Echo));
     EXPECT_STREQ("Unknown", IcmpProtocol::codeToStr(IcmpType::TimeExceeded, IcmpCode::Echo));
 }

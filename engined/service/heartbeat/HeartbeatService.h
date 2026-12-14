@@ -19,9 +19,6 @@ class EnginedEventFactory;
 class HeartbeatService
 {
 public:
-    // Takes the event factory for the same reason BootstrapService does: the events this service
-    // raises for itself — a poll is due, a round is over — are made the way every other event is
-    // made, so there is one place that knows which class an event type becomes.
     explicit HeartbeatService(EnginedEventFactory* eventFactory);
     ~HeartbeatService() = default;
 
@@ -42,6 +39,8 @@ private:
         bool alive{false};
         std::int64_t latencyMs{-1};
         std::chrono::steady_clock::time_point sentAt{};
+        int missedRounds{0};
+        bool reportedDown{false};
     };
 
     void onHeartbeatResponse(EnginedServiceManager& serviceManager, const pz::ipc::IpcMessage& msg);

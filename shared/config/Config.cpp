@@ -290,27 +290,6 @@ bool Config::seedStore()
         return false;
     }
 
-    // Rename pretzel-ai.guardrail -> pretzel-ai.route.
-    //
-    // The console page became AI Route when it grew a second axis — the transport — and a domain
-    // named after the inspector alone stopped describing half of what it holds. The stored key had
-    // to move with it: mgmtd reads this section by name (AiConfig.cpp), and a console writing
-    // `route` beside a reader looking for `guardrail` would leave an operator editing a section
-    // nothing pushes.
-    //
-    // BEFORE the back-fill below, and that order is load-bearing. startup-config now ships `route`,
-    // so a back-fill running first would add an empty one — and this rename refuses to overwrite a
-    // `route` that already exists, which is what makes it idempotent. It would then be a no-op, and
-    // the operator's rows would sit under `guardrail` where nothing reads them.
-    //
-    // EVERY row, not just the active one. History is otherwise append-only here, and rewriting it
-    // is normally the wrong instinct — but this changes no configuration, only the spelling of a
-    // key. A superseded version left saying `guardrail` would be a version this build cannot read,
-    // which is what a reset or a rollback would land on. The record of WHAT was configured is
-    // untouched.
-    //
-    // In place, with no version bump: no daemon's behaviour changes, so there is nothing for the
-    // fleet to converge on, and a bump would restart it to deliver a renamed key.
     {
         auto& renameDb = pz::db::Database::instance();
         if (renameDb.exec(
@@ -321,7 +300,6 @@ bool Config::seedStore()
                 "WHERE config_json -> 'pretzel-ai' ? 'guardrail' "
                 "  AND NOT (config_json -> 'pretzel-ai' ? 'route')"))
         {
-            // Silent when it matched nothing, which is every start after the first.
         }
         else
         {
@@ -329,23 +307,6 @@ bool Config::seedStore()
         }
     }
 
-    // Back-fill daemon sections that the running config has never heard of.
-    //
-    // The seed above only fires on an empty table, which is right: the running config is the
-    // operator's, and re-seeding it would throw their work away on every start. But it means an
-    // appliance that has been running since before a daemon existed has no section for it — and a
-    // daemon reading a section that is not there gets nothing but the merged `global` block. When
-    // that daemon is part of the bootstrap convergence set, a config gap becomes a fleet that never
-    // starts.
-    //
-    // So: add the missing top-level sections from startup-config, and touch nothing else. Never an
-    // update of an existing key — an operator who changed a value meant it, and a "helpful" merge
-    // that reverted it on restart would be indistinguishable from the setting not working. Adding
-    // an absent section cannot revert anything, because there was nothing there to revert.
-    //
-    // Applied in place, without a version bump: the daemons that already converged on this version
-    // are unaffected (their sections are untouched), and the new daemon reads it fresh at its own
-    // startup. A bump would restart the fleet to deliver defaults nobody else is waiting for.
     {
         const nlohmann::json activeRoot = loadRunningConfigRoot();
         const nlohmann::json startupRoot = redactSecretsForPersist(startup);
@@ -355,8 +316,6 @@ bool Config::seedStore()
         {
             for (auto it = startupRoot.begin(); it != startupRoot.end(); ++it)
             {
-                // "//"-prefixed keys are the template's comments; they are stripped on deploy and
-                // have no business being reintroduced here.
                 if (it.key().rfind("//", 0) == 0)
                     continue;
 
@@ -366,9 +325,6 @@ bool Config::seedStore()
                     continue;
                 }
 
-                // The scope is there; a domain inside it may not be. Added one at a time, so an
-                // operator's edits to the domains that DO exist are untouched — the whole point of
-                // the back-fill is that it can only ever add.
                 const nlohmann::json& activeScope = activeRoot[it.key()];
                 if (!activeScope.is_object() || !it.value().is_object())
                     continue;
@@ -396,11 +352,6 @@ bool Config::seedStore()
                 names += it.key();
             }
 
-            // Deep by one level. A bare `config_json || $1` at the top level would replace a
-            // whole scope OBJECT with the handful of domains being added, taking every domain the
-            // operator has edited with it. So the added scopes are rebuilt first — each as
-            // (what is stored) || (what is being added) — and only those keys are concatenated
-            // in. Scopes not named in $1 are never touched.
             if (dbi.exec("UPDATE running_config SET config_json = config_json || COALESCE(("
                          "  SELECT jsonb_object_agg(a.k, COALESCE(config_json -> a.k, '{}'::jsonb) || a.v) "
                          "  FROM jsonb_each($1::jsonb) AS a(k, v)), '{}'::jsonb) "
@@ -421,8 +372,6 @@ bool Config::seedStore()
         const std::string hash = salt.empty() ? std::string() : pz::util::hashPassword(kDefaultAdminPassword, salt);
         if (hash.empty())
         {
-            // Seeding an account nobody can log into is worse than seeding none: the daemon
-            // would look healthy while the only local credential is unusable.
             std::cerr << "seedStore: default admin credential could not be hashed — not seeded" << std::endl;
         }
         else if (!dbi.exec("INSERT INTO local_users (username, password_hash, salt, must_change) "

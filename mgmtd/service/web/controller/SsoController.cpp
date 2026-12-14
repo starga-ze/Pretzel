@@ -33,10 +33,6 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// Back to the sign-in page carrying what went wrong, which is the only way an SSO failure can be
-// reported: the browser is mid-redirect from the identity provider and there is nobody holding a
-// response open to read a JSON body. Two handlers did this with an identical `[&]` closure each.
 void redirectToLoginError(pz::http::HttpResponse& resp, const std::string& code)
 {
     fill(resp, 302, "", "text/plain");
@@ -262,7 +258,7 @@ void SsoController::samlResult(MgmtdServiceManager& sm, const pz::http::HttpRequ
 
             fill(resp, 200, json({{"status", "ok"}, {"redirect", "/home"}}).dump());
             resp.setCookie = "session=" + sid + "; HttpOnly; Path=/; SameSite=Strict";
-            LOG_INFO("sso login ok (user={})", user);
+            LOG_INFO("Console login via SSO (username={})", user);
             return;
         }
         return fill(resp, 200,
@@ -271,7 +267,7 @@ void SsoController::samlResult(MgmtdServiceManager& sm, const pz::http::HttpRequ
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("sso result parse error: {}", e.what());
+        LOG_WARN("SSO login result from authd is malformed; login failed (error={})", e.what());
         return fill(resp, 200, json({{"status", "error"}, {"error", "bad result"}}).dump());
     }
 }

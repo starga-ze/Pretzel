@@ -1,27 +1,3 @@
-/* users.js — Configuration ▸ User Management.
- *
- * The local accounts: who may sign in, and who may manage accounts.
- *
- * Two stores, one Publish — the same split as AI Provider and API Credential:
- *
- *   running_config   the declaration. { oid, username, role } per account, staged like any other
- *                    object, versioned, and rendered in the review diff.
- *   local_users      what proves an account. The password hash and salt, keyed by the same oid.
- *                    It cannot go in running_config: that document is append-versioned and written
- *                    out by Save-to-file, so a hash there would be permanent and readable by every
- *                    reviewer — and changing a password would mint a configuration version.
- *
- * A typed password is staged browser-local and never enters the commit payload. Publish sends the
- * declaration to the commit and the passwords to POST /api/user/credential, where mgmtd hashes them.
- *
- * Two roles. An admin may add, remove and set passwords for accounts; a user may not. The console
- * hides those controls for a user, and mgmtd refuses the requests anyway — the hiding is a
- * courtesy and the refusal is the rule.
- *
- * The username and the role of an existing account are fixed here. A username is the handle someone
- * signs in with and what anything they own is remembered by; renaming it would not be an edit but a
- * different person.
- */
 (function () {
   'use strict';
 
@@ -38,17 +14,14 @@
 
   const MIN_PASSWORD = 8;
 
-  // Admin may manage accounts; user may not. That is the whole of the difference, it is stated in
-  // the header comment above, and a console that repeated it inside the picker would be explaining
-  // a two-item list.
   const ROLES = [{ id: 'admin', label: 'Admin' }, { id: 'user', label: 'User' }];
   const roleOf = (id) => ROLES.find(r => r.id === id) || ROLES[1];
 
   let deployed = [];
   let state = { list: [] };
-  let creds = null;      // oid -> { username, stored, must_change, updated_at }
-  let self = '';         // the signed-in username
-  let myRole = '';       // and their role — 'admin' unlocks the controls below
+  let creds = null;
+  let self = '';
+  let myRole = '';
   let editIdx = null;
   let draft = null;
   let pwDraft = '';
@@ -58,9 +31,6 @@
 
   const clone = (o) => JSON.parse(JSON.stringify(o));
 
-  // ── The staged passwords ─────────────────────────────────────────────────────
-  // `null` means "remove this account on Publish", which is a different instruction from "no
-  // change" and has to survive as one — an empty string cannot say both.
   const pending = {
     all: () => window.NMS.draft.get(SECRET_KEY, {}),
     has: (oid) => Object.prototype.hasOwnProperty.call(pending.all(), oid),
@@ -79,7 +49,6 @@
 
   const credOf     = (oid) => (creds && creds[oid]) || null;
   const pwStored   = (oid) => !!(credOf(oid) && credOf(oid).stored);
-  // What the appliance will hold after Publish — the staged change laid over what it holds now.
   const pwEffective = (oid) => (pending.has(oid) ? pending.get(oid) !== null : pwStored(oid));
   const isSelf = (e) => !!e && !!self && e.username === self;
   const iAmAdmin = () => myRole === 'admin';
@@ -100,7 +69,6 @@
     return raw.filter(u => u && u.oid && u.username).map(normalizeEntry);
   };
 
-  // ── Staging ──────────────────────────────────────────────────────────────────
   const stage = () => { window.NMS.draft.set(DRAFT_KEY, state.list); window.NMS.staging.refresh(); };
 
   async function load() {
@@ -127,12 +95,6 @@
 
   const commitPayload = () => [{ scope: SCOPE, domain: DOMAIN, values: { list: state.list } }];
 
-  // The staged passwords as words, never as values.
-  //
-  // Not cosmetic: the review dialog lists the entities that MOVED, pairing before() against
-  // after(). A password is not one of those rows unless it is in this view — so a Publish that
-  // changed only a password would enable the button, open on an empty list and store nothing.
-  // Setting one is also a change the review should show.
   const pwStateView = (staged) => {
     const out = {};
     state.list.forEach(u => {
@@ -146,8 +108,6 @@
 
   window.NMS.staging.register({
     key: DRAFT_KEY,
-    // A password-only change is still a change. Without this the Publish button stays dark and the
-    // password the operator entered sits in the browser until something else happens to be dirty.
     dirty: () => JSON.stringify(state.list) !== JSON.stringify(deployed) || pending.any(),
     payload: commitPayload,
     before: () => ({ users: deployed, passwords: pwStateView(false) }),
@@ -157,10 +117,6 @@
       window.NMS.draft.clear(DRAFT_KEY);
       applyPending();
     },
-    // Where onPublished SENDS the staged passwords (applyPending), this drops them. They are part
-    // of dirty() here, so leaving them would put Publish straight back on; and they never left the
-    // browser, so no account on the appliance changes — an operator who staged a password reset
-    // and reverted has an account whose password is still the one it had.
     revert() {
       state.list = clone(deployed);
       window.NMS.draft.clear(DRAFT_KEY);
@@ -176,9 +132,6 @@
     },
   });
 
-  // ── Password store ───────────────────────────────────────────────────────────
-  // Sent on Publish, never before, then the appliance is re-read so what the page reports is the
-  // stored state rather than this function's optimism.
   async function applyPending() {
     const staged = pending.all();
     const oids = Object.keys(staged);
@@ -187,9 +140,6 @@
     const failed = [];
     for (const oid of oids) {
       const value = staged[oid];
-      // The username travels with it: engined keys local_users on the name, and a removal has to
-      // name the row it deletes even though the declaration it matched is already gone from the
-      // staged list.
       const known = deployed.find(u => u.oid === oid) || state.list.find(u => u.oid === oid);
       const username = (known && known.username) || (credOf(oid) || {}).username || '';
       const body = value === null
@@ -208,9 +158,6 @@
       } catch (e) { failed.push(`${username || oid}: ${e.message || e}`); }
     }
 
-    // Cleared whether or not every request landed. A staged password that failed is not worth
-    // retrying silently on the next unrelated Publish — the operator is told, and re-enters it if
-    // they mean to.
     pending.clear();
     pwDraft = ''; pwConfirm = '';
     await loadCreds();
@@ -221,13 +168,6 @@
     render();
   }
 
-  // ── Table ────────────────────────────────────────────────────────────────────
-  // No password column. It only ever said "Set": the console refuses to create an account without
-  // one, and the states that are not "Set" are either transient (staged, until the next Publish)
-  // or a failure the banner is already shouting about. A column that reads the same on every row
-  // is a column nobody looks at, and it was crowding the two that differ.
-  //
-  // What is left of it is a mark beside the name, and only when there is something to say.
   function nameCell(u) {
     const staged = pending.has(u.oid);
     const marks = [];
@@ -303,15 +243,12 @@
       confirmLabel: 'Remove',
     });
     if (!ok) return;
-    // Staged, not applied — and the password store is told to delete the row, because removing the
-    // declaration alone would leave local_users holding an account nothing declares.
     pending.set(u.oid, null);
     state.list.splice(idx, 1);
     stage();
     paintTable();
   }
 
-  // ── Editor ───────────────────────────────────────────────────────────────────
   function editorForm() {
     const isNew = editIdx == null;
     const staged = pending.has(draft.oid) && pending.get(draft.oid) !== null;
@@ -399,14 +336,11 @@
       if (!name) return bad('Enter a username.', 'username');
       if (!/^[A-Za-z0-9._-]{1,64}$/.test(name))
         return bad('Letters, digits, dot, dash and underscore only.', 'username');
-      // Case-insensitively: two accounts an operator cannot tell apart are two accounts one of
-      // them signs in to by mistake. mgmtd refuses it too — this is so they hear about it here.
       if (state.list.some((u, i) => i !== editIdx && u.username.toLowerCase() === name.toLowerCase()))
         return bad('That username is already taken.', 'username');
       draft.username = name;
     }
 
-    // The last admin cannot be demoted, for the same reason it cannot be removed.
     if (editIdx != null && draft.role !== 'admin'
         && state.list[editIdx].role === 'admin'
         && state.list.filter(x => x.role === 'admin').length < 2)
@@ -419,14 +353,9 @@
       if (typed !== pwConfirm.trim())
         return bad('The two passwords do not match.', '[data-pw="confirm"]');
     } else if (editIdx == null && !pending.has(draft.oid)) {
-      // A new account with no password would be published and then be unable to sign in, and the
-      // operator is standing in the one panel where they can fix it.
       return bad('Enter a password.', '[data-pw="password"]');
     }
 
-    // The password leaves the panel the same way the declaration does — staged, not applied. It
-    // goes to its own store rather than into the entry, so it cannot reach the commit payload even
-    // by accident, but it is committed to by the same button.
     if (typed) pending.set(draft.oid, typed);
 
     const out = normalizeEntry(draft);
@@ -445,7 +374,6 @@
         inp.addEventListener('change', () => { draft[inp.dataset.f] = inp.value; saveNote = ''; });
         return;
       }
-      // No repaint on input: a repaint per keystroke would take the caret with it.
       inp.addEventListener('input', () => { draft[inp.dataset.f] = inp.value; saveNote = ''; });
     });
     body.querySelector('[data-pw="password"]')?.addEventListener('input', (e) => { pwDraft = e.target.value; });
@@ -458,7 +386,6 @@
     });
   }
 
-  // ── Render ───────────────────────────────────────────────────────────────────
   function render() {
     const el = document.getElementById('contentBody');
     if (!el || activeTab() !== TAB) return;
@@ -486,14 +413,10 @@
     document.getElementById('usrOverlay').onclick = closeEditor;
   }
 
-  // ── Init ─────────────────────────────────────────────────────────────────────
   const refresh = async () => { await Promise.all([load(), loadCreds()]); render(); };
 
   function activate() {
     render();
-    // render(), not paintTable(): the toolbar's Add button exists only for an admin, and the role
-    // arrives with the credential state. Repainting the table body alone left the page drawn as it
-    // was a moment earlier — before anyone knew who was asking — so an admin got no Add button.
     if (creds === null) loadCreds().then(render);
     window.NMS.onRefresh(refresh);
   }

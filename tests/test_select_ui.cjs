@@ -1,11 +1,3 @@
-// npm install --prefix /tmp/pretzel-select-ui-test jsdom@26.1.0
-// NODE_PATH=/tmp/pretzel-select-ui-test/node_modules node --test tests/test_select_ui.cjs
-//
-// enhanceSelect replaces every native <select> in the console with a themed dropdown, so a fault
-// in it takes out Configuration, the log viewer's two filters and every connector form at once.
-// It is also invisible to a unit test over the module's exports: the one that shipped was a
-// ReferenceError thrown from inside open(), which exists only while a click is being handled.
-// So this drives the real thing — enhance a select, click the trigger, pick an option.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
@@ -13,8 +5,6 @@ const {JSDOM} = require('jsdom');
 const path = require('node:path');
 const source = file => readFileSync(path.join(__dirname, '../mgmtd/www/js', file), 'utf8');
 
-// Every page loads session.js before utils.js. Both are evaluated here, in that order, because
-// the bug was a declaration sitting in the first one while the second one read it.
 function dom() {
   const d = new JSDOM(
     '<div id="host"><select id="s">'
@@ -24,7 +14,6 @@ function dom() {
     + '</select></div>',
     {url: 'https://appliance.test/log-viewer', runScripts: 'outside-only'});
   const w = d.window;
-  // jsdom implements neither of these; every browser the console runs in does.
   w.Element.prototype.scrollIntoView = function () {};
   w.fetch = async () => ({ok: true, status: 200, json: async () => ({})});
   const errors = [];

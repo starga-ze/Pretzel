@@ -1,10 +1,3 @@
-// The result store behind mgmtd's async endpoints, written once instead of six times.
-//
-// The two rules it enforces are both consequences of the browser being an unreliable participant:
-// a result is drained rather than read, so a stale answer can never be served to a later turn that
-// reuses a ticket; and the map clears wholesale when it fills, because a browser that navigated
-// away never comes back for its ticket and nothing else would ever evict it.
-
 #include "algorithm/TicketMap.h"
 
 #include <gtest/gtest.h>
@@ -13,12 +6,8 @@
 
 using pz::algorithm::TicketMap;
 
-// ── Tickets ─────────────────────────────────────────────────────────────────────────────────────
-
 TEST(TicketMap, TicketsStartAtOneSoZeroStaysAvailableAsNoTicket)
 {
-    // The headless paths — a credential auto-refresh, a scheduled poll — answer on seqNo 0 with
-    // nobody waiting. A ticket of 0 would be indistinguishable from one of those.
     TicketMap<std::string> map;
     EXPECT_EQ(1u, map.next());
 }
@@ -38,8 +27,6 @@ TEST(TicketMap, TicketsAreMonotonicAndNeverRepeat)
 
 TEST(TicketMap, EachMapCountsIndependently)
 {
-    // The six stores in MgmtdServiceManager hand out their own ticket sequences; sharing one
-    // counter would make a chat ticket collide with an API test ticket in neither's favour.
     TicketMap<std::string> a;
     TicketMap<std::string> b;
 
@@ -48,8 +35,6 @@ TEST(TicketMap, EachMapCountsIndependently)
 
     EXPECT_EQ(1u, b.next());
 }
-
-// ── Take-once ───────────────────────────────────────────────────────────────────────────────────
 
 TEST(TicketMap, AResultIsReturnedOnceAndThenGone)
 {
@@ -91,11 +76,8 @@ TEST(TicketMap, TicketsDoNotInterfereWithEachOther)
     EXPECT_EQ("two", *map.take(2)) << "draining one ticket must not disturb another";
 }
 
-// ── peek, discard, contains ─────────────────────────────────────────────────────────────────────
-
 TEST(TicketMap, PeekReadsWithoutDraining)
 {
-    // The progress poll: the turn is still running, so the partial has to survive being looked at.
     TicketMap<std::string> map;
     map.put(1, "partial answer so far");
 
@@ -108,7 +90,6 @@ TEST(TicketMap, PeekReadsWithoutDraining)
 
 TEST(TicketMap, DiscardDropsAnEntryNobodyWillPollFor)
 {
-    // When a turn's result is drained, whatever was accumulating for it is dead weight.
     TicketMap<std::string> map;
     map.put(1, "accumulated");
 
@@ -116,12 +97,11 @@ TEST(TicketMap, DiscardDropsAnEntryNobodyWillPollFor)
     EXPECT_FALSE(map.contains(1));
     EXPECT_EQ(0u, map.size());
 
-    map.discard(999);   // absent is not an error
+    map.discard(999);
 }
 
 TEST(TicketMap, SubscriptAccumulatesInPlace)
 {
-    // The streaming case: each delta is appended to whatever the turn has produced so far.
     TicketMap<std::string> map;
 
     map[1] += "Hello";
@@ -129,8 +109,6 @@ TEST(TicketMap, SubscriptAccumulatesInPlace)
 
     EXPECT_EQ("Hello, world", *map.peek(1));
 }
-
-// ── The bound ───────────────────────────────────────────────────────────────────────────────────
 
 TEST(TicketMap, ClearsWholesaleOnceItPassesItsBound)
 {
@@ -140,7 +118,6 @@ TEST(TicketMap, ClearsWholesaleOnceItPassesItsBound)
         map.put(i, "x");
     EXPECT_EQ(5u, map.size()) << "the bound is a ceiling to exceed, not to stop at";
 
-    // The next put finds the map over its bound and empties it before storing.
     map.put(6, "fresh");
     EXPECT_EQ(1u, map.size());
     EXPECT_EQ("fresh", *map.peek(6)) << "the value that triggered the clear must survive it";
@@ -148,8 +125,6 @@ TEST(TicketMap, ClearsWholesaleOnceItPassesItsBound)
 
 TEST(TicketMap, TheSubscriptPathIsBoundedToo)
 {
-    // The partials map grows through operator[], not put; leaving that path unbounded would give a
-    // stream of abandoned turns nothing to evict them.
     TicketMap<std::string> map(4);
 
     for (std::uint32_t i = 1; i <= 5; ++i)
@@ -175,8 +150,6 @@ TEST(TicketMap, ADefaultMapBoundsAtTwoHundredAndFiftySix)
 
 TEST(TicketMap, AZeroBoundFallsBackToTheDefaultRatherThanClearingEveryTime)
 {
-    // A bound of zero would clear on every put, making the map useless in a way that would only
-    // show up as results that vanish before the browser polls.
     TicketMap<std::string> map(0);
     EXPECT_EQ(256u, map.bound());
 
@@ -184,8 +157,6 @@ TEST(TicketMap, AZeroBoundFallsBackToTheDefaultRatherThanClearingEveryTime)
     map.put(2, "also kept");
     EXPECT_EQ(2u, map.size());
 }
-
-// ── Non-string payloads ─────────────────────────────────────────────────────────────────────────
 
 namespace
 {
@@ -200,8 +171,6 @@ struct ChatContextLike
 
 TEST(TicketMap, HoldsAMoveOnlyStyleStructAsWellAsAString)
 {
-    // m_chatContexts holds a struct, not a string; the template must not have been written for one
-    // payload type by accident.
     TicketMap<ChatContextLike> map;
     map.put(1, ChatContextLike{"thread-a", 3});
 

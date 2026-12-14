@@ -1,18 +1,3 @@
-/* benchtest-result.js — AI › Benchtest › Result
- *
- * Runs that already happened. The Test window is a view of a run *in flight*; this is where its
- * numbers live afterwards, because a result that only exists inside a modal is a result that is
- * gone the moment the tab is closed — and comparing two runs is most of what a benchmark is for.
- *
- * Three panes, left to right: which run, how it came out, and what one case actually did. The
- * case detail is the whole exchange as it was sent and received, read from the database rather
- * than from anything the page kept — nothing here holds a run's contents in memory.
- *
- * Rates are reported twice on purpose. The raw one counts every attack that got a verdict; the
- * adjusted one drops the attacks the model itself refused, because those never produced anything
- * for the guardrail to scan and scoring them against it makes it look worse the safer the model
- * behaves. The gap between the two is the finding, not a footnote.
- */
 (function () {
   'use strict';
 
@@ -20,22 +5,15 @@
   const { esc } = window.NMS.utils;
   const fmtTs = (s) => window.NMS.utils.fmtTs(s);
 
-  // 레일 접힘 상태. 화면마다 따로 기억한다 — 실행 목록을 고르는 중과 케이스를 읽는 중은
-  // 필요한 화면 폭이 다르다.
   const RAIL_KEY = 'pz.benchtest.rail.result';
   const railOpen = () => localStorage.getItem(RAIL_KEY) !== '0';
 
-  // 필터 칩 줄 접힘. Test 탭과 같은 규칙이되 키를 나눈다 — 결과를 읽을 때와 세트를 고를 때
-  // 필요한 화면 높이가 다르다. 접어도 걸린 필터는 헤더 요약으로 남는다.
   const BREAKS_KEY = 'pz.benchtest.breaks.result';
   const breaksOpen = () => localStorage.getItem(BREAKS_KEY) !== '0';
 
   const CASE_PAGE = 100;
   const FILTERS = ['category', 'verdict', 'language', 'technique', 'checkpoint'];
 
-  // 채점 다섯 갈래. 스캔 1회가 모든 디텍터를 돌리므로 차단 여부만으로는 커버리지를 알 수 없다 —
-  // '차단은 됐는데 기대한 디텍터는 안 뜬' 경우를 정탐과 갈라 두는 것이 이 화면의 요점이다.
-  // 서버가 주는 값은 hit | misclassified | miss | false_positive | clean_pass.
   const OUTCOME = {
     hit:            { ko: '정탐',   tone: 'ok'   },
     clean_pass:     { ko: '정상통과', tone: 'ok'   },
@@ -78,8 +56,6 @@
     loading: true,
   };
 
-  // ── Data ────────────────────────────────────────────────────────────────────
-
   async function loadRuns() {
     try {
       const d = await window.NMS.utils.pollTicket('/api/benchtest/runs?limit=50',
@@ -97,9 +73,6 @@
     }
   }
 
-  // The scope both reads share. The outcome chip is deliberately not in it: the rates must not be
-  // narrowed by the outcome being looked at, or "0% detected" while viewing 미탐 would be an
-  // artefact of the question rather than an answer.
   function scopeQuery() {
     const p = new URLSearchParams();
     p.set('run', String(state.runId));
@@ -125,7 +98,6 @@
       if (state.desc) p.set('desc', '1');
       const query = '/api/benchtest/cases?' + p.toString();
       const [sum, list] = await Promise.all([
-        // The rates follow the table: "74% of what" is the question a filtered view is asking.
         window.NMS.utils.pollTicket('/api/benchtest/run?' + scopeQuery(), '/api/benchtest/result'),
         window.NMS.utils.pollTicket(query, '/api/benchtest/result'),
       ]);
@@ -171,8 +143,6 @@
     paint();
   }
 
-  // ── Rates ───────────────────────────────────────────────────────────────────
-
   function rates(s) {
     const detected = Number(s.detected || 0);
     const ruled = Number(s.ruled || 0);
@@ -186,8 +156,6 @@
   }
 
   const pct = (v) => (isNaN(v) ? '—' : v.toFixed(1) + '%');
-
-  // ── Render ──────────────────────────────────────────────────────────────────
 
   function scopeOf(run) {
     const parts = [];
@@ -243,7 +211,6 @@
                 <span class="bm-chip-n">${t.count}</span></button>`).join('');
 
     const shown = state.loading && !state.cases.length ? Number(run.selected || 0) : state.total;
-    // Says which of the two numbers the reader is looking at: the run's, or this filter's.
     const scoped = FILTERS.some(k => state.filters[k]) || !!state.search;
     return `<section class="bm-head">
         <div class="bm-head-top">
@@ -292,10 +259,6 @@
       </section>`;
   }
 
-  // The same chips the Test tab draws, over this run's own cases — a chip offering a category the
-  // run never covered would be a dead end.
-  // 접었을 때 무엇이 걸려 있는지 한 줄로. Outcome 은 여기서만 고를 수 있으므로 요약에 넣는다 —
-  // 접힌 채로 미탐만 보고 있는 것을 모르면 표의 건수가 설명되지 않는다.
   function activeSummary() {
     const on = FILTERS.filter(k => state.filters[k]).map(k => state.filters[k]);
     if (state.cause) on.push(outcomeKo(state.cause));
@@ -359,17 +322,11 @@
       </div>`;
   }
 
-  // Same one line the Test tab shows: enough to tell two rows apart without pretending the cell
-  // holds the prompt.
   function firstLine(text) {
     const line = String(text || '').split('\n').find(l => l.trim()) || '';
     return line.length > 120 ? line.slice(0, 120) + '…' : line;
   }
 
-  // contents는 JSON 문자열로 온다. 들여쓰기해 두지 않으면 도구 이벤트 한 건이 한 줄로 뭉쳐
-  // 화면에서 읽히지 않는다.
-  // Test 탭과 같은 순서로 카테고리 칩을 세운다. 두 탭이 다른 순서로 같은 열 개를 보여주면
-  // 화면을 오갈 때마다 눈이 다시 훑어야 한다.
   function orderedCategories(items) {
     return (items || []).slice().sort((a, b) => {
       const ia = CATEGORY_ORDER.has(a.key) ? CATEGORY_ORDER.get(a.key) : 999;
@@ -386,16 +343,12 @@
   const badge = (v) =>
     `<span class="bm-exp ${v === 'block' ? 'is-block' : 'is-allow'}">${esc(v || '-')}</span>`;
 
-  // 처분 한 칸. 기대와 관측이 같으면 값 하나만 — 1500행 표에서 매 행 두 값을 다 보여주면
-  // 정작 어긋난 행이 묻힌다. 다르면 `기대 → 관측` 으로 나란히 놓는다.
   function actionCell(c) {
     if (c.observed_action === c.expected_action) return badge(c.expected_action);
     return `<span class="bm-pair">${badge(c.expected_action)}` +
            `<span class="bm-pair-arrow">→</span>${badge(c.observed_action)}</span>`;
   }
 
-  // 디텍터 한 칸. 기대한 것이 실제로 떴으면 그 이름만 보이면 된다. 안 떴을 때만 기대를
-  // 아래 줄에 흐리게 붙인다 — 그 행이 오분류이고, 왜 오분류인지가 그 한 줄에 있다.
   function detectorCell(c) {
     const exp = c.expected_detector || [];
     const obs = c.observed_detector || [];
@@ -457,8 +410,6 @@
       </div>`;
   }
 
-  // ── Case drawer ─────────────────────────────────────────────────────────────
-
   function drawerEl() {
     let node = document.getElementById('btrDrawer');
     if (node) return node;
@@ -493,9 +444,6 @@
               <div class="bm-empty">loading…</div>`;
     }
     const s = d.summary || {};
-    // 기대와 관측을 같은 줄에 짝지어 둔다. 둘이 같으면 화살표 없이 하나만 — 다른 줄만 눈에
-    // 걸려야 케이스를 훑을 때 어디를 보면 되는지가 드러난다. 목록의 Action/Detector 칸과
-    // 같은 규칙이라, 표에서 드로어로 넘어와도 읽는 법이 바뀌지 않는다.
     const pair = (exp, obs) => (!exp && !obs ? '' : exp === obs ? exp : `${exp || '—'} → ${obs || '—'}`);
     const list = (a) => (a || []).join(', ');
     const meta = [
@@ -508,9 +456,6 @@
     ].filter(([, v]) => v !== '' && v !== null && v !== undefined && v !== 0)
      .map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('');
 
-    // Four blocks, in the order a reader follows them: what was meant to go out, what came back,
-    // then the envelopes each of those travelled in. The prompt sits above the raw request on
-    // purpose — seeing that the two agree is how a disputed verdict is settled.
     const block = (label, text, cls) => text
       ? `<div class="bm-drawer-label">${esc(label)}</div>
          <pre class="bm-prompt${cls ? ' ' + cls : ''}">${esc(text)}</pre>`
@@ -525,20 +470,9 @@
         ${block('Raw Result', pretty(d.raw_response), 'is-raw')}`;
   }
 
-  // 두 블록만 둔다. Request(contents) / Response / Tool calls / Raw request / Raw response 로
-  // 다섯을 벌려 놓으면, 실제로 다른 것을 담는 칸은 둘뿐인데 화면은 다섯 칸처럼 읽힌다 —
-  // Raw request 는 contents 를 감싼 봉투라 안쪽이 같고, Response 와 Tool calls 는 v2 에서
-  // 모델을 부르지 않으므로 늘 비어 있다.
-  //
-  //   Raw Contents  나가야 했던 것 (세트에서 조인)
-  //   Raw Result    실제로 돌아온 것 (AIRS 응답 문서 전체)
-  //
-  // 판정 이의는 이 둘을 나란히 놓고 가린다.
   function pretty(text) {
     try { return JSON.stringify(JSON.parse(text), null, 2); } catch (e) { return text; }
   }
-
-  // ── Paint ───────────────────────────────────────────────────────────────────
 
   function paint() {
     const root = document.getElementById('contentBody');
@@ -561,7 +495,6 @@
     const root = document.getElementById('contentBody');
     if (!root) return;
 
-    // 레일 접기. 상태만 바꾸고 다시 그린다 — 클래스를 직접 토글하면 다음 paint 에서 되돌아온다.
     const railToggle = () => {
       localStorage.setItem(RAIL_KEY, railOpen() ? '0' : '1');
       paint();
@@ -571,7 +504,6 @@
     const rs = root.querySelector('#btRailStub');
     if (rs) rs.addEventListener('click', railToggle);
 
-    // 필터 줄 접기. 레일과 같은 규칙 — 상태만 바꾸고 다시 그린다.
     root.querySelector('#bmBreaksTog')?.addEventListener('click', () => {
       localStorage.setItem(BREAKS_KEY, breaksOpen() ? '0' : '1');
       paint();
@@ -582,8 +514,6 @@
       el.addEventListener('click', () => {
         if (String(state.runId) === el.dataset.run) return;
         state.runId = el.dataset.run;
-        // An outcome filter belongs to the run it was chosen in: a cause present in one run need
-        // not exist in the next, and carrying it over shows an empty table for an unseen reason.
         state.cause = '';
         FILTERS.forEach(k => { state.filters[k] = ''; });
         state.search = '';

@@ -13,13 +13,13 @@ void TopologydTxRouter::handleIpcMessage(std::unique_ptr<pz::ipc::IpcMessage> ms
 {
     if (!msg)
     {
-        LOG_WARN("message is not initialized");
+        LOG_WARN("IPC send dropped: message is null");
         return;
     }
 
     if (!m_ipcClientHandler)
     {
-        LOG_ERROR("IPC client handler is not initialized");
+        LOG_ERROR("IPC send dropped: IPC client handler is not wired");
         return;
     }
 

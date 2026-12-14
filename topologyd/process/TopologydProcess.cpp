@@ -15,13 +15,13 @@ bool TopologydProcess::start()
 {
     if (!m_ipcClient)
     {
-        LOG_ERROR("IPC client is not initialized");
+        LOG_ERROR("topologyd process not started: IPC client is not wired");
         return false;
     }
 
     if (!m_serviceManager)
     {
-        LOG_ERROR("service manager is not initialized");
+        LOG_ERROR("topologyd process not started: service manager is not wired");
         return false;
     }
 

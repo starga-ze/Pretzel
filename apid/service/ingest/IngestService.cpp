@@ -30,6 +30,9 @@ std::string ingestTokenFromEnv()
 
 IngestService::IngestService() : m_ingestToken(ingestTokenFromEnv())
 {
+    if (const char* v = std::getenv("PZ_APID_TOKEN"); !v || !*v)
+        LOG_WARN("Ingest token PZ_APID_TOKEN is not set; egress reports are authenticated with the built-in "
+                 "development token — set PZ_APID_TOKEN before exposing apid");
 }
 
 void IngestService::handleEvent(ApidServiceManager& serviceManager, const IngestEvent& event)

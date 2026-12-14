@@ -3,6 +3,7 @@
 #include "util/Logger.h"
 
 #include <cerrno>
+#include <cstring>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -19,26 +20,26 @@ bool UdpSocket::open()
 {
     if (m_fd >= 0)
     {
-        LOG_WARN("UdpSocket already opened (fd={})", m_fd);
+        LOG_DEBUG("UDP socket open skipped: already open (fd={})", m_fd);
         return true;
     }
 
     m_fd = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (m_fd < 0)
     {
-        LOG_ERROR("socket(AF_INET, SOCK_DGRAM) failed (errno={})", errno);
+        LOG_ERROR("UDP socket creation failed (errno={}, error={})", errno, std::strerror(errno));
         return false;
     }
 
     if (!setNonBlocking(m_fd))
     {
-        LOG_ERROR("setNonBlocking failed (fd={}, errno={})", m_fd, errno);
+        LOG_ERROR("UDP socket setNonBlocking failed (fd={}, errno={}, error={})", m_fd, errno, std::strerror(errno));
         ::close(m_fd);
         m_fd = -1;
         return false;
     }
 
-    LOG_DEBUG("UdpSocket ready (fd={})", m_fd);
+    LOG_DEBUG("UDP socket opened (fd={})", m_fd);
     return true;
 }
 

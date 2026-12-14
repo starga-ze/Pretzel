@@ -17,11 +17,9 @@ namespace
 {
 
 constexpr char kPrefix[] = "pbkdf2$";
-constexpr std::size_t kDigestLen = 32;   // SHA-256
+constexpr std::size_t kDigestLen = 32;
 constexpr std::size_t kSaltBytes = 16;
 
-// Length-independent equality. A plain == returns as soon as two bytes differ, which leaks how
-// much of a guess was correct; over many attempts that is enough to recover the value.
 bool constantTimeEquals(const std::string& a, const std::string& b)
 {
     if (a.size() != b.size())
@@ -44,9 +42,6 @@ std::string pbkdf2Hex(const std::string& password, const std::string& salt, int 
     return pz::algorithm::toHex(out, sizeof(out));
 }
 
-// The format written by earlier builds: SHA-256(password || salt), lowercase hex. Reproduced
-// here with OpenSSL rather than the hand-rolled implementation this file used to carry — same
-// algorithm, same output, one less copy of a primitive to own.
 std::string legacySha256Hex(const std::string& password, const std::string& salt)
 {
     const std::string input = password + salt;
@@ -59,7 +54,6 @@ std::string legacySha256Hex(const std::string& password, const std::string& salt
     return pz::algorithm::toHex(digest, len);
 }
 
-// Splits "pbkdf2$<iterations>$<hex>". Returns false for anything else, including a legacy value.
 bool parseStored(const std::string& stored, int& iterations, std::string& hex)
 {
     if (stored.rfind(kPrefix, 0) != 0)
@@ -100,8 +94,6 @@ bool verifyPassword(const std::string& password, const std::string& salt, const 
 
     if (parseStored(stored, iterations, expected))
     {
-        // Verified at the cost the value was written with, not the current one, so raising
-        // kPbkdf2Iterations never locks anyone out.
         const std::string actual = pbkdf2Hex(password, salt, iterations);
         return !actual.empty() && constantTimeEquals(actual, expected);
     }
@@ -115,16 +107,13 @@ bool needsRehash(const std::string& stored)
     int iterations = 0;
     std::string hex;
     if (!parseStored(stored, iterations, hex))
-        return true;   // legacy or malformed
+        return true;
 
     return iterations < kPbkdf2Iterations;
 }
 
 std::string generateSalt()
 {
-    // randomHex refuses rather than falling back to a predictable source, and returns empty when
-    // the entropy source fails: a guessable salt turns a stolen table back into a rainbow-table
-    // problem. Callers treat empty as failure.
     return pz::algorithm::randomHex(kSaltBytes);
 }
 

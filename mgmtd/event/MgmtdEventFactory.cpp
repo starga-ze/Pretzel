@@ -26,7 +26,7 @@ std::unique_ptr<MgmtdEvent> MgmtdEventFactory::create(MgmtdEventDomain domain, s
         return std::make_unique<HeartbeatEvent>(static_cast<HeartbeatEventType>(type));
 
     default:
-        LOG_WARN("unhandled domain (domain={})", static_cast<std::uint32_t>(domain));
+        LOG_WARN("Event dropped: no factory for domain (domain={})", static_cast<std::uint32_t>(domain));
         return nullptr;
     }
 }
@@ -35,7 +35,7 @@ std::unique_ptr<MgmtdEvent> MgmtdEventFactory::create(std::unique_ptr<pz::ipc::I
 {
     if (!msg)
     {
-        LOG_DEBUG("received empty message — skipping");
+        LOG_DEBUG("IPC message ignored: null message");
         return nullptr;
     }
 
@@ -59,8 +59,6 @@ std::unique_ptr<MgmtdEvent> MgmtdEventFactory::create(std::unique_ptr<pz::ipc::I
     case pz::ipc::IpcCmd::AuthSamlAcsResponse:
         return std::make_unique<AuthEvent>(AuthEventType::ReceiveSamlAcsResponse, std::move(msg));
 
-    // Answers a web-domain controller is waiting on. Each carries on to the controller that owns the
-    // route serving it, so the ask and the answer stay in one file.
     case pz::ipc::IpcCmd::TopologyResponse:
         return std::make_unique<WebEvent>(WebIpcEventType::TopologyResponse, std::move(msg));
 
@@ -74,7 +72,8 @@ std::unique_ptr<MgmtdEvent> MgmtdEventFactory::create(std::unique_ptr<pz::ipc::I
         return std::make_unique<WebEvent>(WebIpcEventType::AiModelUpdateResponse, std::move(msg));
 
     default:
-        LOG_WARN("unhandled cmd (cmd={})", static_cast<int>(msg->getCmd()));
+        LOG_DEBUG("IPC message ignored: command not handled by mgmtd (cmd={})",
+                  pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()));
         return nullptr;
     }
 }
@@ -86,10 +85,6 @@ std::unique_ptr<MgmtdEvent> MgmtdEventFactory::create(pz::http::HttpRequest requ
 
 std::unique_ptr<MgmtdEvent> MgmtdEventFactory::create(GrpcCmd cmd, std::uint32_t ticket, std::string json)
 {
-    // The gRPC half of the switch above, and it reads the same way: one wire command, one event.
-    // Several calls land on one value because their answers are the same shape — every benchtest
-    // read answers once and is collected once — and that is a statement about the answers, which
-    // belongs here beside the other transport's mapping rather than in a helper of its own.
     switch (cmd)
     {
     case GrpcCmd::Chat:
@@ -125,17 +120,14 @@ std::unique_ptr<MgmtdEvent> MgmtdEventFactory::create(GrpcCmd cmd, std::uint32_t
     case GrpcCmd::BenchtestCase:
         return std::make_unique<WebEvent>(WebGrpcEventType::BenchtestResponse, ticket, std::move(json));
 
-    // Calls that answer to nobody. ApplyConfig is an acknowledgement — mgmtd states the
-    // configuration, no browser is holding a screen open on the reply, and a failure is already in
-    // GrpcClientHandler's log. A cancel is the same: it ends a stream rather than producing one.
-    // Filing either would be looking for a consumer that should not exist.
     case GrpcCmd::ApplyConfig:
     case GrpcCmd::BenchtestCancel:
     case GrpcCmd::CorpusCancel:
         return nullptr;
 
     default:
-        LOG_WARN("no event maps to rpc {} (ticket={})", grpcCmdToStr(cmd), ticket);
+        LOG_WARN("pretzel-ai response dropped: no event maps to this RPC (rpc={}, ticket={})", grpcCmdToStr(cmd),
+                 ticket);
         return nullptr;
     }
 }

@@ -26,7 +26,6 @@ from script.utils import (
 
 def install_openssl():
     """Compiles and installs the OpenSSL library from source."""
-    # Skip installation if the static library (libssl.a) already exists (idempotency)
     if os.path.exists(os.path.join(OPENSSL_INSTALL, "lib64", "libssl.a")):
         print("[*] OpenSSL already built and installed, skipping...")
         return
@@ -35,7 +34,6 @@ def install_openssl():
     url = f"https://www.openssl.org/source/openssl-{OPENSSL_VERSION}.tar.gz"
     download_and_extract(url, OPENSSL_TAR, OPENSSL_DIR, "Extracting OpenSSL source")
 
-    # Uses OpenSSL's custom Configure script
     run_cmd(["./Configure", "linux-x86_64", "no-shared", f"--prefix={OPENSSL_INSTALL}"], cwd=OPENSSL_SRC_PATH, msg="Configuring OpenSSL")
     run_cmd(["make", MAKE_JOBS], cwd=OPENSSL_SRC_PATH, msg=f"Compiling OpenSSL with {NUM_CORES} jobs")
     run_cmd(["make", "install"], cwd=OPENSSL_SRC_PATH, msg="Installing OpenSSL")
@@ -66,7 +64,6 @@ def install_boost():
     url = f"https://archives.boost.io/release/{BOOST_VERSION}/source/boost_{BOOST_VERSION_UNDERSCORE}.tar.gz"
     download_and_extract(url, BOOST_TAR, BOOST_DIR, "Extracting Boost source")
 
-    # Boost custom bootstrap and build process
     run_cmd(["./bootstrap.sh", f"--prefix={BOOST_INSTALL}"], cwd=BOOST_SRC_PATH, msg="Bootstrapping Boost")
     run_cmd(
         ["./b2", f"-j{NUM_CORES}", "variant=release", "link=static", "threading=multi", "runtime-link=static", "--with-system", "--with-thread", "install"], 
@@ -156,22 +153,12 @@ def install_grpc():
             "-DgRPC_INSTALL=ON",
             "-DgRPC_BUILD_TESTS=OFF",
             "-DABSL_PROPAGATE_CXX_STD=ON",
-            # SSL comes from OUR vendored OpenSSL, not gRPC's bundled BoringSSL. BoringSSL exports
-            # the same OpenSSL symbol names (EVP_*, RSA_*), so its libcrypto.a and ours multiply-
-            # define every one of them at static link time and mgmtd fails to link. Pointing gRPC
-            # at the one OpenSSL the process already uses keeps a single crypto stack — cleaner
-            # than the earlier bundled attempt, and it also removes the runtime interposition risk.
             "-DgRPC_SSL_PROVIDER=package",
-            # ROOT_DIR alone is not enough here: the box has a system static libcrypto.a in
-            # /usr/lib that FindOpenSSL picks first, which would reintroduce the very duplicate it
-            # is meant to avoid. Name the exact libraries — the same ones the top-level CMakeLists
-            # pins for every daemon — so gRPC links the one OpenSSL the rest of mgmtd links.
             f"-DOPENSSL_ROOT_DIR={OPENSSL_INSTALL}",
             f"-DOPENSSL_INCLUDE_DIR={OPENSSL_INSTALL}/include",
             f"-DOPENSSL_CRYPTO_LIBRARY={OPENSSL_INSTALL}/lib64/libcrypto.a",
             f"-DOPENSSL_SSL_LIBRARY={OPENSSL_INSTALL}/lib64/libssl.a",
             "-DOPENSSL_USE_STATIC_LIBS=TRUE",
-            # The rest stay bundled: their symbols do not collide with anything mgmtd links.
             "-DgRPC_ZLIB_PROVIDER=module",
             "-DgRPC_PROTOBUF_PROVIDER=module",
             "-DgRPC_ABSL_PROVIDER=module",
@@ -202,11 +189,6 @@ def provision_postgresql():
     Run as the 'postgres' superuser via peer auth; pz-mgmtd later connects to
     this role over localhost TCP using the password in running-config.json.
     """
-    # 1. Login role. PG_DB_PASSWORD is the single source of truth (start.py injects the
-    # same value into startup-config + the exporter env file), so we must re-sync the
-    # role's password on every run — otherwise a pre-existing role keeps its original
-    # password while the deployed config moves to a new one, and mgmtd / exporter /
-    # pgAdmin all fail auth. Create when missing, ALTER to re-sync when it already exists.
     if _pg_row_exists(f"SELECT 1 FROM pg_roles WHERE rolname='{PG_DB_USER}'"):
         run_cmd(
             ["sudo", "-u", "postgres", "psql", "-c",
@@ -220,7 +202,6 @@ def provision_postgresql():
             msg=f"Creating PostgreSQL role '{PG_DB_USER}'",
         )
 
-    # 2. Database owned by that role
     if _pg_row_exists(f"SELECT 1 FROM pg_database WHERE datname='{PG_DB_NAME}'"):
         print(f"[*] PostgreSQL database '{PG_DB_NAME}' already exists, skipping...")
     else:
@@ -317,7 +298,6 @@ def install_postgresql():
             print("[ERROR] PostgreSQL installation failed.")
             sys.exit(1)
 
-    # The cluster must be up to provision the role/database.
     run_cmd(["sudo", "systemctl", "enable", "--now", PG_SERVICE],
             msg="Enabling and starting postgresql.service")
 
@@ -380,9 +360,6 @@ def add_pgdg_repo():
     line = (f"deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] "
             f"https://apt.postgresql.org/pub/repos/apt {suite}-pgdg main\n")
 
-    # Written through `sudo tee` rather than open(): this script is normally re-executed
-    # under sudo, but every other privileged step here goes through an explicit sudo, and a
-    # bare open() on /etc would be the one place that silently assumed otherwise.
     written = subprocess.run(["sudo", "tee", "/etc/apt/sources.list.d/pgdg.list"],
                              input=line, text=True, stdout=subprocess.DEVNULL)
     if written.returncode != 0:
@@ -413,8 +390,6 @@ def install_pgvector():
         print(f"[*] {package} already installed, skipping...")
         return True
 
-    # Checked before reaching for PGDG: a future Ubuntu release may carry pgvector itself, and
-    # adding a third-party repo that the distro has made unnecessary is a cost with no benefit.
     if not _apt_candidate_exists(package):
         print(f"[*] {package} not available from the configured repositories.")
         add_pgdg_repo()
@@ -440,9 +415,6 @@ def provision_rag_database():
     CREATE EXTENSION runs as the postgres superuser because pgvector is not a trusted
     extension: the pretzel role cannot enable it itself.
     """
-    # A fixed default: the daemon that used to own the retrieval config this was read from
-    # is gone, and retrieval is not yet ported to pretzel-ai, so this provisions an empty
-    # substrate for a future consumer.
     db = PG_RAG_DB_NAME
 
     if _pg_row_exists(f"SELECT 1 FROM pg_database WHERE datname='{db}'"):
@@ -505,8 +477,6 @@ def install_pgadmin():
 
     print("[*] Installing pgAdmin...")
 
-    # venv + headers needed to build pgAdmin's deps (psycopg, etc.) if no wheel.
-    # libpq-dev is also pulled in by install_postgresql(); harmless to ensure here.
     run_cmd(["sudo", "apt", "install", "-y", "python3-venv", "python3-dev", "libpq-dev"])
 
     os.makedirs(os.path.dirname(PGADMIN_VENV), exist_ok=True)
@@ -539,20 +509,16 @@ def install_system_packages():
     """
     packages_to_install = []
     
-    # 1. Build tools check (make, gcc, cmake, etc.)
     required_tools = ["make", "gcc", "g++", "cmake"]
     if any(shutil.which(tool) is None for tool in required_tools):
         packages_to_install.extend(["build-essential", "cmake"])
 
-    # 2. GCC 9 version check (required for C++17 support)
     if get_gpp_version() < 9:
         packages_to_install.extend(["software-properties-common", "g++-9"])
 
-    # 3. unixODBC check (for DB integration)
     if not os.path.exists("/usr/include/sql.h"):
         packages_to_install.extend(["unixodbc", "unixodbc-dev"])
 
-    # Early exit if no packages need to be installed
     if not packages_to_install:
         print("[*] System dependencies (build tools, GCC >= 9, unixODBC) are already satisfied.")
         return
@@ -560,15 +526,12 @@ def install_system_packages():
     print(f"[*] Installing system packages: {', '.join(packages_to_install)}")
     run_cmd(["sudo", "apt", "update"])
     
-    # Add PPA repository for GCC-9 if required
     if "g++-9" in packages_to_install:
         run_cmd(["sudo", "add-apt-repository", "-y", "ppa:ubuntu-toolchain-r/test"])
         run_cmd(["sudo", "apt", "update"])
 
-    # Batch install packages
     run_cmd(["sudo", "apt", "install", "-y"] + packages_to_install)
 
-    # Set default gcc version to 9 using update-alternatives
     if "g++-9" in packages_to_install:
         run_cmd(["sudo", "update-alternatives", "--install", "/usr/bin/g++", "g++", "/usr/bin/g++-9", "20"])
 
@@ -610,8 +573,6 @@ def install_test_deps():
     try:
         install_googletest()
     except (Exception, SystemExit) as e:
-        # A SystemExit stringifies to its exit code, which alone reads like nonsense; the real
-        # error was already printed by whichever helper bailed out.
         detail = f"exit status {e}" if isinstance(e, SystemExit) else str(e)
         print(f"[WARN] googletest not installed ({detail}) — tests/ will be skipped.")
         print("       The product build is unaffected; run './pretzel install' again to retry.")

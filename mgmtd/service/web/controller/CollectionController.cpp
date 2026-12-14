@@ -9,6 +9,7 @@
 #include "service/MgmtdServiceManager.h"
 #include "http/HttpMessage.h"
 #include "util/Logger.h"
+#include "util/LogThrottle.h"
 
 #include <nlohmann/json.hpp>
 
@@ -27,8 +28,6 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// A positive integer as text, which is what an oid arrives as. Empty is not one.
 bool allDigits(const std::string& s)
 {
     if (s.empty())
@@ -41,18 +40,11 @@ bool allDigits(const std::string& s)
     return true;
 }
 
-// The one timestamp format the whole web surface emits. Postgres prints a whole-hour zone as `+09`,
-// which is not what ISO 8601 asks for — the frontend pads it back before parsing (NMS.utils.parseTs).
 constexpr const char* kTs = "YYYY-MM-DD\"T\"HH24:MI:SSOF";
 
-// Aggregate window. A day is long enough to show a daily pattern and short enough that the counts
-// still move visibly when something breaks.
 constexpr int kDefaultWindowHours = 24;
-constexpr int kMaxWindowHours = 24 * 14;   // engined's metadata retention — asking for more is empty
+constexpr int kMaxWindowHours = 24 * 14;
 
-// Points in a stream's spark series: its newest polls, however far back they go. A time window drew a
-// daily endpoint as one bar next to an hourly one's twenty-four; a count draws every stream's rhythm
-// at the same length. Bounded by engined's retention, nothing else.
 constexpr int kSparkPoints = 20;
 
 int intParam(const std::string& target, const char* key, int fallback, int lo, int hi)
@@ -70,14 +62,11 @@ int intParam(const std::string& target, const char* key, int fallback, int lo, i
     }
 }
 
-// A stream is keyed by the pair, everywhere.
 std::string streamKey(const std::string& connector, const std::string& endpoint)
 {
     return connector + '\x1f' + endpoint;
 }
 
-// Optional numeric columns come back as '' when NULL; JSON should carry null, not 0 — a missing
-// latency is not a zero-millisecond call.
 json numOrNull(const std::string& s)
 {
     if (s.empty())
@@ -92,10 +81,6 @@ json numOrNull(const std::string& s)
     }
 }
 
-// The request line an endpoint stands for: its path with the operator's parameters appended. Shown
-// so a stream is identifiable without opening the API Endpoint page — two streams can share a name
-// and differ only in a query argument. A SASE endpoint carries its own host, and there the whole URL
-// is the identifying thing: the same path on two products is two different calls.
 std::string endpointDisplayPath(const json& ep)
 {
     std::string path = ep.value("path", std::string());
@@ -124,13 +109,9 @@ std::string endpointDisplayPath(const json& ep)
     return path + qs;
 }
 
-// What the grid's type column says. NGFW endpoints are told apart by which PAN-OS API they speak;
-// SASE ones by which product they belong to, since they all speak the same JSON over the same OAuth.
 std::string endpointKind(const json& ep)
 {
     const bool sase = ep.value("device_type", std::string("ngfw")) == "sase";
-    // `subtype` replaced api_type/product; both are read so a stream whose endpoint predates the
-    // merge still labels itself rather than showing a blank column.
     return ep.value("subtype", sase ? ep.value("product", std::string("ztna"))
                                     : ep.value("api_type", std::string()));
 }
@@ -145,10 +126,6 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
     const int windowHours = intParam(req.target, "window", kDefaultWindowHours, 1, kMaxWindowHours);
     const std::string windowArg = std::to_string(windowHours);
 
-    // The site is a SCOPE, not a filter the browser applies afterwards: on a large estate the
-    // difference is whether the answer carries one site's streams or every site's. Empty means no
-    // site has been chosen yet — the page asks for one, so only the selector's contents are needed.
-    // "all" is the operator asking for every site at once.
     const std::string siteOid = queryParam(req.target, "site");
     const bool allSites = (siteOid == "all");
 
@@ -165,7 +142,6 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
     {
         auto& db = pz::db::Database::instance();
 
-        // ── The declaration ───────────────────────────────────────────────────────────────────
         const auto& site = pz::config::Config::section(pz::config::scope::kPretzel, "site");
         const auto& api = pz::config::Config::section(pz::config::scope::kPretzel, "connector");
 
@@ -181,8 +157,6 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
             out["sites"].push_back({{"oid", oid}, {"name", s.value("name", std::string())}});
         }
 
-        // Device type is which array the device is declared in — the column was dropped when the
-        // inventory split into ngfw_device / sase_device.
         struct Device
         {
             std::string name, target, site, type;
@@ -219,8 +193,6 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
                 credentialName[oid] = c.value("name", std::string());
         }
 
-        // ── What actually happened ────────────────────────────────────────────────────────────
-        // Three reads, each one pass over the stream index, none of them touching `body`.
         struct Last
         {
             std::string oid, at, status, latency, bytes, error;
@@ -273,21 +245,46 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
             window[streamKey(r[0], r[1])] = Window{r[2], r[3], r[4], r[5], r[6], r[7], r[8]};
         }
 
-        // Spark: the newest kSparkPoints per stream whenever they were taken, oldest first so the
-        // series reads left to right.
-        // The inner select names its columns rather than `*` — `body` must not be dragged through a
-        // window function it is not needed by.
+        std::string connectors = "{", endpointsArr = "{";
+        const auto quoted = [](const std::string& v) {
+            std::string q = "\"";
+            for (const char c : v)
+            {
+                if (c == '"' || c == '\\')
+                    q += '\\';
+                q += c;
+            }
+            return q + '"';
+        };
+        for (const auto& entry : last)
+        {
+            const std::string& key = entry.first;
+            const auto cut = key.find('\x1f');
+            if (cut == std::string::npos)
+                continue;
+            if (connectors.size() > 1)
+            {
+                connectors += ',';
+                endpointsArr += ',';
+            }
+            connectors += quoted(key.substr(0, cut));
+            endpointsArr += quoted(key.substr(cut + 1));
+        }
+        connectors += '}';
+        endpointsArr += '}';
+
         std::unordered_map<std::string, json> spark;
         for (const auto& r : db.queryRows(
-                 std::string("SELECT connector_oid, endpoint_oid, to_char(collected_at, '") + kTs
-                     + "'), ok::int, COALESCE(latency_ms::text,'') FROM ("
-                       "  SELECT connector_oid, endpoint_oid, collected_at, ok, latency_ms, "
-                       "         row_number() OVER (PARTITION BY connector_oid, endpoint_oid "
-                       "                            ORDER BY collected_at DESC) AS rn "
-                       "  FROM api_collection"
-                       ") ranked WHERE rn <= $1::int "
-                       "ORDER BY connector_oid, endpoint_oid, collected_at",
-                 {std::to_string(kSparkPoints)}))
+                 std::string("SELECT s.c, s.e, to_char(x.collected_at, '") + kTs
+                     + "'), x.ok::int, COALESCE(x.latency_ms::text,'') "
+                       "FROM unnest($2::text[], $3::text[]) AS s(c, e) "
+                       "CROSS JOIN LATERAL ("
+                       "  SELECT collected_at, ok, latency_ms FROM api_collection "
+                       "  WHERE connector_oid = s.c AND endpoint_oid = s.e "
+                       "  ORDER BY collected_at DESC LIMIT $1::int"
+                       ") x "
+                       "ORDER BY s.c, s.e, x.collected_at",
+                 {std::to_string(kSparkPoints), connectors, endpointsArr}))
         {
             if (r.size() < 5)
                 continue;
@@ -297,8 +294,7 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
             arr.push_back({{"at", r[2]}, {"ok", r[3] == "1"}, {"latency_ms", numOrNull(r[4])}});
         }
 
-        // ── The join ──────────────────────────────────────────────────────────────────────────
-        std::vector<std::string> declared;   // stream keys config knows about
+        std::vector<std::string> declared;
         for (const auto& c : (siteOid.empty() ? json::array() : api.value("connectors", json::array())))
         {
             if (!c.is_object())
@@ -311,13 +307,8 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
             const std::string credOid = c.value("auth_profile", std::string());
             const auto dev = devices.find(deviceOid);
 
-            // A connector belongs to a device, and the device to a site — that chain is what scopes
-            // a table with no site column of its own. A connector whose device is gone has no site
-            // either, so it only appears when every site is asked for.
             const bool inScope = allSites || (dev != devices.end() && dev->second.site == siteOid);
 
-            // The same conditions collectord refuses a connector on, reported rather than left to
-            // present as a stream that mysteriously never produces a sample.
             std::string configError;
             if (c.contains("endpoint") || c.contains("params"))
                 configError = "connector still has the pre-policy single-endpoint shape — rebuild it";
@@ -336,8 +327,6 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
 
                 const auto ep = endpoints.find(endpointOid);
                 const std::string key = streamKey(connectorOid, endpointOid);
-                // Before the scope check: another site's stream is out of scope here, not undeclared,
-                // and must not be counted as an orphan below.
                 declared.push_back(key);
                 if (!inScope)
                     continue;
@@ -412,28 +401,22 @@ void CollectionController::overview(MgmtdServiceManager& sm, const pz::http::Htt
             }
         }
 
-        // Rows whose stream is no longer declared. They are not listed — an undeclared stream has no
-        // device, no site and no schedule to report — but they are counted, because they are what the
-        // table is holding that the page cannot otherwise account for.
         for (const auto& kv : last)
             if (std::find(declared.begin(), declared.end(), kv.first) == declared.end())
                 out["orphan_streams"] = out["orphan_streams"].get<int>() + 1;
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("collection overview failed: {}", e.what());
+        static pz::util::LogThrottle s_queryThrottle{std::chrono::seconds(60)};
+        if (s_queryThrottle.allow())
+            LOG_ERROR("Collection overview query failed; request answered with an error (error={}, suppressed={})",
+                      e.what(), s_queryThrottle.suppressed());
         return fill(resp, 500, json{{"error", "collection overview unavailable"}}.dump());
     }
 
     fill(resp, 200, out.dump());
 }
 
-// GET /api/collection/samples?connector=&endpoint=&status=&before=&limit=
-//   connector/endpoint : narrow to one stream (both empty = every stream, newest first)
-//   status             : ''=all · 'ok' · 'fail'
-//   before             : keyset cursor — rows strictly older (smaller oid) than this
-//   limit              : 1..200 (default 50)
-// Metadata only. Bodies are fetched one at a time by sample().
 void CollectionController::samples(MgmtdServiceManager& sm, const pz::http::HttpRequest& req,
                                    pz::http::HttpResponse& resp)
 {
@@ -454,8 +437,6 @@ void CollectionController::samples(MgmtdServiceManager& sm, const pz::http::Http
 
     try
     {
-        // Every predicate collapses to TRUE when its parameter is empty, so one statement shape
-        // serves each filter combination; NULLIF guards the casts an empty string would fail.
         const auto rows = pz::db::Database::instance().queryRows(
             std::string("SELECT oid::text, connector_oid, endpoint_oid, to_char(collected_at, '") + kTs
                 + "'), ok::int, COALESCE(http_status::text,''), COALESCE(latency_ms::text,''), "
@@ -487,23 +468,21 @@ void CollectionController::samples(MgmtdServiceManager& sm, const pz::http::Http
                                     {"body_aged", r[11] == "1"}});
         }
 
-        // A full page implies more may follow; the cursor is the oldest oid returned.
         if (!rows.empty() && static_cast<int>(rows.size()) == limit)
             body["next_cursor"] = rows.back()[0];
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("collection samples query failed: {}", e.what());
+        static pz::util::LogThrottle s_queryThrottle{std::chrono::seconds(60)};
+        if (s_queryThrottle.allow())
+            LOG_ERROR("Collection samples query failed; request answered with an error (error={}, suppressed={})",
+                      e.what(), s_queryThrottle.suppressed());
         return fill(resp, 500, json{{"error", "samples unavailable"}}.dump());
     }
 
     fill(resp, 200, body.dump());
 }
 
-// GET /api/collection/sample?oid=<id>
-// The raw response exactly as the device sent it — pretzel stores it unparsed and returns it
-// unparsed, because the operator's question here is what the API actually said, and any reshaping on
-// the way out would be pretzel's answer rather than the device's.
 void CollectionController::sample(MgmtdServiceManager& sm, const pz::http::HttpRequest& req,
                                   pz::http::HttpResponse& resp)
 {
@@ -545,7 +524,10 @@ void CollectionController::sample(MgmtdServiceManager& sm, const pz::http::HttpR
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("collection sample query failed: {}", e.what());
+        static pz::util::LogThrottle s_queryThrottle{std::chrono::seconds(60)};
+        if (s_queryThrottle.allow())
+            LOG_ERROR("Collection sample query failed; request answered with an error (error={}, suppressed={})",
+                      e.what(), s_queryThrottle.suppressed());
         fill(resp, 500, json{{"error", "sample unavailable"}}.dump());
     }
 }
@@ -577,7 +559,7 @@ void CollectionController::runNow(MgmtdServiceManager& sm, const pz::http::HttpR
 
     sm.txRouter().handleIpcMessage(std::move(msg));
 
-    LOG_INFO("collection run-now requested (connector={}, endpoint={})", connector, endpoint);
+    LOG_DEBUG("Collection run-now forwarded to collectord (connector={}, endpoint={})", connector, endpoint);
     fill(resp, 202, json{{"status", "requested"}}.dump());
 }
 
@@ -593,8 +575,6 @@ void CollectionController::endpointStatus(MgmtdServiceManager& sm, const pz::htt
 
     try
     {
-        // DISTINCT ON rides the api_collection_endpoint_time index (endpoint_oid, collected_at
-        // DESC), so this is one ordered walk rather than a scan plus a sort per endpoint.
         const auto rows = pz::db::Database::instance().queryRows(
             std::string("SELECT DISTINCT ON (endpoint_oid) endpoint_oid, ok::int, "
                         "COALESCE(http_status::text,''), to_char(collected_at, '")
@@ -612,7 +592,10 @@ void CollectionController::endpointStatus(MgmtdServiceManager& sm, const pz::htt
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("endpoint status query failed: {}", e.what());
+        static pz::util::LogThrottle s_queryThrottle{std::chrono::seconds(60)};
+        if (s_queryThrottle.allow())
+            LOG_ERROR("Endpoint status query failed; request answered with an error (error={}, suppressed={})",
+                      e.what(), s_queryThrottle.suppressed());
         return fill(resp, 500, json{{"error", "endpoint status unavailable"}}.dump());
     }
 

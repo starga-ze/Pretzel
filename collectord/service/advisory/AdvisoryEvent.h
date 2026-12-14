@@ -12,10 +12,7 @@ namespace pz::collectord
 enum class AdvisoryEventType : std::uint32_t
 {
     Unknown = 0,
-    // Schedule-driven (injected by AdvisoryService::schedule, not from the wire): one-shot, arms
-    // the collector once bootstrap has made the IPC client live.
     Setup = 1,
-    // Inbound IPC — mgmtd asking for a collection ahead of the interval.
     RunRefresh = 2,
 };
 

@@ -157,7 +157,8 @@ void SamlClient::configure(const Config& cfg)
     m_cfg = cfg;
     if (m_cfg.enabled)
     {
-        LOG_INFO("saml enabled (idp={}, sp={})", m_cfg.idpEntityId, m_cfg.spEntityId);
+        LOG_INFO("SAML enabled (idp_entity_id={}, sp_entity_id={}, acs_url={})", m_cfg.idpEntityId, m_cfg.spEntityId,
+                 m_cfg.acsUrl);
         ensureXmlSecInit();
     }
 }
@@ -170,17 +171,17 @@ bool SamlClient::ensureXmlSecInit()
         LIBXML_TEST_VERSION
         if (xmlSecInit() < 0)
         {
-            LOG_ERROR("xmlsec init failed");
+            LOG_ERROR("SAML unavailable: xmlsec library initialisation failed; SAML assertions cannot be verified");
             return false;
         }
         if (xmlSecCryptoAppInit(nullptr) < 0)
         {
-            LOG_ERROR("xmlsec crypto app init failed");
+            LOG_ERROR("SAML unavailable: xmlsec crypto app initialisation failed; SAML assertions cannot be verified");
             return false;
         }
         if (xmlSecCryptoInit() < 0)
         {
-            LOG_ERROR("xmlsec crypto init failed");
+            LOG_ERROR("SAML unavailable: xmlsec crypto initialisation failed; SAML assertions cannot be verified");
             return false;
         }
         return true;
@@ -197,9 +198,6 @@ SamlClient::StartResult SamlClient::buildAuthnRedirectUrl(const std::string& rel
         return r;
     }
 
-    // xsd:ID is an NCName, so it may not start with a digit — hence the underscore. The token is
-    // not a secret, but it is what InResponseTo is matched against, so a predictable one lets a
-    // forged response claim to answer a request nobody made.
     const std::string id = pz::algorithm::randomHex(16);
     if (id.empty())
     {

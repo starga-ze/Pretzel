@@ -23,19 +23,11 @@ namespace pz::mgmtd
 
 using json = nlohmann::json;
 
-// GET /api/topology?site=<oid>
-//
-// What is deliberately NOT done: blanking the picture while refreshing. A composition that lands in
-// 20ms would turn every periodic refresh into a flicker. `pending` and "there is nothing to draw"
-// are therefore separate facts, and the page shows its composing state only when it has neither.
 void TopologyController::siteTopology(MgmtdServiceManager& sm, const pz::http::HttpRequest& req,
                                     pz::http::HttpResponse& resp)
 {
     const std::string siteOid = queryParam(req.target, "site");
 
-    // Ask only when the answer would be new: nothing cached, or what is cached has aged past the
-    // page's own refresh interval. One outstanding request per site — a burst of polls (several tabs,
-    // a held-down refresh) must not become a burst of compositions.
     constexpr auto kFreshFor = std::chrono::seconds(50);
     const bool haveFresh = sm.topologyFresh(siteOid, kFreshFor);
 
@@ -58,8 +50,6 @@ void TopologyController::siteTopology(MgmtdServiceManager& sm, const pz::http::H
 
     if (const std::string* model = sm.topology(siteOid))
     {
-        // Spliced in rather than re-serialising: the model is already a JSON string and can be tens
-        // of kilobytes, and this runs on the request path.
         std::string out = *model;
         const auto brace = out.find('{');
         if (brace != std::string::npos)
@@ -67,8 +57,6 @@ void TopologyController::siteTopology(MgmtdServiceManager& sm, const pz::http::H
         return fill(resp, 200, out);
     }
 
-    // Nothing composed for this site yet. A well-formed empty model rather than an error: the page
-    // renders its composing state from `pending` and never has to special-case a 503.
     json out;
     out["site"] = siteOid;
     out["pending"] = true;
@@ -84,16 +72,12 @@ void TopologyController::onTopologyResponse(MgmtdServiceManager& sm, const pz::i
     const auto& pl = msg.getPayload();
     if (pl.empty())
     {
-        LOG_WARN("empty topology response — dropping");
+        LOG_WARN("Topology response from topologyd dropped: message carries no payload");
         return;
     }
 
     std::string body(pl.begin(), pl.end());
 
-    // The site is read back out of the model rather than tracked against the request, because the
-    // model is the authority on what it describes. A body that will not parse is dropped rather than
-    // filed under a guessed site: serving a malformed model would replace a good picture with a
-    // broken one, where dropping it leaves the last good answer up and the page merely goes stale.
     std::string site;
     try
     {
@@ -101,11 +85,11 @@ void TopologyController::onTopologyResponse(MgmtdServiceManager& sm, const pz::i
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("topology response was not JSON ({}) — dropping", e.what());
+        LOG_WARN("Topology response from topologyd dropped: payload is not valid JSON (error={})", e.what());
         return;
     }
 
-    LOG_TRACE("topology model filed (site={}, bytes={})", site.empty() ? "all" : site, body.size());
+    LOG_TRACE("Topology model cached (site={}, bytes={})", site.empty() ? "all" : site, body.size());
     sm.setTopology(site, std::move(body));
 }
 

@@ -1,15 +1,7 @@
-/* chrome.js — the two things every page wears: the hover tooltip and the theme.
- *
- *   NMS.chrome.initTooltips() / initTheme()
- */
 (function () {
   'use strict';
 
   window.NMS = window.NMS || {};
-
-  // ── Global hover tooltip ──────────────────────────────────────────────────
-  // Any element with [data-tip] shows a small fixed-position tooltip on hover/focus.
-  // Event-delegated, so it covers content rendered dynamically after load.
 
   function initTooltips() {
     let tip = document.getElementById('appTooltip');
@@ -30,7 +22,7 @@
       let left = r.left + r.width / 2 - tr.width / 2;
       left = Math.max(8, Math.min(left, window.innerWidth - tr.width - 8));
       let top = r.top - tr.height - 8;
-      if (top < 8) top = r.bottom + 8;   // flip below if no room above
+      if (top < 8) top = r.bottom + 8;
       tip.style.left = `${left}px`;
       tip.style.top  = `${top}px`;
     }
@@ -48,15 +40,6 @@
     document.addEventListener('focusout', hide);
     window.addEventListener('scroll', hide, true);
   }
-
-  // ── Theme ─────────────────────────────────────────────────────────────────
-  // One attribute on <html> selects the palette; main.css does the rest (see the :root[data-theme]
-  // block there). The choice is stamped before first paint by the inline script in each page, so
-  // this module only has to keep the footer control in sync and write the preference down.
-  //
-  // A stored choice is always explicit ('dark' or 'light'), never "follow the system": an operator
-  // who picked light on a machine set to dark meant it, and should not have it undone at sunset.
-  // Only the absence of a choice follows the system.
 
   const THEME_KEY = 'theme';
 
@@ -77,12 +60,10 @@
   function applyTheme(theme, persist) {
     const t = theme === 'dark' ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', t);
-    if (persist) { try { localStorage.setItem(THEME_KEY, t); } catch (_) { /* private mode */ } }
+    if (persist) { try { localStorage.setItem(THEME_KEY, t); } catch (_) {  } }
     syncThemeControl(t);
   }
 
-  // One switch with a fixed name: "Dark mode", on or off. Swapping the label between Dark and Light
-  // made the row read as two different controls depending on when you looked at it.
   function syncThemeControl(t) {
     const btn = document.getElementById('navTheme');
     const ic = document.getElementById('navThemeIc');
@@ -103,7 +84,6 @@
       applyTheme(now === 'dark' ? 'light' : 'dark', true);
     });
 
-    // With no explicit choice on record, follow the machine when it changes.
     const mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
     if (mq && mq.addEventListener) {
       mq.addEventListener('change', (e) => {

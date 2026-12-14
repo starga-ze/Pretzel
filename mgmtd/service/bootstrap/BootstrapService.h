@@ -44,7 +44,6 @@ private:
 
     void onRuntimeStart(MgmtdServiceManager& serviceManager, const pz::ipc::IpcMessage& msg);
 
-    // Success and failure both arrive as SettingsCommitResponse; this is where they are told apart.
     void onSettingsCommitResponse(MgmtdServiceManager& serviceManager, const pz::ipc::IpcMessage& msg);
 
     bool checkTimeout(std::chrono::steady_clock::time_point now, const char* stateName);

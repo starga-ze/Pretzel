@@ -42,8 +42,6 @@ void EnginedServiceManager::schedule()
     postEvent(m_heartbeatService->schedule(now));
     postEvent(m_probeService->schedule(now));
 
-    // Self-contained: reads the daemon log files and writes system_log directly on this thread, so it
-    // posts no event — just runs when the DB is up (guaranteed past the bootstrap gate above).
     m_logTailService->poll(now);
 }
 

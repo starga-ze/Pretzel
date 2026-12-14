@@ -1,21 +1,3 @@
-/* benchtest-card.js — Configuration ▸ System Management ▸ Operation ▸ Benchtest Data (jsonl).
- *
- * The import/export end of the benchtest sets. It sits on Operation rather than on the Benchtest
- * page because it is the same kind of act as importing a config: moving a file on or off the
- * appliance, which an operator does rarely and deliberately. The Benchtest page under AI is the
- * reader — it lists what is here and renders it, and never writes.
- *
- * Import adds; it never replaces. A result recorded last week was scored against the set that
- * existed last week, so overwriting one would quietly change what that result means. Re-importing
- * bytes that are already stored is recognised by digest and reported as "already here", pointing
- * at the set that holds them — not as an error, because nothing failed.
- *
- * Export writes the set back out as the .jsonl it arrived as, one JSON object per line, so a file
- * that goes out of the appliance can be fed straight back to the runner.
- *
- * Mounted by operation.js rather than inlined: that module replaces #contentBody wholesale on
- * every render, which would wipe anything this card had drawn itself.
- */
 (function () {
   'use strict';
 
@@ -23,12 +5,10 @@
   const { esc } = window.NMS.utils;
   const modal = () => window.NMS.modal;
 
-  // The store accepts more than this; the browser is stopped earlier so a wrong file is refused
-  // before it is read into memory and pushed at the appliance.
   const MAX_BYTES = 32 * 1024 * 1024;
 
-  let sets = null;    // BenchmarkDataset[] | null while unread
-  let msg = null;     // { text, err }
+  let sets = null;
+  let msg = null;
   let busy = false;
 
   const IC = window.NMS.utils.icons;
@@ -41,8 +21,6 @@
     if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
     return (n / 1048576).toFixed(1) + ' MB';
   }
-
-  // ── Data ──────────────────────────────────────────────────────────────────
 
   async function load() {
     try {
@@ -57,8 +35,6 @@
     }
     render();
   }
-
-  // ── Render ────────────────────────────────────────────────────────────────
 
   function render() {
     const mount = document.getElementById('benchtestMount');
@@ -99,8 +75,6 @@
 
   function setMsg(text, err) { msg = { text, err: !!err }; render(); }
 
-  // ── Import ────────────────────────────────────────────────────────────────
-
   async function doImport(file) {
     if (!file) return;
     if (file.size > MAX_BYTES) {
@@ -111,24 +85,16 @@
     busy = true;
     setMsg(`Uploading ${file.name}…`, false);
     try {
-      // Raw body, not multipart: the payload is one file and nothing else. The filename rides in
-      // the query string rather than a header — mgmtd's request struct carries no general header
-      // map, and threading one through the HTTP session for a label would be a wide change for a
-      // narrow need.
       const d = await window.NMS.utils.pollTicket(
         '/api/benchtest/datasets?filename=' + encodeURIComponent(file.name),
         '/api/benchtest/result',
         { dispatch: { method: 'POST', headers: { 'Content-Type': 'application/x-ndjson' }, body: file },
-          // An upload parses and inserts thousands of rows on the far side, so it is given a
-          // longer ceiling than a read.
           everyMs: 400, tries: 150 });
       if (!d) return;
 
       if (d.duplicate && d.dataset) {
-        // Nothing failed and nothing was created. Say which set it already is.
         setMsg(`Already stored as "${d.dataset.name}" (${trimTs(d.dataset.uploaded_at)}).`, false);
       } else if (d.error) {
-        // A rejected file has per-line detail worth reading, and a one-line strip cannot hold it.
         showProblems(file.name, d.error, d.problems || []);
         setMsg(d.error || `Could not import ${file.name}.`, true);
       } else if (d.dataset) {
@@ -155,8 +121,6 @@
     });
   }
 
-  // ── Export ────────────────────────────────────────────────────────────────
-
   function doExport() {
     if (!sets || !sets.length) return;
     if (sets.length === 1) return download(sets[0]);
@@ -179,13 +143,6 @@
     });
   }
 
-  // The set leaves as the .jsonl it arrived as, so an exported file can be fed straight back to
-  // the runner.
-  //
-  // This one cannot use pollTicket: every other call resolves to a JSON document, and the answer
-  // here is the file itself. So the poll is written out — the result endpoint answers
-  // {status:"pending"} as JSON while the work is in flight and then switches to the bytes, and
-  // the content type is what tells the two apart.
   async function download(set) {
     setMsg(`Preparing "${set.name}"…`, false);
     try {
@@ -209,8 +166,6 @@
         }
         if (!r.ok) throw new Error(r.status);
 
-        // Saved through a blob URL revoked immediately after the click: a megabyte held in a
-        // dangling object URL outlives the page that made it.
         const blob = await r.blob();
         const href = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -228,15 +183,11 @@
     }
   }
 
-  // ── Wiring ────────────────────────────────────────────────────────────────
-
   function wire() {
     const file = document.getElementById('btFile');
     document.getElementById('btImport')?.addEventListener('click', () => file && file.click());
     file?.addEventListener('change', () => {
       const chosen = file.files && file.files[0];
-      // Reset first: picking the same file twice in a row fires no change event otherwise, and the
-      // second import silently does nothing.
       file.value = '';
       doImport(chosen);
     });

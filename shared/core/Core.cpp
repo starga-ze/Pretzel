@@ -30,8 +30,6 @@ void Core::run()
 
     loadInfraConfig();
 
-    // Before onInit, so a subclass's very first LOG_ line has somewhere to go. It used to be the
-    // first thing every onInit did, which meant anything that failed ahead of it failed silently.
     pz::util::Logger::Init(m_loggerConfig.name, m_loggerConfig.file, m_loggerConfig.maxFileSize,
                            m_loggerConfig.maxFiles);
 
@@ -50,12 +48,6 @@ void Core::run()
     removePidFile();
 }
 
-// Everything a daemon needs before it can say anything, derived rather than declared.
-//
-// The name is the only input. `pz-<name>` is the process name, `<dir>/<name>.log` the log file —
-// both were written out per daemon in the config until they were nine chances to point a daemon at
-// another one's file. What remains in the document is what genuinely differs between deployments:
-// where the logs go, how big they get, and where the IPC socket is.
 void Core::loadInfraConfig()
 {
     const auto& logger = pz::config::Config::section(pz::config::scope::kGlobal, "logger");
@@ -122,14 +114,14 @@ void Core::checkReload()
         return;
     }
 
-    std::cout << "SIGHUP received, reloading config (daemon={})" << m_name << std::endl;
+    LOG_INFO("SIGHUP received; reloading config (daemon={})", m_name);
     pz::config::Config::invalidateConfigCache();
     onReload();
 }
 
 void Core::onReload()
 {
-    std::cout << "config reload, restarting process (daemon={})" << m_name << std::endl;
+    LOG_INFO("Config reload: re-executing process to pick up new config (daemon={}, pid={})", m_name, ::getpid());
 
     std::vector<std::string> argStrings;
     {
@@ -144,7 +136,9 @@ void Core::onReload()
 
     if (argStrings.empty())
     {
-        LOG_ERROR("restart aborted — could not read /proc/self/cmdline (daemon={})", m_name);
+        LOG_ERROR("Config reload restart aborted: /proc/self/cmdline is unreadable; daemon keeps running on the old "
+                  "config (daemon={})",
+                  m_name);
         return;
     }
 
@@ -178,7 +172,9 @@ void Core::onReload()
 
     ::execv("/proc/self/exe", argv.data());
 
-    LOG_ERROR("execv failed (daemon={}, error={})", m_name, std::strerror(errno));
+    LOG_ERROR("Config reload restart failed: execv(/proc/self/exe) returned; daemon is in an undefined state, restart "
+              "it manually (daemon={}, error={})",
+              m_name, std::strerror(errno));
 }
 
 void Core::writePidFile()

@@ -1,11 +1,3 @@
-// The boundary between Beast's HTTP types and pretzel's own.
-//
-// Every request apid and mgmtd serve crosses toRequest() on the way in and toBeastResponse() on the
-// way out, and both server sessions — plain and TLS — share this one pair. Two things here are
-// decisions rather than copying: the conditional-GET answer (an ETag that matches turns a response
-// into a 304 with no body, which is what keeps the console's static assets off the wire) and the
-// keep-alive handshake that tells the session whether to close the connection afterwards.
-
 #include "http/HttpBeast.h"
 
 #include <gtest/gtest.h>
@@ -51,8 +43,6 @@ bool hasHeader(const http::response<http::string_body>& res, http::field f)
 
 }
 
-// ── toRequest ───────────────────────────────────────────────────────────────────────────────────
-
 TEST(ToRequest, CarriesTheMethodTargetAndBody)
 {
     BeastRequest req{http::verb::post, "/api/devices?x=1", 11};
@@ -77,8 +67,6 @@ TEST(ToRequest, PicksUpAuthorizationAndCookie)
 
 TEST(ToRequest, LeavesAuthorizationAndCookieEmptyWhenAbsent)
 {
-    // The routing layer compares these against configured values, so "absent" has to arrive as an
-    // empty string rather than as something a comparison might accidentally match.
     const HttpRequest out = toRequest(get("/health"));
     EXPECT_TRUE(out.authorization.empty());
     EXPECT_TRUE(out.cookie.empty());
@@ -101,8 +89,6 @@ TEST(ToRequest, RendersEveryMethodItIsGivenRatherThanOnlyTheKnownOnes)
         EXPECT_EQ(c.name, toRequest(req).method) << c.name;
     }
 }
-
-// ── toBeastResponse: the ordinary answer ────────────────────────────────────────────────────────
 
 TEST(ToBeastResponse, CarriesStatusContentTypeAndBody)
 {
@@ -151,12 +137,8 @@ TEST(ToBeastResponse, SetsContentLengthFromTheBody)
     bool close = false;
     const auto res = toBeastResponse(get(), jsonOk("0123456789"), "pz-mgmtd", close);
 
-    // prepare_payload() is what makes the framing right; without it the client hangs waiting for
-    // bytes that never come.
     EXPECT_EQ("10", header(*res, http::field::content_length));
 }
-
-// ── toBeastResponse: conditional GET ────────────────────────────────────────────────────────────
 
 TEST(ToBeastResponse, AnEtagIsSentBackWithNoCache)
 {
@@ -205,8 +187,6 @@ TEST(ToBeastResponse, ANonMatchingIfNoneMatchSendsTheBody)
 
 TEST(ToBeastResponse, IfNoneMatchIsIgnoredWhenTheResponseCarriesNoEtag)
 {
-    // Nothing to compare against: a stale validator from some other resource must not turn a fresh
-    // answer into a 304.
     auto req = get();
     req.set(http::field::if_none_match, "\"anything\"");
 
@@ -222,8 +202,6 @@ TEST(ToBeastResponse, TheEtagComparisonIsExact)
     HttpResponse out = jsonOk("body");
     out.etag = "\"v7\"";
 
-    // A weak validator and a differently-quoted one are not the same string, and this comparison
-    // does not pretend otherwise — it answers 200 rather than guessing.
     for (const char* sent : {"W/\"v7\"", "v7", "\"v7\", \"v8\"", "\"V7\""})
     {
         auto req = get();
@@ -234,11 +212,8 @@ TEST(ToBeastResponse, TheEtagComparisonIsExact)
     }
 }
 
-// ── toBeastResponse: keep-alive ─────────────────────────────────────────────────────────────────
-
 TEST(ToBeastResponse, MirrorsTheRequestsKeepAliveAndReportsWhetherToClose)
 {
-    // HTTP/1.1 defaults to keeping the connection open; the session loops back to another read.
     {
         auto req = get();
         req.keep_alive(true);
@@ -249,7 +224,6 @@ TEST(ToBeastResponse, MirrorsTheRequestsKeepAliveAndReportsWhetherToClose)
         EXPECT_FALSE(close);
     }
 
-    // An explicit Connection: close must be honoured, and the session told to shut down.
     {
         auto req = get();
         req.keep_alive(false);
@@ -285,8 +259,6 @@ TEST(ToBeastResponse, KeepAliveIsDecidedTheSameWayOnA304)
     bool close = true;
     const auto res = toBeastResponse(req, out, "pz-mgmtd", close);
 
-    // A 304 that closed the connection would cost a new handshake for every cached asset — the
-    // opposite of what conditional GET is for.
     EXPECT_EQ(http::status::not_modified, res->result());
     EXPECT_TRUE(res->keep_alive());
     EXPECT_FALSE(close);

@@ -1,12 +1,14 @@
 #include "icmp/IcmpConnection.h"
 
 #include "util/Logger.h"
+#include "util/LogThrottle.h"
 
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cstdint>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <cstring>
 
 namespace pz::probed
 {
@@ -100,7 +102,11 @@ IcmpIoResult IcmpConnection::send(int& outErrno)
 
         if (::inet_pton(AF_INET, frame.dstIp.c_str(), &addr.sin_addr) != 1)
         {
-            LOG_WARN("Tx drop, invalid dstIp (dst={})", frame.dstIp);
+            static pz::util::LogThrottle s_badDstThrottle{std::chrono::seconds(60)};
+            if (s_badDstThrottle.allow())
+                LOG_WARN("ICMP echo not sent: destination is not a valid IPv4 address — check the device's management "
+                         "IP (dst={})",
+                         frame.dstIp);
             m_txQueue.pop();
             continue;
         }
@@ -112,7 +118,8 @@ IcmpIoResult IcmpConnection::send(int& outErrno)
         {
             if (static_cast<std::size_t>(n) != frame.bytes.size())
             {
-                LOG_WARN("Tx drop, partial send (dst={}, sent={}, expected={})", frame.dstIp, n, frame.bytes.size());
+                LOG_DEBUG("ICMP echo dropped: partial send (dst={}, sent={}, expected={})", frame.dstIp, n,
+                          frame.bytes.size());
 
                 m_txQueue.pop();
                 continue;
@@ -124,7 +131,7 @@ IcmpIoResult IcmpConnection::send(int& outErrno)
 
         if (n == 0)
         {
-            LOG_WARN("Tx drop, sendto returned 0 (dst={})", frame.dstIp);
+            LOG_DEBUG("ICMP echo dropped: sendto returned 0 (dst={})", frame.dstIp);
             m_txQueue.pop();
             continue;
         }
@@ -144,7 +151,8 @@ IcmpIoResult IcmpConnection::send(int& outErrno)
         case EINVAL:
         case EADDRNOTAVAIL:
         case EMSGSIZE:
-            LOG_WARN("Tx drop (dst={}, size={}, errno={})", frame.dstIp, frame.bytes.size(), err);
+            LOG_DEBUG("ICMP echo not sent; target will be reported unreachable (dst={}, size={}, errno={}, error={})",
+                      frame.dstIp, frame.bytes.size(), err, std::strerror(err));
 
             m_txQueue.pop();
             continue;

@@ -15,8 +15,8 @@ namespace pz::util::secret
 namespace
 {
 
-constexpr std::size_t kKeyLen = 32;    // AES-256
-constexpr std::size_t kNonceLen = 12;  // GCM standard nonce
+constexpr std::size_t kKeyLen = 32;
+constexpr std::size_t kNonceLen = 12;
 constexpr std::size_t kTagLen = 16;
 
 std::string configDir()
@@ -25,8 +25,6 @@ std::string configDir()
     return (value && *value) ? std::string(value) : std::string("/etc/pretzel");
 }
 
-// Read once: the file is root-only and does not change while the daemon runs, so re-reading it
-// on every call would only widen the window in which the key sits in memory.
 const std::vector<unsigned char>& masterKey()
 {
     static const std::vector<unsigned char> key = []
@@ -37,7 +35,7 @@ const std::vector<unsigned char>& masterKey()
             return out;
         out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
         if (out.size() != kKeyLen)
-            out.clear();   // a short or padded file is a broken install, not a usable key
+            out.clear();
         return out;
     }();
     return key;
@@ -94,7 +92,6 @@ std::optional<std::string> encrypt(const std::string& plaintext)
     if (!ok)
         return std::nullopt;
 
-    // nonce ‖ tag ‖ ciphertext — self-contained, so a row carries everything decrypt needs.
     std::vector<unsigned char> blob;
     blob.reserve(kNonceLen + kTagLen + static_cast<std::size_t>(total));
     blob.insert(blob.end(), nonce.begin(), nonce.end());
@@ -108,8 +105,6 @@ std::optional<std::string> decrypt(const std::string& encoded)
     if (!available())
         return std::nullopt;
 
-    // SkipInvalid, not Reject: a sealed blob may have picked up wrapping on its way through a
-    // config file or an editor, and the AES-GCM tag is what actually authenticates it.
     std::vector<std::uint8_t> blob;
     pz::algorithm::base64Decode(encoded, blob, pz::algorithm::Base64Strictness::SkipInvalid);
     if (blob.size() < kNonceLen + kTagLen)
@@ -138,8 +133,6 @@ std::optional<std::string> decrypt(const std::string& encoded)
     if (ok)
         ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, static_cast<int>(kTagLen),
                                  const_cast<unsigned char*>(tag)) == 1;
-    // Final is where GCM verifies the tag: a wrong key or a modified row fails here rather than
-    // yielding plausible-looking garbage.
     if (ok)
         ok = EVP_DecryptFinal_ex(ctx, reinterpret_cast<unsigned char*>(&out[0]) + total, &len) == 1;
 

@@ -1,17 +1,3 @@
-// Static wiring check for mgmtd/www. Run after moving code between files:
-//
-//   node tests/check_frontend_wiring.cjs
-//
-// It cannot tell you the page looks right. What it can tell you — and what a refactor of files
-// held together by load order and a shared `window.NMS` namespace actually gets wrong — is:
-//
-//   1. every file still parses;
-//   2. every `NMS.foo` a file reads is assigned by some file;
-//   3. every page loads the files that assign what its own scripts read;
-//   4. nothing assigned on NMS has quietly disappeared (compare against the recorded baseline).
-//
-// (3) is the one that matters most: scripts are plain <script> tags, so a page that lists them in
-// the wrong order, or omits one, fails at runtime and only on that page.
 const fs = require('fs');
 const path = require('path');
 
@@ -36,7 +22,6 @@ const src = new Map(files.map(p => [rel(p), fs.readFileSync(p, 'utf8')]));
 let problems = 0;
 const fail = (msg) => { problems++; console.log('  FAIL ' + msg); };
 
-// ── 1. parse ────────────────────────────────────────────────────────────────
 console.log('\nparse');
 for (const [name, text] of src) {
   try { new (require('vm').Script)(text, { filename: name }); }
@@ -44,20 +29,13 @@ for (const [name, text] of src) {
 }
 if (!problems) console.log(`  ok   ${src.size} files parse`);
 
-// ── 2 & 4. the NMS surface ──────────────────────────────────────────────────
-// Assignments: `window.NMS.x =`, `NMS.x =`, and the object-literal form `window.NMS = { x: ... }`
-// is not used here, so the two patterns cover it.
 const ASSIGN = /\b(?:window\.)?NMS\.([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)/g;
 const READ = /\b(?:window\.)?NMS\.([A-Za-z_][A-Za-z0-9_]*)/g;
 
-// Layers core may reach UP into when they happen to be loaded, and must not require. Core runs on
-// every page; the staging layer only where a configuration candidate can exist. Every reference to
-// these is guarded at its call site, and this list is what makes adding a third one deliberate
-// rather than something a page discovers at runtime.
 const OPTIONAL = new Set(['draft', 'staging']);
 
-const assignedBy = new Map();   // symbol -> Set(file)
-const readBy = new Map();       // symbol -> Set(file)
+const assignedBy = new Map();
+const readBy = new Map();
 for (const [name, text] of src) {
   for (const m of text.matchAll(ASSIGN)) {
     if (!assignedBy.has(m[1])) assignedBy.set(m[1], new Set());
@@ -78,10 +56,6 @@ for (const [sym, readers] of readBy) {
 }
 if (!dangling) console.log(`  ok   ${assignedBy.size} symbols, all assigned`);
 
-// ── 3. per-page load order ──────────────────────────────────────────────────
-// A page's scripts may only read a symbol that an EARLIER script on the same page assigns —
-// except through a function called later, which is the normal case, so this only insists that
-// some script on the page assigns it at all.
 console.log('\npage wiring');
 const pages = fs.readdirSync(WWW).filter(f => f.endsWith('.html'));
 for (const page of pages) {
@@ -103,7 +77,6 @@ for (const page of pages) {
 }
 if (!problems) console.log(`  ok   ${pages.length} pages wired`);
 
-// ── 4. baseline ─────────────────────────────────────────────────────────────
 const current = Object.fromEntries([...assignedBy].map(([k, v]) => [k, [...v].sort()]).sort());
 if (process.argv.includes('--write')) {
   fs.writeFileSync(BASELINE, JSON.stringify(current, null, 2) + '\n');

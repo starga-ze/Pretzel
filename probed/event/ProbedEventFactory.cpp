@@ -29,7 +29,7 @@ std::unique_ptr<ProbedEvent> ProbedEventFactory::create(ProbedEventDomain domain
         return std::make_unique<ReloadEvent>(static_cast<ReloadEventType>(type));
 
     default:
-        LOG_WARN("unhandled event domain (domain={})", static_cast<std::uint32_t>(domain));
+        LOG_WARN("Event dropped: no factory for domain (domain={})", static_cast<std::uint32_t>(domain));
         return nullptr;
     }
 }
@@ -38,7 +38,7 @@ std::unique_ptr<ProbedEvent> ProbedEventFactory::create(std::unique_ptr<pz::ipc:
 {
     if (!msg)
     {
-        LOG_DEBUG("received empty message — skipping");
+        LOG_DEBUG("IPC message ignored: null message");
         return nullptr;
     }
 
@@ -60,7 +60,8 @@ std::unique_ptr<ProbedEvent> ProbedEventFactory::create(std::unique_ptr<pz::ipc:
         return std::make_unique<ReloadEvent>(ReloadEventType::ReceiveConfigReload);
 
     default:
-        LOG_WARN("unhandled cmd (cmd={})", static_cast<int>(msg->getCmd()));
+        LOG_DEBUG("IPC message ignored: command not handled by probed (cmd={})",
+                  pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()));
         return nullptr;
     }
 
@@ -71,7 +72,7 @@ std::unique_ptr<ProbedEvent> ProbedEventFactory::create(const std::string& srcIp
 {
     if (!packet)
     {
-        LOG_WARN("null packet");
+        LOG_DEBUG("ICMP packet ignored: null packet");
         return nullptr;
     }
 
@@ -87,7 +88,8 @@ std::unique_ptr<ProbedEvent> ProbedEventFactory::create(const std::string& srcIp
         return std::make_unique<IcmpEvent>(IcmpEventType::EchoReply, srcIp, std::move(packet));
 
     default:
-        LOG_WARN("unhandled ICMP type (type={})", static_cast<int>(packet->type()));
+        LOG_TRACE("ICMP packet ignored: type not used by the prober (src={}, type={})", srcIp,
+                  static_cast<int>(packet->type()));
         return nullptr;
     }
 

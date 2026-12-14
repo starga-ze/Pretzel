@@ -12,6 +12,7 @@
 #include "ipc/IpcMessage.h"
 #include "ipc/IpcProtocol.h"
 #include "util/Logger.h"
+#include "util/LogThrottle.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -29,10 +30,6 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// A lane's view is as old as its oldest contributing sample, so a lane fed by two reads carries
-// the earlier instant. `at` is a parameter rather than a capture: the two things this compares
-// are the lane and the sample, and both belong on the line.
 void ageLane(nlohmann::json& lane, const std::string& at)
 {
     const std::string current = lane["collected_at"].get<std::string>();
@@ -42,31 +39,24 @@ void ageLane(nlohmann::json& lane, const std::string& at)
 
 constexpr const char* kTs = "YYYY-MM-DD\"T\"HH24:MI:SSOF";
 
-// What a collected sample is FOR. The classifier is deliberately the only place that maps an
-// operator-defined endpoint onto a role in the picture, so when pretzel starts declaring its own
-// feature APIs this is the single seam that changes — everything below consumes `Role`, not paths.
-//
-// Matching on the path is a guess about an endpoint someone else named, and it is the weakness of
-// the current arrangement: rename the endpoint's path and the picture quietly loses a lane. It is
-// what is available until the feature catalog lands.
 enum class Role
 {
     None,
-    ZtnaGroups,        // ZTNA connector-groups
-    ZtnaConnectors,    // ZTNA connectors
-    SaseServiceConns,  // Service Connections — the tenant's data-centre hand-off
-    SaseIpsec,         // SCM IPSec tunnels — the middle link between a connection and its peer
-    SaseIke,           // SCM IKE gateways — where the Prisma side records OUR firewall's address
-    NgfwInterfaces,    // ethernet interfaces
-    NgfwTunnels,       // IPSec tunnels
-    NgfwIke,           // IKE gateways — where the peer address lives, and so every off-box link
-    NgfwTunnelIfs,     // tunnel interface units
-    NgfwGpPortals,     // GlobalProtect portals
-    NgfwGpGateways,    // GlobalProtect gateways
-    NgfwNat,           // NAT rules
-    NgfwPbf,           // policy-based forwarding rules
-    NgfwSecurity,      // security rules
-    NgfwAddresses,     // address objects, which the rules name
+    ZtnaGroups,
+    ZtnaConnectors,
+    SaseServiceConns,
+    SaseIpsec,
+    SaseIke,
+    NgfwInterfaces,
+    NgfwTunnels,
+    NgfwIke,
+    NgfwTunnelIfs,
+    NgfwGpPortals,
+    NgfwGpGateways,
+    NgfwNat,
+    NgfwPbf,
+    NgfwSecurity,
+    NgfwAddresses,
 };
 
 bool contains(const std::string& hay, const char* needle)
@@ -88,15 +78,8 @@ Role roleOf(const json& ep)
     if (deviceType == "sase")
     {
         const std::string path = ep.value("path", std::string());
-        // Order matters: "connector-groups" also contains "connector", and "service-connections" is
-        // a different product's noun that reads like both. Most specific first, as below.
         if (contains(path, "service-connections"))
             return Role::SaseServiceConns;
-        // Both of these live under /config/network/v1 and are read with folder=Service Connections.
-        // They were being collected and thrown away: the deployment read answers eight fields and a
-        // peer address is not among them, so without these two a Service Connection could say where
-        // it lands but not what it dials. Most specific first — "ike-gateways" also contains
-        // "gateway", and an ipsec-tunnels path contains "tunnel".
         if (contains(path, "ike-gateways"))
             return Role::SaseIke;
         if (contains(path, "ipsec-tunnels"))
@@ -108,12 +91,8 @@ Role roleOf(const json& ep)
         return Role::None;
     }
 
-    // Over the XML API the resource is in the xpath; from here on the two are the same question.
     const std::string path = pz::topologyd::ngfw::resourcePath(ep);
 
-    // Order matters throughout: "IKEGatewayNetworkProfiles" contains "gateway", and
-    // "TunnelInterfaces" contains both "tunnel" and "interface". The most specific token wins, and
-    // the loose fallbacks stay last so an operator who renamed a path still lands somewhere sane.
     if (contains(path, "GlobalProtectPortals"))
         return Role::NgfwGpPortals;
     if (contains(path, "GlobalProtectGateways"))
@@ -137,7 +116,6 @@ Role roleOf(const json& ep)
     return Role::None;
 }
 
-// The ZTNA API answers {"data":[…]} — a different envelope from PAN-OS, same idea.
 json dataOf(const json& doc)
 {
     if (doc.is_object() && doc.contains("data") && doc["data"].is_array())
@@ -158,8 +136,6 @@ std::string str(const json& o, const char* key)
 
 namespace
 {
-// Defined below, next to the other collection helpers; declared here so compose() can read the
-// samples once before handing them to both halves.
 Collected collect(const std::string& siteOid);
 }
 
@@ -171,7 +147,7 @@ void TopologyService::handleEvent(TopologydServiceManager& serviceManager, const
     const pz::ipc::IpcMessage* msg = event.message();
     if (!msg)
     {
-        LOG_WARN("topology request without a message — dropping");
+        LOG_WARN("Topology request dropped: event carries no message");
         return;
     }
 
@@ -186,7 +162,7 @@ void TopologyService::handleEvent(TopologydServiceManager& serviceManager, const
         }
         catch (const std::exception& e)
         {
-            LOG_WARN("topology request payload was not JSON ({}) — composing every site", e.what());
+            LOG_DEBUG("Topology request payload is not JSON; composing all sites (error={})", e.what());
         }
     }
 
@@ -197,7 +173,10 @@ void TopologyService::handleEvent(TopologydServiceManager& serviceManager, const
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("topology composition failed (site={}): {}", siteOid.empty() ? "all" : siteOid, e.what());
+        static pz::util::LogThrottle s_composeThrottle{std::chrono::seconds(60)};
+        if (s_composeThrottle.allow())
+            LOG_ERROR("Topology composition failed; request answered with an error (site={}, error={}, suppressed={})",
+                      siteOid.empty() ? "all" : siteOid, e.what(), s_composeThrottle.suppressed());
         model = json::object();
         model["error"] = "composition failed";
     }
@@ -213,8 +192,6 @@ nlohmann::json TopologyService::compose(const std::string& siteOid)
     out["site"] = siteOid;
     out["sites"] = json::array();
 
-    // When the composition ran, not when the data was collected — the page shows both, and
-    // conflating them would flatter it. Each half carries its own collected_at.
     try
     {
         const auto rows = pz::db::Database::instance().queryRows(
@@ -237,13 +214,11 @@ nlohmann::json TopologyService::compose(const std::string& siteOid)
         out["sites"].push_back({{"oid", oid}, {"name", s.value("name", std::string())}});
     }
 
-    // Read once, used by both halves.
     const Collected collected = collect(siteOid);
     out["sase"] = composeSase(siteOid, collected, sources);
     out["ngfw"] = composeNgfw(siteOid, collected, sources);
     linkServiceConnections(out, sources);
 
-    // What only shows with every firewall and both estates side by side.
     namespace nm = pz::topologyd::ngfw;
     nm::resolvePeers(out);
     nm::pairHa(out["ngfw"]["devices"]);
@@ -254,15 +229,13 @@ nlohmann::json TopologyService::compose(const std::string& siteOid)
 
     nm::fitWithin(out, pz::ipc::IPC_MAX_FRAME_SIZE - 4096);
 
-    LOG_TRACE("topology composed (site={}, tenants={}, firewalls={})", siteOid.empty() ? "all" : siteOid,
+    LOG_DEBUG("Topology composed (site={}, tenants={}, firewalls={})", siteOid.empty() ? "all" : siteOid,
               out["sase"]["tenants"].size(), out["ngfw"]["devices"].size());
     return out;
 }
 
 namespace
 {
-
-// Site name by oid, and the site an oid-less device belongs to (none).
 std::unordered_map<std::string, std::string> siteNames()
 {
     std::unordered_map<std::string, std::string> out;
@@ -282,8 +255,6 @@ bool isOurs(const json& endpoint)
     return roleOf(endpoint) != Role::None || pz::topologyd::ngfw::opOf(endpoint) != pz::topologyd::ngfw::Op::None;
 }
 
-// The enabled streams of every device in scope whose endpoint feeds the picture. The rest of what a
-// firewall collects (its policies, for one) is by far the larger part, and none of it is drawn.
 std::unordered_map<std::string, std::vector<Stream>> streamsInScope(const std::string& siteOid)
 {
     std::unordered_map<std::string, std::vector<Stream>> out;
@@ -336,8 +307,6 @@ std::string arrayLiteral(const std::vector<std::string>& values)
     return out + "}";
 }
 
-// One query for the whole page. Each stream answers with its newest good body, so one failed poll
-// does not blank a lane that was drawn a minute ago, and with how its newest attempt went.
 Collected collect(const std::string& siteOid)
 {
     Collected out;
@@ -387,12 +356,15 @@ Collected collect(const std::string& siteOid)
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("could not read collection samples: {}", e.what());
+        static pz::util::LogThrottle s_samplesThrottle{std::chrono::seconds(60)};
+        if (s_samplesThrottle.allow())
+            LOG_WARN(
+                "Topology composed without collection samples: api_collection read failed (error={}, suppressed={})",
+                e.what(), s_samplesThrottle.suppressed());
     }
     return out;
 }
 
-// Three missed polls, and never less than ten minutes: one slow round is not an outage.
 bool isStale(const Stream& stream, const CollectedSample& sample)
 {
     return stream.intervalSec > 0 && sample.ageSec > std::max(stream.intervalSec * 3, 600L);
@@ -409,7 +381,6 @@ json parseBody(const CollectedSample& s)
 {
     if (!s.ok || s.body.empty())
         return json::object();
-    // Only the PAN-OS XML API answers in XML.
     if (s.body.front() == '<')
         return pz::topologyd::ngfw::fromConfigXml(s.body);
     try
@@ -424,13 +395,6 @@ json parseBody(const CollectedSample& s)
 
 }
 
-// The SASE half. Two sources, deliberately kept apart in the answer:
-//
-//   egress   sase_device.egress_result — the fabric itself (regions, gateways, egress addresses),
-//            written by collectord's health probe. Passed through whole, as it is today: the drawing
-//            is still being worked out and the page is the part that reloads without a rebuild.
-//   ztna     the connector inventory, from collected samples. This is the private-application side
-//            of the same tenant — the connectors that carry traffic on to the customer's own network.
 nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Collected& collected,
                                             nlohmann::json& sources)
 {
@@ -458,11 +422,12 @@ nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Co
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("could not read sase_device: {}", e.what());
+        static pz::util::LogThrottle s_saseThrottle{std::chrono::seconds(60)};
+        if (s_saseThrottle.allow())
+            LOG_WARN("Topology composed without SASE tenants: sase_device read failed (error={}, suppressed={})",
+                     e.what(), s_saseThrottle.suppressed());
     }
 
-    // Config is the list of declared tenants; the table adds the runtime state. A tenant declared but
-    // never probed still belongs in the picture — its absence is a finding, not a reason to hide it.
     const auto& site = pz::config::Config::section(pz::config::scope::kPretzel, "site");
     for (const auto& d : site.value("sase_devices", json::array()))
     {
@@ -496,15 +461,10 @@ nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Co
                 }
                 catch (const std::exception&)
                 {
-                    // A tenant that answered with something unparseable is the same as one that has
-                    // not answered, as far as the drawing is concerned.
                 }
             }
         }
 
-        // The two ways a tenant reaches the customer's own estate, from whatever it collected. They
-        // are independent — a tenant may run Service Connections, ZTNA connectors, or both — so each
-        // carries its own freshness and each is drawn from its own streams.
         json ztna;
         ztna["groups"] = json::array();
         ztna["connectors"] = json::array();
@@ -514,9 +474,6 @@ nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Co
         sc["connections"] = json::array();
         sc["collected_at"] = "";
 
-        // The two documents that stand between a Service Connection and the address it dials. Held
-        // aside rather than published: they are a lookup, not a lane, and what the picture wants is
-        // the answer they resolve to.
         json scmTunnels = json::array();
         json scmGateways = json::array();
 
@@ -537,8 +494,6 @@ nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Co
 
             if (role == Role::SaseIpsec || role == Role::SaseIke)
             {
-                // Same "fuller answer wins" rule as the connections themselves: a tenant may carry
-                // both a list read and a single-object read of the same resource.
                 json& into = (role == Role::SaseIpsec) ? scmTunnels : scmGateways;
                 if (rows.size() >= into.size())
                     into = rows;
@@ -549,10 +504,6 @@ nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Co
             if (role == Role::SaseServiceConns)
             {
                 ++scStreams;
-                // One tenant can carry both a list read and a single-object read of the same
-                // resource — they are two endpoints on one path, and both classify here. The fuller
-                // answer wins rather than the last one seen, so a `.../<id>` stream cannot shrink
-                // the lane to the one connection it asked about.
                 if (rows.size() >= sc["connections"].size())
                     sc["connections"] = rows;
                 ageLane(sc, at);
@@ -567,19 +518,7 @@ nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Co
             ageLane(ztna, at);
         }
 
-        // ── The peer address, resolved ────────────────────────────────────────────────────────
-        //
-        // A Service Connection names an `ipsec_tunnel`; the tunnel names an `ike_gateway`; the
-        // gateway records a `peer_address`. Three documents, two joins, and the answer at the end is
-        // the single most useful fact about the connection — because on the Prisma side the peer is
-        // OUR firewall. The customer's own box, named by the service, in the service's own config.
-        //
-        // Resolved here rather than on the page because it is a join over three vendor documents and
-        // the page should be handed answers, not homework.
         {
-            // tunnel name → the gateway it uses. `auto_key.ike_gateway` is a list even when there is
-            // one, and SCM collapses one-element lists to an object often enough that both shapes
-            // have to be read.
             std::unordered_map<std::string, std::string> gwOfTunnel;
             for (const auto& t : scmTunnels)
             {
@@ -595,11 +534,6 @@ nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Co
                     gwOfTunnel[name] = str(gw, "name");
             }
 
-            // gateway name → what it dials. `peer_address` is one of three shapes and they are not
-            // interchangeable: an address can be matched against a firewall's interfaces, an FQDN
-            // cannot, and `dynamic` means the far end has no fixed address at all. Each is recorded
-            // as what it is rather than flattened to a string, so nothing downstream has to guess
-            // which kind it got.
             struct GwPeer { std::string ip, fqdn; bool dynamic{false}; };
             std::unordered_map<std::string, GwPeer> peerOfGw;
             for (const auto& g : scmGateways)
@@ -630,8 +564,6 @@ nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Co
                 c["peer_ip"] = (pi == peerOfGw.end()) ? std::string() : pi->second.ip;
                 c["peer_fqdn"] = (pi == peerOfGw.end()) ? std::string() : pi->second.fqdn;
                 c["peer_dynamic"] = (pi != peerOfGw.end()) && pi->second.dynamic;
-                // Filled by linkServiceConnections() once the firewalls are composed; declared here
-                // so a connection's shape does not depend on whether the join found anything.
                 c["linked"] = false;
                 c["linked_device"] = "";
                 c["linked_device_name"] = "";
@@ -639,7 +571,6 @@ nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Co
             }
         }
 
-        // Group name by oid, so a connector can say which group it serves without the page joining.
         json groupNames = json::object();
         for (const auto& g : ztna["groups"])
             if (g.is_object() && !str(g, "oid").empty())
@@ -657,27 +588,6 @@ nlohmann::json TopologyService::composeSase(const std::string& siteOid, const Co
     return out;
 }
 
-// The NGFW half: the customer's own firewalls, and — new here — how they reach the fabric.
-//
-// The old version drew two documents (interfaces, IPSec tunnels) and stopped at the box. It could
-// not draw a link, because an IPSec tunnel names an IKE gateway and the peer address lives on the
-// gateway, which was not collected. With the gateway document in hand, every off-box relationship
-// the firewall has becomes readable, and that is what turns a grid of cards into a topology.
-//
-// Two things are produced:
-//
-//   devices   what each firewall IS — interfaces with a role (which side is the internet), the
-//             tunnels, the IKE gateways, the GlobalProtect portals and gateways — and how it is
-//             running: load, sessions, HA, and how well its collection is doing.
-//   links     one edge per IKE gateway that has a peer. This is the traffic-bearing relationship:
-//             firewall, out of this interface, to that Service Connection / Remote Network / peer.
-//
-// What takes more than one firewall to say (who a peer is, HA pairs, which end is the hub) is added
-// by compose() from NgfwEstate.
-//
-// What is deliberately NOT correlated: a ZTNA connector is not an NGFW peer. Connectors sit on VMs
-// behind the firewall and tunnel to Prisma directly, so matching a tunnel's peer against a
-// connector's address would invent a link that does not exist.
 nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Collected& collected,
                                             nlohmann::json& sources)
 {
@@ -705,7 +615,10 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("could not read ngfw_device: {}", e.what());
+        static pz::util::LogThrottle s_ngfwThrottle{std::chrono::seconds(60)};
+        if (s_ngfwThrottle.allow())
+            LOG_WARN("Topology composed without firewalls: ngfw_device read failed (error={}, suppressed={})", e.what(),
+                     s_ngfwThrottle.suppressed());
     }
 
     const auto& site = pz::config::Config::section(pz::config::scope::kPretzel, "site");
@@ -741,14 +654,10 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
         json pbf = nat;
         json security = nat;
 
-        // The raw interface document is needed twice — once to list the interfaces, once to decide
-        // which of them are the internet edge, and the second pass needs the IKE and GP documents
-        // that may arrive from a different stream. So the documents are gathered first and the
-        // model is built afterwards, rather than built as the streams are walked.
         json ifDoc, tunDoc, ikeDoc, tunIfDoc, portalDoc, gwDoc, natDoc, pbfDoc, secDoc;
-        nm::Addresses addresses;   // from the firewall's own list and the shared one
+        nm::Addresses addresses;
         std::map<nm::Op, json> ops;
-        bool emptyRoutes = false;   // asked for, and answered with nothing in it
+        bool emptyRoutes = false;
         int streams = 0;
         json failing = json::array();
         json stale = json::array();
@@ -761,7 +670,7 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
 
             const auto it = collected.samples.find(s.connectorOid + '\x1f' + s.endpointOid);
             if (it == collected.samples.end())
-                continue;   // declared, not polled yet
+                continue;
 
             if (!it->second.lastOk)
                 failing.push_back({{"name", endpointName}, {"error", it->second.error.substr(0, 200)}});
@@ -785,8 +694,6 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
             const json doc = parseBody(it->second);
             const std::string at = it->second.at;
 
-            // One resource can be collected twice, over REST and over the XML API. A read that gave
-            // nothing must not displace one that did.
             const auto take = [&doc](json& slot)
             {
                 if (doc.empty() && !slot.empty())
@@ -833,17 +740,26 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
             case Role::NgfwNat:
                 nat["collected"] = true;
                 if (take(natDoc))
+                {
                     nat["collected_at"] = at;
+                    nat["incomplete"] = it->second.truncated;
+                }
                 break;
             case Role::NgfwPbf:
                 pbf["collected"] = true;
                 if (take(pbfDoc))
+                {
                     pbf["collected_at"] = at;
+                    pbf["incomplete"] = it->second.truncated;
+                }
                 break;
             case Role::NgfwSecurity:
                 security["collected"] = true;
                 if (take(secDoc))
+                {
                     security["collected_at"] = at;
+                    security["incomplete"] = it->second.truncated;
+                }
                 break;
             case Role::NgfwAddresses:
                 nm::readAddresses(doc, addresses);
@@ -853,7 +769,6 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
             }
         }
 
-        // ── IKE gateways: read first, because the interface roles depend on them ──────────────
         const auto ikeGws = nm::readIkeGateways(ikeDoc);
         const auto portals = nm::readGpPortals(portalDoc);
         auto gateways = nm::readGpGateways(gwDoc);
@@ -865,8 +780,6 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
             return it == ops.end() ? kNone : it->second["list"];
         };
 
-        // The running gateway says what its configuration may leave out: a gateway that follows its
-        // portal's address has no local-address of its own to read.
         for (const auto& run : opList(nm::Op::GpGateways))
         {
             gp["collected"] = true;
@@ -889,15 +802,11 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
                 g->tunnelInterface = inner;
         }
 
-        // ── IPSec tunnels ─────────────────────────────────────────────────────────────────────
-        // Three documents describe one: its configuration, its IKE gateway (where the peer is) and
-        // what it is doing now. Any of them can be missing, so each tunnel is put together here and
-        // everything below reads the result.
         struct Tunnel
         {
             std::string name, inner, gateway, crypto, monitor;
             bool enabled{true};
-            json run;               // {state, up, total, peer, local, outer, inner}, empty when unknown
+            json run;
             nm::Peer peer;
             std::string outer, localIp, localId, peerId;
         };
@@ -908,7 +817,7 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
         std::unordered_map<std::string, const nm::IkeGateway*> byName;
         for (const auto& g : ikeGws)
             byName[g.name] = &g;
-        std::unordered_map<std::string, json> identityOf;   // IKE gateway -> its running addresses and ids
+        std::unordered_map<std::string, json> identityOf;
         for (const auto& g : opList(nm::Op::VpnGateways))
             identityOf.emplace(nm::str(g, "name"), g);
 
@@ -934,7 +843,7 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
                 t.monitor = nm::str(e["tunnel-monitor"], "enable");
             tuns.push_back(std::move(t));
         }
-        if (tuns.empty())   // without the configuration, the running list names them
+        if (tuns.empty())
             for (const auto& [name, run] : runs.items())
             {
                 Tunnel t;
@@ -978,9 +887,8 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
             }
         }
 
-        // What each interface is used for, which together with its address says what side it is on.
-        std::unordered_map<std::string, int> vpnOn;   // interface -> tunnels leaving by it
-        std::unordered_map<std::string, int> gpOn;    // interface -> GP portals/gateways there
+        std::unordered_map<std::string, int> vpnOn;
+        std::unordered_map<std::string, int> gpOn;
         for (const auto& t : tuns)
             if (t.enabled && !t.outer.empty())
                 ++vpnOn[t.outer];
@@ -995,16 +903,11 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
             if (!g.interfaceName.empty())
                 ++gpOn[g.interfaceName];
         const json routes = ops.count(nm::Op::Routes) ? ops[nm::Op::Routes] : json::object();
-        std::set<std::string> leavesBy;                // interfaces a default route points out of
+        std::set<std::string> leavesBy;
         for (const auto& r : routes.value("defaults", json::array()))
             if (const std::string port = nm::str(r, "interface"); !port.empty())
                 leavesBy.insert(port);
 
-        // ── Interfaces ────────────────────────────────────────────────────────────────────────
-        // Two documents describe them. The configuration says what was set on a port (mode,
-        // comment, admin state); the running list says what the box has (zone, router, the address
-        // DHCP gave, link state) and includes the subinterfaces, loopbacks and tunnels the ethernet
-        // configuration leaves out. Joined by name, either one is enough on its own.
         {
             struct Row
             {
@@ -1046,8 +949,6 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
                     row.comment = nm::str(e, "comment");
                     row.admin = nm::adminState(e);
                     const auto addresses = nm::interfaceAddresses(e);
-                    // A configured list can hold several where the running one names the first; it
-                    // can also hold an address object's name, which only the running one resolves.
                     if (row.addresses.empty() || addresses.size() > 1)
                         row.addresses = addresses;
                 }
@@ -1101,7 +1002,6 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
             interfaces["lan"] = roles["lan"];
         }
 
-        // ── The tunnel list, and the links it implies ─────────────────────────────────────────
         const auto peerJson = [](const nm::Peer& p)
         {
             return json{{"kind", nm::peerKindName(p.kind)}, {"addr", p.addr}, {"label", p.label},
@@ -1160,7 +1060,7 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
             if (!t.peerId.empty())
                 l["peer_id"] = t.peerId;
             if (!known)
-                l["kind"] = "dynamic";   // the far end dials in, from an address nobody wrote down
+                l["kind"] = "dynamic";
             out["links"].push_back(std::move(l));
         }
         tunnels["collected"] = tunnels["collected"].get<bool>() || live;
@@ -1180,8 +1080,6 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
                                    {"version", g.version},
                                    {"peer", peerJson(g.peer)}});
 
-            // Read without its tunnels, a gateway is still the only word on where this box connects.
-            // With them, one no tunnel uses carries nothing.
             if (!tuns.empty() || g.peer.kind == nm::PeerKind::Unknown || g.peer.addr.empty())
                 continue;
             json l = linkTo(g.interfaceName, g.localIp, g.peer);
@@ -1190,7 +1088,6 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
         }
         ike["total"] = ike["list"].size();
 
-        // ── GlobalProtect ─────────────────────────────────────────────────────────────────────
         nat["list"] = nm::readNatRules(natDoc, addresses);
         nat["total"] = nat["list"].size();
         nat["unresolved"] = nm::unresolvedTargets(nat["list"]);
@@ -1204,7 +1101,6 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
             if (!i["addresses"].empty())
                 addressOf[nm::str(i, "name")] = i["addresses"][0].get<std::string>();
         }
-        // On an inside address, people outside come to it by another one.
         const auto published = [&](json& row)
         {
             const std::string local = nm::str(row, "local_ip");
@@ -1236,14 +1132,12 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
             gp["gateways"].push_back(std::move(row));
         }
 
-        // ── How it is running ─────────────────────────────────────────────────────────────────
         json health = json::object();
         for (const nm::Op op : {nm::Op::Resources, nm::Op::Dataplane, nm::Op::Session, nm::Op::GpStats})
         {
             const auto facts = ops.find(op);
             if (facts == ops.end())
                 continue;
-            // As old as its oldest reading.
             const std::string before = health.value("collected_at", std::string());
             health.update(facts->second);
             if (!before.empty() && before < nm::str(health, "collected_at"))
@@ -1260,7 +1154,6 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
         fw["ike"] = std::move(ike);
         fw["gp"] = std::move(gp);
 
-        // ── How traffic leaves ────────────────────────────────────────────────────────────────
         pbf["list"] = nm::readPbfRules(pbfDoc, addresses);
         pbf["total"] = pbf["list"].size();
         nm::PathInputs paths{fw["interfaces"]["list"], routes, nat["list"], pbf["list"], {}, {}};
@@ -1270,7 +1163,6 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
         for (const auto& g : gateways)
             if (!g.tunnelInterface.empty())
                 paths.gpTunnels.push_back(g.tunnelInterface);
-        // People whose app sends only some networks here do not go to the Internet through here.
         std::vector<std::string> online;
         for (std::size_t n = 0; n < gateways.size(); ++n)
         {
@@ -1296,15 +1188,14 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
                         {"advanced", routes.value("advanced", false)},
                         {"collected_at", routes.value("collected_at", std::string())},
                         {"defaults", routes.value("defaults", json::array())},
-                        {"networks", routes.value("networks", json::object())}};
-        for (auto& n : routing["networks"])   // the count is what is drawn, the list is for the panel
+                        {"networks", routes.value("networks", json::object())},
+                        {"routes", routes.value("routes", json::object())}};
+        for (auto& n : routing["networks"])
             if (n["list"].size() > 60)
                 n["list"].erase(n["list"].begin() + 60, n["list"].end());
         fw["routing"] = std::move(routing);
         fw["nat"] = std::move(nat);
         fw["pbf"] = std::move(pbf);
-        // Read for the rules view only: nothing drawn depends on it. A rulebase runs to thousands on
-        // a big box, and the page carries every firewall, so past a limit the rest is counted.
         security["list"] = nm::readSecurityRules(secDoc, addresses);
         security["total"] = security["list"].size();
         if (security["list"].size() > 1500)
@@ -1321,29 +1212,6 @@ nlohmann::json TopologyService::composeNgfw(const std::string& siteOid, const Co
     return out;
 }
 
-// ── The join ──────────────────────────────────────────────────────────────────────────────────
-//
-// Both estates name the same address, from opposite sides, and until now neither knew it.
-//
-//   Prisma side   service-connection "sherpain" → ipsec_tunnel "test" → ike gateway → peer 1.214.192.59
-//   Customer side Sherpain-FW ethernet1/2 → 1.214.192.59/28
-//
-// The peer address on a Service Connection's IKE gateway is where Prisma Access dials, and that is
-// the customer's own firewall. So an exact match between it and an address configured on a firewall
-// in this scope is not a heuristic and not a resemblance: it is the two ends of one tunnel, each
-// stated by the side that owns it. That is the strongest evidence this page has ever had for
-// drawing a line between the fabric and a box in the rack.
-//
-// WHAT IT MEANS, precisely, because the difference matters on the one card an operator opens when
-// the data centre has gone quiet:
-//
-//   It means the tunnel is BUILT — configured end to end, both sides agreeing on who the other is,
-//   so traffic CAN flow. It does not mean traffic IS flowing. Neither the deployment API nor the
-//   config APIs report tunnel state, IKE phase, or a byte counter; nothing collected here does. A
-//   green "up" light would be an invention, and on this card it would be the expensive kind.
-//
-// A connection whose peer is an FQDN or `dynamic` cannot be matched at all, and is left unlinked
-// rather than guessed at — an unresolved name is not evidence of anything.
 void TopologyService::linkServiceConnections(nlohmann::json& out, nlohmann::json& sources)
 {
     if (!out.contains("sase") || !out.contains("ngfw"))
@@ -1381,7 +1249,7 @@ void TopologyService::linkServiceConnections(nlohmann::json& out, nlohmann::json
 
     sources["sc_linked"] = linked;
     sources["sc_connections"] = total;
-    LOG_TRACE("service connections linked to firewall interfaces ({}/{})", linked, total);
+    LOG_TRACE("Topology: service connections linked to firewall interfaces (linked={}, total={})", linked, total);
 }
 
 void TopologyService::reply(TopologydServiceManager& sm, std::uint32_t seqNo, const nlohmann::json& model)

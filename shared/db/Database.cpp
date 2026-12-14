@@ -8,9 +8,6 @@ namespace pz::db
 
 namespace
 {
-
-// libpq's notice processor, installed to throw the notices away. Its signature is libpq's, which
-// is why both parameters are unnamed — there is nothing to do with either.
 void discardNotice(void*, const char*)
 {
 }
@@ -547,9 +544,6 @@ bool Database::ensureLive()
         return false;
     }
 
-    // libpq prints every NOTICE to stderr unless a processor is installed. ensureSchema raises
-    // a crowd of "relation already exists, skipping" on every boot, which is normal and is not
-    // worth a line of output; discardNotice is what silences them.
     PQsetNoticeProcessor(m_conn, discardNotice, nullptr);
 
     return true;

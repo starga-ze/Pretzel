@@ -23,9 +23,6 @@ using boost::property_tree::ptree;
 
 namespace
 {
-
-// The first descendant with this name. PAN-OS moves fields between wrappers across releases and
-// platforms, and the name is the part that stays.
 const ptree* find(const ptree& node, const std::string& name)
 {
     for (const auto& [tag, child] : node)
@@ -85,14 +82,12 @@ json readSystem(const ptree& result)
     put(out, "mgmt_ip", text(result, "ip-address"));
     put(out, "app_version", text(result, "app-version"));
     put(out, "threat_version", text(result, "threat-version"));
-    // The GlobalProtect app this firewall hands to its users. All zeros is PAN-OS for "none activated".
     const std::string gpApp = text(result, "global-protect-client-package-version");
     if (gpApp != "0.0.0")
         put(out, "gp_version", gpApp);
     return out;
 }
 
-// "%Cpu(s): 12.0 us,  2.0 sy, … 86.0 id, …" on current releases, "90.2%id" on older ones.
 json readResources(const ptree& result)
 {
     const std::string& top = result.data();
@@ -127,7 +122,6 @@ json readDataplane(const ptree& result)
         eachNamed(*load, "value", values);
         for (const ptree* v : values)
         {
-            // One figure per sampled interval, comma-separated; newest first.
             const auto n = number(v->data());
             if (!n)
                 continue;
@@ -157,7 +151,7 @@ json readInterfaces(const ptree& result)
     if (!ifnet)
         return json::object();
 
-    std::map<std::string, std::pair<std::string, std::string>> link;   // name -> state, speed
+    std::map<std::string, std::pair<std::string, std::string>> link;
     if (const ptree* hw = find(result, "hw"))
         for (const auto& [tag, e] : *hw)
             if (tag == "entry")
@@ -171,10 +165,6 @@ json readInterfaces(const ptree& result)
             continue;
         json row = json::object();
         const std::string name = e.get<std::string>("name", "");
-        // HA ports carry no traffic. Nor do the bare "loopback", "tunnel" and "vlan" the box always
-        // lists, unless someone configured one: PAN-OS lets the bare interface itself take an
-        // address, a router and a zone, and a firewall whose only loopback is "loopback" (in zone
-        // Trust, say) would otherwise lose it, and everything on it would be drawn in no zone.
         static const std::set<std::string> kBare = {"loopback", "tunnel", "vlan", "hsci"};
         const auto given = [&e](const char* key)
         {
@@ -189,12 +179,10 @@ json readInterfaces(const ptree& result)
         put(row, "ip", e.get<std::string>("ip", ""));
         put(row, "vsys", e.get<std::string>("vsys", ""));
 
-        // "vr:default", "lr:default" — the router it forwards through.
         const std::string fwd = e.get<std::string>("fwd", "");
         if (fwd.rfind("vr:", 0) == 0 || fwd.rfind("lr:", 0) == 0)
             put(row, "router", fwd.substr(3));
 
-        // A subinterface is up when its port is.
         auto hw = link.find(name);
         if (hw == link.end())
             hw = link.find(name.substr(0, name.find('.')));
@@ -270,7 +258,6 @@ json readGpStats(const ptree& result)
         }
     if (!byGateway.empty())
         out["gp_gateway_users"] = std::move(byGateway);
-    // Without a total, the gateways' own figures add up to it.
     if (any && !out.contains("gp_users"))
         out["gp_users"] = users;
     return out;
@@ -310,7 +297,7 @@ json readVpnFlow(const ptree& result)
         const std::string state = e->get<std::string>("state", "");
         const std::string name = e->get<std::string>("name", "");
         if (state.empty() || name.empty())
-            continue;   // the SSL tunnels of GlobalProtect are listed here too, without a state
+            continue;
         json row = {{"name", name}, {"up", state == "active"}, {"state", state}};
         put(row, "peer", e->get<std::string>("peerip", ""));
         put(row, "local", e->get<std::string>("localip", ""));
@@ -321,8 +308,6 @@ json readVpnFlow(const ptree& result)
     return json{{"list", std::move(list)}};
 }
 
-// "103.0.113.5(ipaddr:172.31.13.5)": the address spoken to, and the identity it proves. Behind a NAT
-// the two differ, and a peer with a dynamic address has only the second.
 void putIdentity(json& row, const std::string& side, const std::string& value)
 {
     const auto open = value.find('(');
@@ -349,12 +334,38 @@ struct RouteTable
         if (at["list"].size() < 500)
             at["list"].push_back(destination);
     }
+
+    json routes = json::object();
+
+    void route(const std::string& interfaceName, json row)
+    {
+        json& at = routes[interfaceName];
+        if (at.is_null())
+            at = {{"total", 0}, {"list", json::array()}};
+        at["total"] = at["total"].get<int>() + 1;
+        if (at["list"].size() < 300)
+            at["list"].push_back(std::move(row));
+    }
 };
 
-// `show advanced-routing route`, the same table from a firewall on the advanced routing engine, which
-// answers `show routing route` with an empty one. JSON inside the XML:
-//   {logical router: {prefix: [{protocol, selected, metric, nexthops: [{ip, interfaceName, active}]}]}}
-// A route handed to another router has that router's name for its interface.
+std::string protocolOf(const std::set<std::string>& flags)
+{
+    for (const auto& f : flags)
+    {
+        if (f == "S")
+            return "static";
+        if (f == "C")
+            return "connected";
+        if (f == "B")
+            return "bgp";
+        if (f == "R")
+            return "rip";
+        if (!f.empty() && f[0] == 'O')
+            return "ospf";
+    }
+    return "";
+}
+
 json readAdvancedRoutes(const std::string& body)
 {
     const json doc = json::parse(body, nullptr, false);
@@ -383,6 +394,13 @@ json readAdvancedRoutes(const std::string& body)
                 {
                     const std::string interfaceName = str(hop, "interfaceName");
                     const bool active = selected && !(hop.contains("active") && hop["active"] == json(false));
+                    if (!interfaceName.empty() && !doc.contains(interfaceName) && protocol != "local")
+                    {
+                        json row = {{"destination", destination}, {"protocol", protocol}, {"active", active}, {"router", router}};
+                        put(row, "nexthop", str(hop, "ip"));
+                        putNumber(row, "metric", str(r, "metric"));
+                        table.route(interfaceName, std::move(row));
+                    }
                     if (destination == "0.0.0.0/0")
                     {
                         json row = {{"router", router}, {"active", active}};
@@ -405,14 +423,10 @@ json readAdvancedRoutes(const std::string& body)
     }
     if (!any)
         return json::object();
-    return json{{"defaults", std::move(table.defaults)}, {"networks", std::move(table.networks)}, {"advanced", true}};
+    return json{{"defaults", std::move(table.defaults)}, {"networks", std::move(table.networks)},
+                {"routes", std::move(table.routes)}, {"advanced", true}};
 }
 
-// `show routing route`. A default route says which port a router's traffic leaves by, and whether it
-// is the one in use. One whose next hop is another router ("vr backup") is continued there. The rest
-// of the table says what lies behind each interface.
-//
-// An empty table is no answer rather than a firewall without routes: every port with an address has one.
 json readRoutes(const ptree& result)
 {
     const std::string advanced = result.get<std::string>("json", result.data());
@@ -429,13 +443,24 @@ json readRoutes(const ptree& result)
         const std::string destination = e.get<std::string>("destination", "");
         const std::string interfaceName = e.get<std::string>("interface", "");
         if (destination.empty() || destination.find(':') != std::string::npos)
-            continue;   // IPv6, which nothing here draws
+            continue;
 
         std::set<std::string> flags;
         std::istringstream words(e.get<std::string>("flags", ""));
         for (std::string w; words >> w;)
             flags.insert(w);
         const bool active = flags.count("A") > 0;
+
+        if (!interfaceName.empty() && !flags.count("H") && e.get<std::string>("nexthop", "").rfind("vr ", 0) != 0)
+        {
+            json row = {{"destination", destination}, {"protocol", protocolOf(flags)}, {"active", active},
+                        {"router", e.get<std::string>("virtual-router", "")}};
+            const std::string nexthop = e.get<std::string>("nexthop", "");
+            if (nexthop != "0.0.0.0")
+                put(row, "nexthop", nexthop);
+            putNumber(row, "metric", e.get<std::string>("metric", ""));
+            table.route(interfaceName, std::move(row));
+        }
 
         if (destination == "0.0.0.0/0")
         {
@@ -451,14 +476,14 @@ json readRoutes(const ptree& result)
             putNumber(row, "metric", e.get<std::string>("metric", ""));
             table.defaults.push_back(std::move(row));
         }
-        // Its own address and its own subnet are on the interface already.
         else if (active && !flags.count("H") && !flags.count("C") && !interfaceName.empty() &&
                  e.get<std::string>("nexthop", "").rfind("vr ", 0) != 0)
             table.behind(interfaceName, destination);
     }
     if (!any)
         return json::object();
-    return json{{"defaults", std::move(table.defaults)}, {"networks", std::move(table.networks)}};
+    return json{{"defaults", std::move(table.defaults)}, {"networks", std::move(table.networks)},
+                {"routes", std::move(table.routes)}};
 }
 
 json readVpnGateways(const ptree& result)
@@ -521,7 +546,6 @@ Op opOf(const json& endpoint)
                 if (!std::isspace(static_cast<unsigned char>(c)) && c != '/')
                     cmd += c;
 
-    // Slashes are dropped above, so <info/> and <info></info> start the same way.
     static constexpr std::pair<const char*, Op> kOps[] = {
         {"<show><system><info>", Op::System},
         {"<show><system><resources>", Op::Resources},

@@ -10,7 +10,6 @@ import shutil
 from script.utils import BUILD_DIR
 
 def run():
-    # Recursively deletes the entire build/ folder containing build artifacts.
     if os.path.exists(BUILD_DIR):
         shutil.rmtree(BUILD_DIR)
         print("[*] Build folder cleaned (3rd party installs preserved)")

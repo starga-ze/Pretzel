@@ -26,26 +26,17 @@ namespace
 
 using json = nlohmann::json;
 
-// The keygen-test outcome: persist the issued credential to engined (the only DB writer) and answer
-// the browser. Only the outcome — not the key — goes back. Runs for both NGFW keys and SASE tokens.
 void finishKeygen(const std::shared_ptr<ConnectorTest>& ctx, const std::string& key)
 {
     ctx->out["ok"] = !key.empty();
     if (!key.empty())
         ctx->out["message"] = "API key generated";
 
-    // Hand the issued key/token back to the operator who just generated it, before it is sealed. It
-    // is theirs — the device minted it from their own account — and a PAN-OS key is routinely copied
-    // out for other tooling, so hiding it here just means generating it twice.
-    //
-    // It stays a one-shot: this rides the held test ticket (drained on read, never persisted), the
-    // stored copy is sealed, and nothing about it is logged. The headless auto-refresh path uses
-    // seqNo 0, where sendTestResponse returns without transmitting anything.
     if (!key.empty())
     {
         ctx->out["key"] = key;
         if (!ctx->expiresAt.empty())
-            ctx->out["expires_at"] = ctx->expiresAt;   // SASE tokens are short-lived; say when it dies
+            ctx->out["expires_at"] = ctx->expiresAt;
     }
 
     if (!ctx->keyOid.empty())
@@ -53,9 +44,6 @@ void finishKeygen(const std::shared_ptr<ConnectorTest>& ctx, const std::string& 
         sendApiCredentialState(*ctx->sm, ctx->keyOid, ctx->target.username, ctx->target.password, key, ctx->expiresAt,
                                !key.empty(), ctx->out.value("message", std::string()));
 
-        // Cache it now rather than waiting for a round trip: the operator's next action is usually
-        // another test, and it should not ask for the password again just because engined has not
-        // answered yet.
         if (!key.empty())
             ctx->api->rememberIssuedKey(ctx->keyOid, key);
     }
@@ -68,9 +56,10 @@ void onKeygen(std::shared_ptr<ConnectorTest> ctx, pz::http::ClientResponse res)
 {
     const std::string key = readKeygenKey(res, !ctx->target.fingerprint.empty(), ctx->out);
     if (key.empty())
-        LOG_WARN("keygen produced no key (host={})", ctx->target.host);
+        LOG_WARN("API key generation failed: device returned no key (oid={}, host={}, reason={})", ctx->keyOid,
+                 ctx->target.host, ctx->out.value("message", std::string()));
     else
-        LOG_INFO("keygen succeeded (host={}, key_len={})", ctx->target.host, key.size());   // length only
+        LOG_INFO("API key issued by device (oid={}, host={})", ctx->keyOid, ctx->target.host);
     finishKeygen(ctx, key);
 }
 
@@ -78,7 +67,8 @@ void onSaseResponse(std::shared_ptr<ConnectorTest> ctx, pz::http::ClientResponse
 {
     if (!res.tlsOk)
     {
-        LOG_WARN("SASE token failed — auth server unreachable (seq={}, err={})", ctx->seqNo, res.error);
+        LOG_WARN("SASE token issuance failed: auth server unreachable (oid={}, seq={}, error={})", ctx->keyOid,
+                 ctx->seqNo, res.error);
         ctx->out["steps"]["tls"] =
             stepJson(false, res.error.empty() ? "could not reach the SASE auth server" : res.error);
         ctx->out["message"] = res.error.empty() ? "could not reach the SASE auth server" : res.error;
@@ -98,7 +88,9 @@ void onSaseResponse(std::shared_ptr<ConnectorTest> ctx, pz::http::ClientResponse
             if (!e.empty())
                 detail = e;
         }
-        LOG_WARN("SASE token rejected (seq={}, http={}, detail={})", ctx->seqNo, res.status, detail);
+        LOG_WARN("SASE token issuance rejected by auth server — check client id/secret and TSG (oid={}, seq={}, "
+                 "http_status={}, detail={})",
+                 ctx->keyOid, ctx->seqNo, res.status, detail);
         ctx->out["steps"]["auth"] = stepJson(false, detail);
         ctx->out["message"] = detail;
         return finishKeygen(ctx, "");
@@ -107,14 +99,12 @@ void onSaseResponse(std::shared_ptr<ConnectorTest> ctx, pz::http::ClientResponse
     const std::string token = haveJson ? body.value("access_token", std::string()) : std::string();
     if (token.empty())
     {
-        LOG_WARN("SASE token response had no access_token (seq={})", ctx->seqNo);
+        LOG_WARN("SASE token issuance failed: response has no access_token (oid={}, seq={})", ctx->keyOid, ctx->seqNo);
         ctx->out["steps"]["auth"] = stepJson(false, "no access_token in the auth server response");
         ctx->out["message"] = "token issuance failed";
         return finishKeygen(ctx, "");
     }
 
-    // Record the token's expiry so the UI can show it (SASE tokens live ~15 min). Prefer the
-    // response's expires_in (seconds from now).
     const long expiresIn = haveJson ? body.value("expires_in", 0L) : 0L;
     if (expiresIn > 0)
     {
@@ -122,14 +112,11 @@ void onSaseResponse(std::shared_ptr<ConnectorTest> ctx, pz::http::ClientResponse
             pz::algorithm::utcTimestamp(std::chrono::system_clock::now() + std::chrono::seconds(expiresIn));
     }
 
-    LOG_INFO("SASE token issued (seq={}, token_len={}, expires_in={}s)", ctx->seqNo, token.size(), expiresIn);
+    LOG_INFO("SASE token issued (oid={}, tsg={}, expires_in={}s)", ctx->keyOid, ctx->target.host, expiresIn);
     ctx->out["steps"]["auth"] = stepJson(true, "access token issued");
     finishKeygen(ctx, token);
 }
 
-// SASE key issuance: exchange the service-account client id/secret for a bearer token at Palo Alto's
-// OAuth server. The tenant (TSG) id is the device's target. Unlike a device keygen this hits a public
-// CA endpoint, so the chain+hostname are verified (verifyCa) rather than a self-signed pin.
 void runSaseToken(const std::shared_ptr<ConnectorTest>& ctx)
 {
     const TestTarget& t = ctx->target;
@@ -137,7 +124,7 @@ void runSaseToken(const std::shared_ptr<ConnectorTest>& ctx)
     const HostPath hp = splitHostPath(t.keygenEndpoint, kSaseAuthHost, kSaseTokenPath);
     auto req = buildOAuthTokenRequest(hp, t.username, t.password, t.host);
 
-    LOG_DEBUG("SASE token request (seq={}, tsg={})", ctx->seqNo, t.host);
+    LOG_DEBUG("SASE token request (seq={}, tsg={}, auth_host={})", ctx->seqNo, t.host, hp.host);
     pz::http::requestAsync(ctx->sm->ioContext(), std::move(req),
                            [ctx](pz::http::ClientResponse res) { onSaseResponse(ctx, std::move(res)); });
 }
@@ -153,15 +140,11 @@ void CredentialController::runKeygenTest(ApiService& api, CollectordServiceManag
     ctx->seqNo = seqNo;
     ctx->input = input;
 
-    // Backstop: mgmtd holds a browser on this seqNo, so a throw must not leave the ticket pending.
     try
     {
         ctx->keyOid = input.value("oid", std::string());
         ctx->target = parseTestTarget(input);
 
-        // The browser holds the typed password only in the moment it was entered; from then on it
-        // shows bullets and sends none. Fall back to the credential stored for this API Key, so a
-        // test runs from any browser rather than only the one that typed it.
         if (ctx->target.password.empty())
         {
             if (const IssuedCredential* cred = api.credentialFor(ctx->keyOid))
@@ -174,15 +157,14 @@ void CredentialController::runKeygenTest(ApiService& api, CollectordServiceManag
 
         const TestTarget& t = ctx->target;
 
-        LOG_DEBUG("keygen test (seq={}, host={}, type={}, api_key_oid={})", seqNo, t.host, t.deviceType,
-                  t.authProfileOid);
+        LOG_DEBUG("API key generation requested (seq={}, host={}, type={}, auth_profile={})", seqNo, t.host,
+                  t.deviceType, t.authProfileOid);
 
         if (t.host.empty())
             return rejectTest(ctx, "target is required");
 
         ctx->out["steps"] = json::object();
 
-        // SASE mints a short-lived OAuth token from a fixed auth server rather than a device key.
         if (t.deviceType == "sase")
         {
             if (t.username.empty() || t.password.empty())
@@ -190,8 +172,6 @@ void CredentialController::runKeygenTest(ApiService& api, CollectordServiceManag
             return runSaseToken(ctx);
         }
 
-        // NGFW: reuse the key already issued for this profile if there is one; otherwise issue a
-        // fresh one from the account credential.
         const std::string stored = api.issuedKey(t.authProfileOid);
         if (!stored.empty())
         {
@@ -210,7 +190,7 @@ void CredentialController::runKeygenTest(ApiService& api, CollectordServiceManag
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("keygen test failed to start (seq={}, error={})", seqNo, e.what());
+        LOG_WARN("API key generation not started: request is malformed (seq={}, error={})", seqNo, e.what());
         json out;
         out["ok"] = false;
         out["steps"] = json::object();
@@ -219,11 +199,6 @@ void CredentialController::runKeygenTest(ApiService& api, CollectordServiceManag
     }
 }
 
-// Store an API Key's account credential without calling any device. The operator types the password
-// once, in one browser; from any other browser (or machine) that plaintext does not exist, so it has
-// to live on the appliance. It is sealed here and stored in api_credential_state.id_enc/pw_enc — the
-// same columns a passing keygen writes — and never enters running_config. No test outcome is attached,
-// so the key's last-test status is left as whatever the last real test made it.
 void CredentialController::storeCredential(ApiService& api, CollectordServiceManager& sm, std::uint32_t seqNo,
                                            const json& input)
 {
@@ -236,7 +211,6 @@ void CredentialController::storeCredential(ApiService& api, CollectordServiceMan
 
         std::string username;
         std::string password;
-        // is_object() is checked rather than assumed: value() throws on a non-object.
         if (const auto secrets = input.value("secrets", json::object()); secrets.is_object())
         {
             username = secrets.value("username", std::string());
@@ -250,23 +224,21 @@ void CredentialController::storeCredential(ApiService& api, CollectordServiceMan
         }
         else if (!sendApiCredentialStore(sm, oid, username, password))
         {
-            LOG_WARN("credential not stored — credential store unavailable (oid={})", oid);
+            LOG_ERROR("Credential not stored: secret store unavailable — check credentials.key (oid={})", oid);
             out["ok"] = false;
             out["message"] = "the credential store is unavailable — the password was not saved";
         }
         else
         {
-            // Cache it now so the operator's next action (usually a test) does not have to wait for
-            // engined's persist round-trip.
             api.rememberCredential(oid, username, password);
-            LOG_INFO("api credential sealed and sent to engined (oid={})", oid);   // never log the secret
+            LOG_INFO("API credential stored (oid={})", oid);
             out["ok"] = true;
             out["message"] = "credential saved";
         }
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("credential store failed (seq={}, error={})", seqNo, e.what());
+        LOG_WARN("Credential store request failed: request is malformed (seq={}, error={})", seqNo, e.what());
         out["ok"] = false;
         out["message"] = std::string("the credential could not be saved: ") + e.what();
     }
@@ -274,11 +246,6 @@ void CredentialController::storeCredential(ApiService& api, CollectordServiceMan
     sendTestResponse(sm, seqNo, out);
 }
 
-// TLS-only probe: open a TLS connection to the device and read back its certificate fingerprint,
-// sending no credentials and no meaningful request. This is how an NGFW gets pinned when it is first
-// created — trust-on-first-use, before any API Key exists — so the later keygen test finds the pin
-// already in place. On first contact (no pin passed) recordTlsStep reports the fingerprint and marks
-// the step "not yet trusted"; the browser shows it and lets the operator confirm it onto the device.
 void CredentialController::runTlsProbe(CollectordServiceManager& sm, std::uint32_t seqNo, const json& input)
 {
     auto ctx = std::make_shared<ConnectorTest>();
@@ -286,20 +253,17 @@ void CredentialController::runTlsProbe(CollectordServiceManager& sm, std::uint32
     ctx->seqNo = seqNo;
     ctx->input = input;
 
-    // Backstop: mgmtd holds a browser on this seqNo, so a throw must not leave the ticket pending.
     try
     {
-        ctx->target = parseTestTarget(input);   // host[:port] + optional already-pinned fingerprint
+        ctx->target = parseTestTarget(input);
         const TestTarget& t = ctx->target;
         ctx->out["steps"] = json::object();
 
         if (t.host.empty())
             return rejectTest(ctx, "target is required");
 
-        LOG_DEBUG("tls probe (seq={}, host={}, port={})", seqNo, t.host, t.port);
+        LOG_DEBUG("TLS probe requested (seq={}, host={}, port={})", seqNo, t.host, t.port);
 
-        // GET / is enough to force the handshake; the response is irrelevant — an unpinned peer never
-        // even receives the request, but the certificate is captured during the handshake either way.
         pz::http::ClientRequest req = baseRequest(t);
         req.method = "GET";
         req.target = "/";
@@ -307,8 +271,6 @@ void CredentialController::runTlsProbe(CollectordServiceManager& sm, std::uint32
         pz::http::requestAsync(sm.ioContext(), std::move(req), [ctx](pz::http::ClientResponse res) {
             const bool hadPin = !ctx->target.fingerprint.empty();
             const bool trusted = recordTlsStep(res, hadPin, ctx->out);
-            // "ok" here means we got a fingerprint to show, not that the request succeeded: a first
-            // contact is a successful probe even though its tls step is marked untrusted.
             const bool haveFingerprint = !ctx->out.value("fingerprint", std::string()).empty();
             ctx->out["ok"] = haveFingerprint;
 
@@ -316,16 +278,13 @@ void CredentialController::runTlsProbe(CollectordServiceManager& sm, std::uint32
                 ctx->out["message"] = "certificate already trusted";
             else if (haveFingerprint && !hadPin)
                 ctx->out["message"] = "certificate retrieved — confirm the fingerprint to trust it";
-            // Otherwise recordTlsStep's own message stands: a handshake failure, or — when a pin was
-            // passed and did not match — the mismatch warning, which must not be softened into a
-            // routine "confirm this certificate" prompt.
 
             sendTestResponse(*ctx->sm, ctx->seqNo, ctx->out);
         });
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("tls probe failed to start (seq={}, error={})", seqNo, e.what());
+        LOG_WARN("TLS probe not started: request is malformed (seq={}, error={})", seqNo, e.what());
         json out;
         out["ok"] = false;
         out["steps"] = json::object();

@@ -27,7 +27,7 @@ bool UnixDomainSocket::open()
 {
     if (m_fd >= 0)
     {
-        LOG_WARN("UnixDomainSocket already opened (fd={})", m_fd);
+        LOG_DEBUG("Unix socket open skipped: already open (fd={})", m_fd);
         return true;
     }
 
@@ -50,7 +50,7 @@ bool UnixDomainSocket::open()
 
     m_shouldUnlinkOnClose = true;
 
-    LOG_INFO("UnixDomainSocket server ready (path={}, fd={})", m_socketPath, m_fd);
+    LOG_INFO("Unix socket server listening (path={}, fd={})", m_socketPath, m_fd);
     return true;
 }
 
@@ -76,7 +76,8 @@ int UnixDomainSocket::accept()
         if (!setNonBlocking(fd))
         {
             const int savedErrno = errno;
-            LOG_ERROR("setNonBlocking accepted fd failed (fd={}, errno={})", fd, savedErrno);
+            LOG_ERROR("Unix socket accepted fd rejected: setNonBlocking failed (fd={}, errno={}, error={})", fd,
+                      savedErrno, std::strerror(savedErrno));
             ::close(fd);
             errno = savedErrno;
             return -1;
@@ -90,7 +91,7 @@ UnixDomainSocket::ConnectResult UnixDomainSocket::connect()
 {
     if (m_fd >= 0)
     {
-        LOG_WARN("UnixDomainSocket already opened (fd={})", m_fd);
+        LOG_DEBUG("Unix socket connect skipped: already open (fd={})", m_fd);
         errno = EALREADY;
         return ConnectResult::Failed;
     }
@@ -103,7 +104,7 @@ UnixDomainSocket::ConnectResult UnixDomainSocket::connect()
 
     if (m_socketPath.size() >= sizeof(addr.sun_path))
     {
-        LOG_ERROR("socket path too long (path={})", m_socketPath);
+        LOG_ERROR("Unix socket connect failed: path exceeds sun_path limit (path={})", m_socketPath);
         close();
         errno = ENAMETOOLONG;
         return ConnectResult::Failed;
@@ -114,17 +115,17 @@ UnixDomainSocket::ConnectResult UnixDomainSocket::connect()
     const int rc = ::connect(m_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
     if (rc == 0)
     {
-        LOG_INFO("connected immediately (path={}, fd={})", m_socketPath, m_fd);
+        LOG_DEBUG("Unix socket connected synchronously (path={}, fd={})", m_socketPath, m_fd);
         return ConnectResult::Connected;
     }
 
     if (errno == EINPROGRESS)
     {
-        LOG_INFO("connect in progress (path={}, fd={})", m_socketPath, m_fd);
+        LOG_DEBUG("Unix socket connect in progress (path={}, fd={})", m_socketPath, m_fd);
         return ConnectResult::InProgress;
     }
 
-    LOG_ERROR("connect failed (path={}, errno={})", m_socketPath, errno);
+    LOG_DEBUG("Unix socket connect failed (path={}, errno={}, error={})", m_socketPath, errno, std::strerror(errno));
     close();
     return ConnectResult::Failed;
 }
@@ -158,13 +159,13 @@ bool UnixDomainSocket::createSocket()
     m_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (m_fd < 0)
     {
-        LOG_ERROR("socket(AF_UNIX) failed (errno={})", errno);
+        LOG_ERROR("Unix socket creation failed (errno={}, error={})", errno, std::strerror(errno));
         return false;
     }
 
     if (!setNonBlocking(m_fd))
     {
-        LOG_ERROR("setNonBlocking failed (fd={}, errno={})", m_fd, errno);
+        LOG_ERROR("Unix socket setNonBlocking failed (fd={}, errno={}, error={})", m_fd, errno, std::strerror(errno));
         ::close(m_fd);
         m_fd = -1;
         return false;
@@ -189,7 +190,7 @@ bool UnixDomainSocket::bindSocket()
 
     if (m_socketPath.size() >= sizeof(addr.sun_path))
     {
-        LOG_ERROR("socket path too long (path={})", m_socketPath);
+        LOG_ERROR("Unix socket bind failed: path exceeds sun_path limit (path={})", m_socketPath);
         return false;
     }
 
@@ -197,7 +198,8 @@ bool UnixDomainSocket::bindSocket()
 
     if (::bind(m_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0)
     {
-        LOG_ERROR("bind failed (path={}, errno={})", m_socketPath, errno);
+        LOG_ERROR("Unix socket bind failed; IPC server cannot start (path={}, errno={}, error={})", m_socketPath, errno,
+                  std::strerror(errno));
         return false;
     }
 
@@ -208,7 +210,8 @@ bool UnixDomainSocket::listenSocket()
 {
     if (::listen(m_fd, LISTEN_BACKLOG) != 0)
     {
-        LOG_ERROR("listen failed (fd={}, errno={})", m_fd, errno);
+        LOG_ERROR("Unix socket listen failed; IPC server cannot start (fd={}, errno={}, error={})", m_fd, errno,
+                  std::strerror(errno));
         return false;
     }
 

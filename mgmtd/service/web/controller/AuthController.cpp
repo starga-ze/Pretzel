@@ -24,16 +24,9 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// Hands a new local credential to engined, the only database writer. Shared by the explicit
-// password change and by the transparent upgrade a login performs when it meets an
-// old-format hash.
 void persistCredential(MgmtdServiceManager& sm, const std::string& username,
                        const AuthService::Credential& cred)
 {
-    // `must_change` false: this is someone setting their own password, which is the act that
-    // clears a forced change rather than one that imposes it. An operator setting a password FOR
-    // someone else goes through UserController, which sets it true.
     const json payload = {{"username", username},
                           {"password_hash", cred.passwordHash},
                           {"salt", cred.salt},
@@ -66,22 +59,18 @@ void AuthController::login(MgmtdServiceManager& sm, const pz::http::HttpRequest&
         if (!result.success)
             return fill(resp, 401, R"({"error":"invalid credentials"})");
 
-        // The credential verified against an outdated hash format. This is the only moment the
-        // plaintext exists, so it is re-stored now rather than left to expire on its own — the
-        // operator sees nothing, and the old-format row is gone after one login.
         if (result.rehashNeeded)
         {
             const auto cred = sm.authService().makeCredential(password);
             if (cred.passwordHash.empty())
             {
-                LOG_WARN("credential upgrade skipped — rehash failed (user={})", username);
+                LOG_WARN("Credential hash upgrade skipped: rehash failed; login proceeds on the old hash (username={})",
+                         username);
             }
             else
             {
-                // Nothing to update in memory: the credential is read from the table when it is
-                // needed, so engined's write is the whole of it.
                 persistCredential(sm, username, cred);
-                LOG_INFO("credential upgraded to the current hash format (user={})", username);
+                LOG_INFO("Credential upgraded to the current hash format (username={})", username);
             }
         }
 
@@ -91,7 +80,7 @@ void AuthController::login(MgmtdServiceManager& sm, const pz::http::HttpRequest&
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("login bad request (error={})", e.what());
+        LOG_DEBUG("Login request rejected with 400: body is malformed (error={})", e.what());
         fill(resp, 400, R"({"error":"bad request"})");
     }
 }
@@ -115,9 +104,6 @@ void AuthController::changePassword(MgmtdServiceManager& sm, const pz::http::Htt
         if (newPass.empty())
             return fill(resp, 400, R"({"error":"new password must not be empty"})");
 
-        // The session's account, not "the" account. This used to read a cached username, which
-        // was always the seeded admin — so a second person changing their password checked the
-        // admin's current one and then overwrote the admin's.
         const std::string user = sm.authService().sessionUser(sessionCookie(req));
         if (user.empty())
             return fill(resp, 401, R"({"error":"unauthorized"})");
@@ -127,20 +113,20 @@ void AuthController::changePassword(MgmtdServiceManager& sm, const pz::http::Htt
         const auto cred = sm.authService().makeCredential(newPass);
         if (cred.passwordHash.empty())
         {
-            // The CSPRNG or the KDF failed. Reporting success here would leave the old password
-            // in place while telling the operator it had changed.
-            LOG_ERROR("password change aborted — credential could not be generated (user={})", user);
+            LOG_ERROR("Password change aborted: new credential could not be generated; old password still valid "
+                      "(username={})",
+                      user);
             return fill(resp, 500, R"({"error":"could not generate the new credential"})");
         }
 
         persistCredential(sm, user, cred);
 
-        LOG_INFO("password change sent to engined (user={})", user);
+        LOG_DEBUG("Password change forwarded to engined (username={})", user);
         fill(resp, 200, R"({"status":"ok"})");
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("change-password bad request (error={})", e.what());
+        LOG_DEBUG("Password change request rejected with 400: body is malformed (error={})", e.what());
         fill(resp, 400, R"({"error":"bad request"})");
     }
 }
@@ -153,11 +139,6 @@ void AuthController::whoami(MgmtdServiceManager& sm, const pz::http::HttpRequest
     fill(resp, 200, out.dump());
 }
 
-// Push the idle timeout out by a full TTL. The router has already answered 401 for a session that
-// expired, so reaching here means the operator is still signed in and has just done something.
-// The new lifetime is echoed back: the frontend does not need it today, but a client that wants to
-// warn before a session goes should read it rather than hardcode what this daemon considers 30
-// minutes.
 void AuthController::keepalive(MgmtdServiceManager& sm, const pz::http::HttpRequest& req,
                                pz::http::HttpResponse& resp)
 {

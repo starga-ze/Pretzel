@@ -1,16 +1,10 @@
-/* Paginated product / manual / version browser and literal URL/title search. */
 (function () {
   'use strict';
   const { esc } = window.NMS.utils;
-  // Ten. The documents open inline now, inside the product that holds them, so a page of a hundred
-  // pushed every product below it off the screen — the catalogue is the thing being browsed, and a
-  // list opened inside it has to stay the size of an entry in it rather than replacing it.
   const PAGE = 10, MIN_QUERY = 3;
   let status = null, statusError = '', statusLoading = false;
   let selected = null, query = '', items = [], total = 0, offset = 0;
   let loading = false, error = '', sequence = 0, timer = null;
-  // Which manual's documents are currently rendered inline, so a re-render can tell "just opened"
-  // from "still open".
   let shownInline = null;
   const expanded = new Set();
   const num = n => Number(n || 0).toLocaleString();
@@ -48,11 +42,6 @@
     }
     return [...map].sort(([a],[b]) => a.localeCompare(b));
   }
-  // The documents open where the manual was clicked, inside the product that holds it — not in a
-  // panel below the whole catalogue. They used to render after the tree, which is why the tree was
-  // capped at 46vh: anywhere taller and the answer to a click was off the bottom of the page. With
-  // the list inline the cap has nothing to prevent, so the catalogue runs its full length and the
-  // page scrolls, which is what a catalogue is supposed to do.
   function tree() {
     return products().map(([product, rows]) => `<details class="tdp-prod" data-product="${esc(product)}" ${expanded.has(product) ? 'open' : ''}>
       <summary><span class="tdp-name">${esc(product)}</span><span class="tdp-sum">${num(rows.reduce((n,r) => n + Number(r.documents),0))} documents</span></summary>
@@ -62,7 +51,6 @@
       }</details>`).join('') || '<p class="cm-loading">No documents yet. Run an update from Operation.</p>';
   }
   function row(d) {
-    // Only published documentation links can become clickable, even for legacy DB rows.
     let safe = false;
     try { const u = new URL(d.url); safe = u.protocol === 'https:' && u.hostname === 'docs.paloaltonetworks.com'; } catch (_) {}
     return `<div class="tdp-doc"><div class="tdp-doc-main">
@@ -74,9 +62,6 @@
   function panel() {
     const term = query.trim();
     if (term && term.length < MIN_QUERY) return '<p class="cm-loading">Enter at least 3 characters to search titles and URLs.</p>';
-    // Nothing chosen and nothing searched: the catalogue IS the page, and a line under it telling
-    // the operator to choose a product was standing where the products they had not scrolled to
-    // yet should have been.
     if (!term && !selected) return '';
     const label = term ? `Search: ${term}` : [selected.product,selected.docset,selected.version || 'Unversioned'].filter(Boolean).join(' / ');
     return `<section class="tdp-docs" aria-busy="${loading}">
@@ -90,14 +75,7 @@
     const el = document.getElementById('contentBody'); if (!el) return;
     const box = document.getElementById('tdpSearch');
     const caret = box && document.activeElement === box ? [box.selectionStart,box.selectionEnd] : null;
-    // render() rebuilds the page wholesale, and writing innerHTML puts the scroller back to the
-    // top — so without this, choosing a manual sent the catalogue to the top and the operator lost
-    // the place they were reading. Same reasoning as the caret above. It is the PAGE that scrolls
-    // now rather than the tree, so it is the page's position that has to survive the rebuild.
     const pageTop = el.scrollTop;
-    // A manual the operator just picked, as opposed to one already open and merely re-rendering
-    // (loadPage renders twice: once to show it is loading, once with the rows). Only the first of
-    // those should move the page.
     const openedNow = selected && key(selected) !== shownInline;
     shownInline = selected ? key(selected) : null;
     el.innerHTML = `<div class="cfg-page">
@@ -129,8 +107,6 @@
     document.getElementById('tdpNext')?.addEventListener('click', () => loadPage(offset + PAGE));
     document.getElementById('tdpRetry')?.addEventListener('click', () => loadPage(offset));
     el.scrollTop = pageTop;
-    // `nearest`, so a list that is already on screen is left exactly where it is — only one that
-    // opened below the fold moves, and only as far as it has to.
     if (openedNow) document.getElementById('tdpInline')?.scrollIntoView({ block: 'nearest' });
     if (caret) { const input = document.getElementById('tdpSearch'); input.focus(); input.setSelectionRange(...caret); }
   }

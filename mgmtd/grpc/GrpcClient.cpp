@@ -21,19 +21,10 @@ struct GrpcClient::Impl
     std::shared_ptr<grpc::Channel> channel;
     std::unique_ptr<v1::PretzelAi::Stub> stub;
 
-    // The in-flight stream's context, so another thread can cancel it. Guarded because the
-    // cancelling thread and the streaming thread are different by definition.
-    //
-    // These point at a ClientContext on the streaming thread's STACK, which is why clearing them
-    // is not optional and not something to do on the way past the last line: an exception between
-    // the two would leave a pointer into a dead frame, and the next cancel would TryCancel through
-    // it. Use the guard below rather than a pair of assignments — one of these two call sites was
-    // written each way, and the one written by hand was the one that could dangle.
     std::mutex refreshMutex;
     grpc::ClientContext* activeRefresh = nullptr;
     grpc::ClientContext* activeRun = nullptr;
 
-    // Publishes `ctx` for the cancelling thread, and withdraws it however the caller leaves.
     class ActiveStream
     {
     public:
@@ -60,10 +51,6 @@ struct GrpcClient::Impl
 GrpcClient::GrpcClient(const std::string& target)
     : m_impl(std::make_unique<Impl>())
 {
-    // A benchtest upload carries a whole .jsonl in one message, which is past gRPC's 4 MB
-    // default. Raised on both directions to match what pretzel-ai's store accepts (32 MB) plus
-    // framing: without this the large-file case fails at the transport with RESOURCE_EXHAUSTED
-    // and never reaches the server's own size check, whose message actually says what to do.
     constexpr int kMaxMessageBytes = 33 * 1024 * 1024;
     grpc::ChannelArguments args;
     args.SetMaxReceiveMessageSize(kMaxMessageBytes);
@@ -77,14 +64,6 @@ GrpcClient::~GrpcClient() = default;
 
 namespace
 {
-
-// One value as the dump prints it: its byte count, then the value, cut at a ceiling.
-//
-// Values are capped; fields are not. A 32 KiB turn would otherwise bury the surrounding log, and
-// the cut is marked so nobody reads a truncated value as the whole of it.
-//
-// Bytes, and labelled as such: std::string::size() counts them, and pretzel-ai's dump sizes the
-// same way, so the two blocks line up on a Korean turn as well as an ASCII one.
 std::string cappedValue(const std::string& v)
 {
     constexpr std::size_t kCap = 2048;
@@ -96,14 +75,6 @@ std::string cappedValue(const std::string& v)
     out += v.size() > kCap ? v.substr(0, kCap) + "\" …truncated" : v + "\"";
     return out;
 }
-// The ChatRequest exactly as it goes on the wire, for lining this end up with what pretzel-ai
-// logs on receipt. Every field appears, including the empty ones — an absent line and an empty
-// value are different facts, and the whole reason to read this dump is to find out which one you
-// have.
-//
-// DEBUG on purpose, and it must stay there: `message` and `history` are whatever a person typed,
-// and the INFO log deliberately reports only their sizes. Turning this on is a decision to read
-// employee text, so it should take a decision.
 std::string dumpChatRequest(const v1::ChatRequest& r)
 {
 
@@ -118,7 +89,7 @@ std::string dumpChatRequest(const v1::ChatRequest& r)
     d += "  └────────────────────────────────────────────────────────────────────\n";
     return d;
 }
-}  // namespace
+}
 
 GrpcClient::Outcome GrpcClient::chat(const std::string& model,
                                               const std::string& message,
@@ -135,8 +106,6 @@ GrpcClient::Outcome GrpcClient::chat(const std::string& model,
     request.set_session_id(sessionId);
     request.set_transaction_id(transactionId);
 
-    // Oldest first, and `message` is not among them: the server appends this turn after the ones
-    // sent here, so including it would ask the question twice.
     for (const auto& turn : history)
     {
         v1::ChatTurn* out = request.add_history();
@@ -144,15 +113,12 @@ GrpcClient::Outcome GrpcClient::chat(const std::string& model,
         out->set_content(turn.content);
     }
 
-    LOG_TRACE("{}", dumpChatRequest(request));
+    LOG_TRACE("pretzel-ai chat request:\n{}", dumpChatRequest(request));
 
     grpc::ClientContext ctx;
     std::unique_ptr<grpc::ClientReader<v1::ChatChunk>> reader(
         m_impl->stub->Chat(&ctx, request));
 
-    // The final chunk (done=true) carries the complete turn document and, on a failed turn, the
-    // reason. A transport failure (reader->Finish() not ok) is distinct — the stream may never
-    // reach that final chunk — and is reported on its own.
     Outcome out;
     v1::ChatChunk chunk;
     while (reader->Read(&chunk))
@@ -177,9 +143,6 @@ GrpcClient::Outcome GrpcClient::chat(const std::string& model,
 
 namespace
 {
-
-// Proto -> JSON for the console. always_print_primitive_fields matters: a count that has fallen
-// back to zero must still appear, or the card would render "—" where the answer is "none".
 std::string toJson(const google::protobuf::Message& message)
 {
     google::protobuf::util::JsonPrintOptions options;
@@ -197,10 +160,6 @@ std::string GrpcClient::applyConfig(const std::string& configJson, std::string& 
 {
     v1::ApplyConfigRequest request;
     google::protobuf::util::JsonParseOptions parseOptions;
-    // A field the running config carries and this proto does not is not a reason to refuse the
-    // push: the rest of the document is still what the service should be running, and the
-    // alternative — dropping the whole deployment over one unknown key — is how a config schema
-    // change turns into an assistant that stops answering.
     parseOptions.ignore_unknown_fields = true;
     const auto parsed = google::protobuf::util::JsonStringToMessage(configJson, &request, parseOptions);
     if (!parsed.ok())
@@ -303,13 +262,6 @@ std::string GrpcClient::corpusExceptions(std::int64_t runId, const std::string& 
         error = reply.error();
     return toJson(reply);
 }
-
-// --- Benchtest sets -------------------------------------------------------------------------
-//
-// An upload carries a whole file in one message. The channel is created with a raised message
-// limit (see the constructor) because the default 4 MB sits below what the store accepts, and a
-// file over that would fail at the transport with a RESOURCE_EXHAUSTED that never reaches the
-// server's own size check and its clearer message.
 
 std::string GrpcClient::benchtestDatasets(const std::string& search, std::string& error)
 {

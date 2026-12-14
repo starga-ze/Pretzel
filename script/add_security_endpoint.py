@@ -89,7 +89,6 @@ def main():
         sys.exit('No NGFW NAT-rules endpoint found. Make one for /Policies/NatRules first, or add '
                  'the security endpoint by hand in Settings > API Connector.')
 
-    # One security endpoint per NAT endpoint; reuse one that already exists for the same host shape.
     added, pair = [], {}
     for nat in nats:
         twin = as_security(nat)

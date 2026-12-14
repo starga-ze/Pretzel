@@ -16,13 +16,14 @@ void MgmtdTxRouter::handleIpcMessage(std::unique_ptr<pz::ipc::IpcMessage> msg)
 {
     if (!msg)
     {
-        LOG_WARN("message is not initialized");
+        LOG_WARN("IPC send dropped: message is null");
         return;
     }
 
     if (!m_ipcClientHandler)
     {
-        LOG_ERROR("IPC client handler is not initialized");
+        LOG_DEBUG("IPC send dropped: mgmtd is running without IPC (cmd={})",
+                  pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()));
         return;
     }
 
@@ -33,7 +34,7 @@ void MgmtdTxRouter::handleHttpMessage(pz::http::HttpResponse response, pz::http:
 {
     if (!m_httpHandler)
     {
-        LOG_ERROR("HTTP handler is not initialized");
+        LOG_ERROR("HTTP response dropped: HTTP handler is not wired");
         return;
     }
 
@@ -44,7 +45,7 @@ void MgmtdTxRouter::handleGrpcMessage(GrpcMessage message)
 {
     if (!m_grpcClientHandler)
     {
-        LOG_ERROR("gRPC client handler is not initialized");
+        LOG_ERROR("gRPC request dropped: pretzel-ai client is not wired");
         return;
     }
 

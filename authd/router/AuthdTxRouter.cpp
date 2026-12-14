@@ -12,13 +12,13 @@ void AuthdTxRouter::handleIpcMessage(std::unique_ptr<pz::ipc::IpcMessage> msg)
 {
     if (!msg)
     {
-        LOG_WARN("Message is not initialized");
+        LOG_WARN("IPC send dropped: message is null");
         return;
     }
 
     if (!m_ipcClientHandler)
     {
-        LOG_ERROR("IpcClientHandler is not initialized");
+        LOG_ERROR("IPC send dropped: IPC client handler is not wired");
         return;
     }
 

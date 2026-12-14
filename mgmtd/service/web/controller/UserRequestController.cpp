@@ -9,6 +9,7 @@
 #include "ipc/IpcProtocol.h"
 #include "service/MgmtdServiceManager.h"
 #include "util/Logger.h"
+#include "util/LogThrottle.h"
 
 #include <nlohmann/json.hpp>
 
@@ -22,13 +23,8 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// Postgres' own ISO rendering with the zone, the same format every other timestamp this console
-// serves carries — the browser's parseTs expects it and pads the whole-hour offset back.
 constexpr const char* kTs = "YYYY-MM-DD\"T\"HH24:MI:SSOF";
 
-// A JSONB column straight out of Postgres is already JSON text; it goes into the response as a
-// value rather than as a quoted string, so the page reads a document and not an escaped blob.
 json findByOid(const json& arr, const std::string& oid)
 {
     for (const auto& x : arr)
@@ -37,8 +33,6 @@ json findByOid(const json& arr, const std::string& oid)
     return json::object();
 }
 
-// Same shape as ApiController's sendConnectorTest; kept here rather than shared because the two
-// files are the only callers and a header to hold six lines would be the larger cost.
 void sendSaseCall(MgmtdServiceManager& sm, std::uint32_t ticket, json call)
 {
     const std::string payload = call.dump();
@@ -71,9 +65,6 @@ void UserRequestController::list(MgmtdServiceManager& sm, const pz::http::HttpRe
 
     const std::string site = queryParam(req.target, "site");
     const std::string status = queryParam(req.target, "status");
-    // Parsed here rather than through a shared helper because there is exactly one of them;
-    // CollectionController's intParam is file-local to that translation unit and copying it to
-    // reach one call site would be the worse trade.
     int limit = 200;
     if (const auto raw = queryParam(req.target, "limit"); !raw.empty())
     {
@@ -81,9 +72,6 @@ void UserRequestController::list(MgmtdServiceManager& sm, const pz::http::HttpRe
         catch (...) { limit = 200; }
     }
 
-    // Site is required rather than defaulted to "everything": this page is reached through the
-    // site switcher, and a queue that silently showed another customer's requests would be a
-    // disclosure, not a convenience.
     if (site.empty())
         return fill(resp, 400, json{{"error", "site is required"}}.dump());
 
@@ -99,8 +87,6 @@ void UserRequestController::list(MgmtdServiceManager& sm, const pz::http::HttpRe
                 + "'),''), list_json::text, connector_oid, endpoint_oid "
                   "FROM pb_user_request "
                   "WHERE site_oid = $1 AND ($2 = '' OR status = $2) "
-                  // Newest first, and NULLs last rather than first: a row whose createdAt the
-                  // vendor omitted must not displace the ones that have one.
                   "ORDER BY created_at DESC NULLS LAST LIMIT $3::int",
             {site, status, std::to_string(limit)});
 
@@ -113,9 +99,6 @@ void UserRequestController::list(MgmtdServiceManager& sm, const pz::http::HttpRe
                                     {"status", r[2]},
                                     {"created_at", r[3]},
                                     {"response_time", r[4]},
-                                    // Every field the vendor returned, not a chosen subset: the
-                                    // promoted columns above exist to be queried, this is what the
-                                    // console shows.
                                     {"list", docOrNull(r[5])},
                                     {"connector_oid", r[6]},
                                     {"endpoint_oid", r[7]}});
@@ -123,7 +106,10 @@ void UserRequestController::list(MgmtdServiceManager& sm, const pz::http::HttpRe
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("user requests query failed: {}", e.what());
+        static pz::util::LogThrottle s_queryThrottle{std::chrono::seconds(60)};
+        if (s_queryThrottle.allow())
+            LOG_ERROR("User request query failed; request answered with an error (error={}, suppressed={})", e.what(),
+                      s_queryThrottle.suppressed());
         return fill(resp, 500, json{{"error", "user requests unavailable"}}.dump());
     }
 
@@ -145,8 +131,6 @@ void UserRequestController::action(MgmtdServiceManager& sm, const pz::http::Http
     if (action != "approve" && action != "decline" && action != "revoke")
         return fill(resp, 400, json{{"error", "action must be approve, decline or revoke"}}.dump());
 
-    // Where to call is derived from the row, never taken from the browser: a caller that could name
-    // its own host and path would have an open proxy, not an approval button.
     std::string connectorOid;
     std::string endpointOid;
     try
@@ -160,7 +144,7 @@ void UserRequestController::action(MgmtdServiceManager& sm, const pz::http::Http
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("user request lookup failed: {}", e.what());
+        LOG_ERROR("User request lookup failed; action not sent (error={})", e.what());
         return fill(resp, 500, json{{"error", "the request could not be looked up"}}.dump());
     }
 
@@ -178,13 +162,6 @@ void UserRequestController::action(MgmtdServiceManager& sm, const pz::http::Http
     if (path.back() == '/')
         path.pop_back();
 
-    // The two vendor operations. Approve and decline are the same endpoint told apart by the body;
-    // revoke is its own path and takes no action field — the spec marks one required, but it has no
-    // such property and the vendor's own example omits it.
-    // json::object(), not a default-constructed json — that one is NULL, and a revoke with no
-    // comment assigns nothing, so it went out as the four bytes `null`. The vendor refused it at
-    // the decoder ("{ expected: unexpected byte 110 'n' at 0") before any of its own rules ran.
-    // Approve and decline hid the bug: they always assign `action`, which promotes null to object.
     json vendorBody = json::object();
     if (action == "revoke")
     {
@@ -200,8 +177,6 @@ void UserRequestController::action(MgmtdServiceManager& sm, const pz::http::Http
         const std::string comment = input.value("comment", std::string());
         if (!comment.empty())
             vendorBody["adminComment"] = comment;
-        // Only meaningful on an approval, and left out entirely when unset so the tenant applies
-        // whatever the rule says rather than a value this console invented.
         const std::string bypass = input.value("bypass", std::string());
         if (action == "approve" && !bypass.empty())
             vendorBody["adminBypassTimeframe"] = bypass;
@@ -218,7 +193,8 @@ void UserRequestController::action(MgmtdServiceManager& sm, const pz::http::Http
     const std::uint32_t ticket = sm.nextApiTestTicket();
     sendSaseCall(sm, ticket, std::move(call));
 
-    LOG_INFO("user request action delegated to collectord (ticket={}, id={}, action={})", ticket, id, action);
+    LOG_INFO("Prisma Browser user request action sent (ticket={}, id={}, action={}, username={})", ticket, id, action,
+             sm.authService().sessionUser(sessionCookie(req)));
     fill(resp, 202, json{{"ticket", ticket}, {"status", "pending"}}.dump());
 }
 

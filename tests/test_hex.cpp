@@ -1,11 +1,3 @@
-// Hex rendering and random token minting.
-//
-// randomHex is the reason this unit exists. Four places minted bearer-grade tokens and three of
-// them drew from a seeded Mersenne Twister, whose output reveals its state — mgmtd had already
-// learned that for session ids and fixed it there, and the fix never reached the OIDC state, the
-// PKCE verifier, the SAML request id or the SSO ticket. Here the secure source is the only source,
-// so what these tests pin is not just the format but which generator is behind it.
-
 #include "algorithm/Hex.h"
 
 #include <gtest/gtest.h>
@@ -31,8 +23,6 @@ bool isLowerHex(const std::string& s)
 
 }
 
-// ── toHex ───────────────────────────────────────────────────────────────────────────────────────
-
 TEST(ToHex, RendersTwoLowerCaseDigitsPerByte)
 {
     EXPECT_EQ("00010f10ff", hexOf(std::string("\x00\x01\x0F\x10\xFF", 5)));
@@ -41,14 +31,12 @@ TEST(ToHex, RendersTwoLowerCaseDigitsPerByte)
 
 TEST(ToHex, CanRenderUpperCaseForTheOneCallerThatWantsIt)
 {
-    // Certificate fingerprints are conventionally upper-case; everything pretzel stores is lower.
-    EXPECT_EQ("AABBCC", hexOf(std::string("\xAA\xBB\xCC", 3), /*upper=*/true));
+    EXPECT_EQ("AABBCC", hexOf(std::string("\xAA\xBB\xCC", 3), true));
     EXPECT_EQ("aabbcc", hexOf(std::string("\xAA\xBB\xCC", 3)));
 }
 
 TEST(ToHex, DoesNotSignExtendBytesAboveAscii)
 {
-    // Read as signed char, 0x80 becomes a negative number and the shift produces "f8" or worse.
     EXPECT_EQ("80ff", hexOf(std::string("\x80\xFF", 2)));
 }
 
@@ -64,8 +52,6 @@ TEST(ToHex, AnEmptyOrNullInputYieldsAnEmptyString)
     EXPECT_EQ("", toHex(nullptr, 16)) << "a length with no buffer must not be dereferenced";
     EXPECT_EQ("", hexOf(""));
 }
-
-// ── randomHex ───────────────────────────────────────────────────────────────────────────────────
 
 TEST(RandomHex, ProducesTwoHexCharactersPerRequestedByte)
 {
@@ -84,9 +70,6 @@ TEST(RandomHex, ZeroBytesIsAnEmptyToken)
 
 TEST(RandomHex, DoesNotRepeatItself)
 {
-    // Not a randomness test — that belongs to OpenSSL. This catches the failure that actually
-    // happens: a generator left unseeded, or a static buffer returned twice, both of which show up
-    // immediately as collisions.
     std::set<std::string> seen;
     for (int i = 0; i < 500; ++i)
         seen.insert(randomHex(16));
@@ -96,8 +79,6 @@ TEST(RandomHex, DoesNotRepeatItself)
 
 TEST(RandomHex, TokensOfTheSameLengthDifferAcrossTheirWholeSpan)
 {
-    // A generator that varied only its tail — a counter with a constant prefix, say — would pass a
-    // collision check and still be guessable. Every position should vary over enough samples.
     constexpr std::size_t kBytes = 16;
     std::set<char> byPosition[kBytes * 2];
 

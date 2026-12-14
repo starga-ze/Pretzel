@@ -23,23 +23,24 @@ bool IpcClientHandler::handleConnect(int fd, pz::io::Epoll& epoll)
 
     if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &len) != 0)
     {
-        LOG_ERROR("getsockopt(SO_ERROR) failed (fd={}, errno={}, error={})", fd, errno, std::strerror(errno));
+        LOG_ERROR("IPC connect check failed: getsockopt(SO_ERROR) error (fd={}, errno={}, error={})", fd, errno,
+                  std::strerror(errno));
         return false;
     }
 
     if (soError != 0)
     {
-        LOG_ERROR("connect failed (fd={}, so_error={}, error={})", fd, soError, std::strerror(soError));
+        LOG_ERROR("IPC connect to ipcd refused (fd={}, so_error={}, error={})", fd, soError, std::strerror(soError));
         return false;
     }
 
     if (!epoll.mod(fd, EPOLLIN | EPOLLRDHUP))
     {
-        LOG_ERROR("epoll mod after connect failed (fd={})", fd);
+        LOG_ERROR("IPC connect aborted: epoll re-arm after connect failed (fd={}, errno={})", fd, errno);
         return false;
     }
 
-    LOG_INFO("connected (fd={})", fd);
+    LOG_DEBUG("IPC socket connect completed (fd={})", fd);
     return true;
 }
 
@@ -67,7 +68,7 @@ bool IpcClientHandler::ingress(int fd, pz::ipc::IpcFrameView frame)
 {
     if (frame.empty())
     {
-        LOG_WARN("ingress frame is empty (fd={})", fd);
+        LOG_WARN("IPC frame from ipcd dropped: empty frame (fd={})", fd);
         return false;
     }
 
@@ -76,17 +77,19 @@ bool IpcClientHandler::ingress(int fd, pz::ipc::IpcFrameView frame)
     const auto rc = m_codec.decode(frame, msg);
     if (rc != IpcDecodeResult::Ok)
     {
-        LOG_ERROR("ingress decode failed (fd={}, rc={}, frame_size={})", fd, static_cast<int>(rc), frame.size);
+        LOG_ERROR("IPC frame from ipcd dropped: decode failed — protocol mismatch between daemons? (fd={}, rc={}, "
+                  "frame_bytes={})",
+                  fd, static_cast<int>(rc), frame.size);
         return false;
     }
 
     if (!msg)
     {
-        LOG_ERROR("ingress decode returned null message (fd={}, frame_size={})", fd, frame.size);
+        LOG_ERROR("IPC frame from ipcd dropped: decoder returned no message (fd={}, frame_bytes={})", fd, frame.size);
         return false;
     }
 
-    LOG_TRACE("IPC ingress message dump:\n{}", msg->dump());
+    LOG_TRACE("IPC rx message:\n{}", msg->dump());
 
     m_rxRouter->handleIpcMessage(std::move(msg));
 
@@ -97,24 +100,24 @@ void IpcClientHandler::egress(std::unique_ptr<IpcMessage> msg)
 {
     if (!msg)
     {
-        LOG_ERROR("egress message is not initialized");
+        LOG_ERROR("IPC send dropped: message is null");
         return;
     }
 
     if (!m_ipcClient)
     {
-        LOG_ERROR("IpcClient is not initialized");
+        LOG_ERROR("IPC send dropped: IPC client is not initialized");
         return;
     }
 
-    LOG_TRACE("IPC egress message dump:\n{}", msg->dump());
+    LOG_TRACE("IPC tx message:\n{}", msg->dump());
 
     std::vector<std::uint8_t> frame = m_codec.encode(msg);
     if (frame.empty())
     {
-        LOG_WARN("egress encode failed (dst={}, cmd={}, payload_bytes={})",
-                 pz::ipc::IpcProtocol::daemonToStr(msg->getDst()), pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()),
-                 msg->getPayloadLen());
+        LOG_ERROR("IPC send dropped: encode failed (dst={}, cmd={}, payload_bytes={})",
+                  pz::ipc::IpcProtocol::daemonToStr(msg->getDst()), pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()),
+                  msg->getPayloadLen());
         return;
     }
 
@@ -122,7 +125,7 @@ void IpcClientHandler::egress(std::unique_ptr<IpcMessage> msg)
 
     if (!m_ipcClient->enqueueFrame(std::move(frame)))
     {
-        LOG_WARN("egress enqueue failed (frame_bytes={})", frameSize);
+        LOG_DEBUG("IPC send dropped: enqueue rejected (frame_bytes={})", frameSize);
     }
 }
 

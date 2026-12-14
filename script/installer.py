@@ -36,8 +36,6 @@ MGMTD_WWW_INSTALL_DIR = os.path.join(SHARE_INSTALL_DIR, "mgmtd", "www")
 SYSTEMD_DIR = "/etc/systemd/system"
 ETC_ROOT_DIR = "/etc/pretzel"
 
-# Things this installer cannot create. If any is missing the services would start but not do
-# their job — better to stop and say so than to run half-working.
 PREREQ = (
     (os.path.join(ETC_ROOT_DIR, "credentials.key"), "device API key encryption key"),
     (os.path.join(ETC_ROOT_DIR, "cert"), "TLS certificate directory"),
@@ -84,7 +82,6 @@ def _os_id():
     return f"{out.get('ID','?')} {out.get('VERSION_ID','?')}"
 
 
-# ── Preflight ────────────────────────────────────────────────────────────────────────────────
 
 def preflight(mf):
     if os.geteuid() != 0:
@@ -162,7 +159,6 @@ def verify_files(mf):
     say(f"Integrity: {len(mf.get('files', {}))} files verified")
 
 
-# ── Install ──────────────────────────────────────────────────────────────────────────────────
 
 def units_in_package():
     d = os.path.join(HERE, "service")
@@ -193,8 +189,6 @@ def install_www():
     src = os.path.join(HERE, "share", "mgmtd", "www")
     if not os.path.isdir(src):
         return
-    # Replace wholesale. A stale js file left behind mixes with the new one through the browser
-    # cache and produces bugs that will not reproduce.
     if os.path.isdir(MGMTD_WWW_INSTALL_DIR):
         shutil.rmtree(MGMTD_WWW_INSTALL_DIR)
     shutil.copytree(src, MGMTD_WWW_INSTALL_DIR)

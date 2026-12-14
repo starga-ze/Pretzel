@@ -15,9 +15,6 @@ enum class AdvisoryEventType : std::uint32_t
     ReceiveUpdate = 1,
 };
 
-// A batch of security advisories arriving from collectord, to be persisted. Same shape as
-// CollectionEvent: engined is the sole DB writer, collectord makes the vendor call and hands the
-// rows over by IPC.
 class AdvisoryEvent final : public EnginedEvent
 {
 public:

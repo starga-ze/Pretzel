@@ -1,62 +1,3 @@
-/* advisories.js — Knowledge › Security Advisories
- *
- * What this page is for
- * ---------------------
- * Tech Documentation is a CATALOGUE: everything the assistant can read, browsed product by
- * product, and the operator arrives there to look something up. This page is a QUEUE. The operator
- * arrives because something may need patching, and the only question that matters is "what do I
- * have to act on, and has it changed since I last looked".
- *
- * Why it is drawn on a canvas
- * ---------------------------
- * Same reasoning as Site Infrastructure, and the same surface: this is a page you WATCH, not a page
- * you change. The light configuration pages are where the estate is described; the dark canvas is
- * where it is read. An advisory list belongs on the second kind of surface — it is a feed of things
- * happening to you — so it borrows topology's canvas, its glass cards and its scoped token set
- * rather than the flat admin table the rest of Knowledge uses. See advisories.css.
- *
- * Why the severity bar replaced a row of chips
- * --------------------------------------------
- * A row of filter chips with counts on them answers "how many are critical" one chip at a time and
- * never answers "how bad is this estate's week". One stacked bar answers both: the proportion is
- * the picture, the legend under it carries the same counts, and the legend IS the filter — so the
- * control and the readout are one object instead of two that must be kept in agreement.
- *
- * Why "updated" is a first-class state
- * ------------------------------------
- * An advisory is not published once. Measured against the upstream feed, one in four is revised
- * after publication (median 22 days, with a tail past four years) — a CVSS score is re-scored, a
- * fixed release finally ships, the affected range widens. So the row carries a revision mark, the
- * list can be narrowed to what moved recently, and the drawer prints both dates rather than one.
- *
- * Deep links
- * ----------
- * The point of collecting advisories is the alert mail, and the mail has to land somewhere. So
- * ?id=<CVE> opens that advisory's drawer directly on load, and ?severity=critical pre-filters the
- * list. Both are reflected back into the URL, so a view is linkable and Back steps through drawers
- * instead of leaving the page.
- *
- * Rendering
- * ---------
- * The shell is built once and then patched region by region. Tech Docs rewrites #contentBody
- * wholesale and pays for it with caret-restore and scroll-restore bookkeeping on every keystroke;
- * with a search box, a drawer that animates and a list that repaints under both, that does not
- * survive contact. Here the only thing a fetch replaces is the list body.
- *
- * Server contract (mgmtd reads the advisory tables directly, as CollectionController does for
- * api_collection — engined stays the sole writer):
- *
- *   GET /api/advisory/overview
- *       { counts:{total,critical,high,medium,low,none}, updated_30d,
- *         last_sync, last_sync_status, newest }
- *   GET /api/advisory/list?severity=&product=&q=&window=&sort=&offset=&limit=
- *       { total, offset, limit, products:[], items:[ {id,title,severity,base_score,
- *         threat_score,published,updated,revised,products:[],has_fix} ] }
- *   GET /api/advisory/detail?id=<id>
- *       { id,title,severity,base_score,threat_score,published,updated,url,aliases:[],
- *         cvss:{AV,AC,PR,UI,C,I,A}, versions:[{product,affected,fixed}],
- *         problem,solution,work_around }
- */
 (function () {
   'use strict';
 
@@ -65,16 +6,9 @@
   const PAGE = 25;
   const MIN_QUERY = 3;
 
-  // Ordered worst-first: it is the order the bar stacks in, the order the legend reads in, and the
-  // tie-break of the severity sort. `none` is real — a portfolio-status advisory can carry no CVSS.
   const SEVERITIES = ['critical', 'high', 'medium', 'low', 'none'];
   const SEV_LABEL = { critical:'Critical', high:'High', medium:'Medium', low:'Low', none:'Unscored' };
 
-  // The two scores an advisory carries are not interchangeable — base is the vulnerability, threat
-  // is base adjusted for what is happening in the wild — but only one can be the number in the
-  // gauge, and it is the THREAT score. See shownScore below: the vendor bands its severity word
-  // from that one, and prints it as "CVSS" on its own advisory page, so drawing base here made a
-  // 9.4 sit inside a High ring and a reader had no way to tell which of the two was lying.
   const CVSS_LABEL = {
     AV: 'Attack vector', AC: 'Attack complexity', PR: 'Privileges required',
     UI: 'User interaction', C: 'Confidentiality', I: 'Integrity', A: 'Availability',
@@ -107,44 +41,19 @@
   const num  = n => Number(n || 0).toLocaleString();
   const byId = id => document.getElementById(id);
 
-  // A severity word we did not expect must not silently style itself as `none` — it is more likely
-  // a feed change than a new nothing-severity, and it should be visible as itself.
   const sevClass = s => SEVERITIES.includes(String(s || '').toLowerCase())
     ? String(s).toLowerCase() : 'none';
 
   const hasScore = v => v !== null && v !== undefined && v !== '' && !isNaN(Number(v));
   const score1   = v => hasScore(v) ? Number(v).toFixed(1) : '—';
 
-  // The number the gauge draws, for an advisory from either endpoint.
-  //
-  // The vendor's severity word is the band of its THREAT score, not its base score, and the two
-  // disagree often enough to matter: of the 534 scored advisories in the collected feed, 145 (27%)
-  // have a base score in a higher band than their own severity — 18 of them base-critical while
-  // the vendor calls them High. The disagreement is one-directional, because threat metrics only
-  // ever lower a score, so drawing base could only ever overstate a row against its own colour.
-  //
-  // Falling back to base is not a guess. Every advisory carrying a threat score has a severity
-  // equal to that score's band (195 of 195), and every advisory without one has a severity equal
-  // to its BASE band (339 of 339) — the vendor publishes no threat metrics there, so base is what
-  // it banded. Across the whole feed the number and the colour then agree 598 of 598.
   const shownScore = a => (a && hasScore(a.threat_score)) ? a.threat_score
                                                           : (a ? a.base_score : null);
 
-  // Through NMS.utils, never `new Date` or toLocaleDateString: mgmtd prints a whole-hour zone the
-  // way Postgres does, as `+09` rather than `+09:00`, which Date rejects outright — and a locale
-  // format would render the same appliance differently to two operators (see the note on fmtTs).
-  // One shape everywhere: YYYY-MM-DD HH:MM:SS, cut to the day where the time says nothing.
-  //
-  // fmtTs is called through the object rather than destructured: it reaches parseTs via `this`.
   const parseTs = x => window.NMS.utils.parseTs(x);
   const stampTs = x => window.NMS.utils.fmtTs(x);
   const dayTs   = x => { const s = stampTs(x); return s === '—' ? '—' : s.slice(0, 10); };
 
-  // Dates on a row are absolute. They were relative ("2d ago") and read well for the top of the
-  // list and badly for the rest of it — most of this catalogue is years old, so "4y ago" was the
-  // answer to a question nobody asked while the date an operator needs to put in a ticket was
-  // nowhere on screen. Relative survives only in the drawer, next to the absolute date it
-  // qualifies.
   function relDate(x) {
     const d = x && parseTs(x);
     if (!d) return '—';
@@ -161,18 +70,11 @@
     const r = await fetch(url, { method: method || 'GET', credentials: 'same-origin',
                                  signal: AbortSignal.timeout(15000) });
     if (r.status === 401) { location.href = '/'; throw Error('Session expired.'); }
-    // The collector ships after this page does, so a 404 here is a build without the feature rather
-    // than a fault. Saying "Request failed (404)" to that would send an operator hunting a problem
-    // that is not theirs.
     if (r.status === 404) { const e = Error('Advisory collection is not available on this appliance yet.'); e.absent = true; throw e; }
     const data = await r.json().catch(() => ({}));
     if (!r.ok || data.error) throw Error(data.error || `Request failed (${r.status}).`);
     return data;
   }
-
-  // ── URL ──────────────────────────────────────────────────────────────────
-  // The filters an operator would send to someone else, and nothing else: page offset and the open
-  // drawer tab are view state, not an address.
 
   function syncUrl(push) {
     const p = new URLSearchParams();
@@ -197,8 +99,6 @@
     state.sort     = SORTS.some(s => s.id === p.get('sort')) ? p.get('sort') : 'updated';
     state.openId   = p.get('id') || '';
   }
-
-  // ── Shell ────────────────────────────────────────────────────────────────
 
   function shell() {
     const el = byId('contentBody');
@@ -233,11 +133,6 @@
     byId('advOverlay').onclick = () => closeDrawer();
   }
 
-  // ── Gauge ────────────────────────────────────────────────────────────────
-  // A CVSS score is a 0–10 magnitude, and a number alone throws that away — 9.2 and 4.1 are the
-  // same four pixels of ink. The ring draws the magnitude and the hue carries the band, so the
-  // whole severity of a row is legible before any of its text is.
-
   function gauge(severity, value, big) {
     const sev = sevClass(severity);
     const pct = hasScore(value) ? Math.max(0, Math.min(10, Number(value))) * 10 : 0;
@@ -246,16 +141,11 @@
       <span class="adv-gauge-n">${esc(score1(value))}</span></span>`;
   }
 
-  // ── Head: headline count, severity distribution, sync state ──────────────
-
   function paintHead() {
     const el = byId('advHead'); if (!el) return;
     const o = state.overview, c = o?.counts || {};
     const total = Number(c.total) || 0;
 
-    // Segments carry a floor so a single critical in six hundred is still a visible sliver rather
-    // than a sub-pixel the browser rounds away — the one advisory that matters most is exactly the
-    // one a proportional bar would hide.
     const present = SEVERITIES.filter(s => Number(c[s]) > 0);
     const bar = total && present.length
       ? present.map(s => {
@@ -323,14 +213,10 @@
 
     byId('advRefresh').onclick = refreshNow;
     el.querySelectorAll('[data-sev]').forEach(b => { b.onclick = () => {
-      // A second press on the active band clears it — the legend is the only severity control on
-      // the page, so it has to be able to say "all" as well as "this one".
       state.severity = state.severity === b.dataset.sev ? '' : b.dataset.sev;
       syncUrl(false); paintHead(); loadList(0);
     }; });
   }
-
-  // ── Filter strip ─────────────────────────────────────────────────────────
 
   function paintFilters() {
     const el = byId('advFilters'); if (!el) return;
@@ -364,29 +250,20 @@
       state.q = e.target.value;
       clearTimeout(searchTimer);
       const term = state.q.trim();
-      // Below the floor the server is not asked, but an emptied box is a real query — it means
-      // "drop the search", and it has to reach the list.
       if (term && term.length < MIN_QUERY) { paintList(); return; }
       searchTimer = setTimeout(() => { syncUrl(false); loadList(0); }, 300);
     };
   }
 
-  // The product list arrives with the first page of results, which can land while the operator is
-  // already typing in the search box beside it. Rebuilding the strip then would take their focus
-  // and their caret, so only the <select> is replaced.
   function patchProducts() {
     const sel = byId('advProduct'); if (!sel) return;
     sel.innerHTML = '<option value="">All products</option>' + state.products.map(p =>
       `<option value="${esc(p)}"${state.product === p ? ' selected' : ''}>${esc(p)}</option>`).join('');
   }
 
-  // ── List ─────────────────────────────────────────────────────────────────
-
   function row(a) {
     const sev = sevClass(a.severity);
     const products = Array.isArray(a.products) ? a.products : [];
-    // Three is what fits on one line at the narrowest width this row is drawn at; the rest are
-    // counted rather than wrapped, because a row that grows to five lines stops being scannable.
     const shown = products.slice(0, 3).map(p => `<span class="adv-prod">${esc(p)}</span>`).join('');
     const more  = products.length > 3 ? `<span class="adv-prod more">+${products.length - 3}</span>` : '';
     const open  = state.openId === a.id;
@@ -447,8 +324,6 @@
       return paintPager();
     }
     if (state.listLoading && !state.items.length) {
-      // Skeletons at the real row height, so the page holds its shape while it waits instead of
-      // collapsing and then shoving the pager back down.
       el.innerHTML = Array.from({ length: 6 }, () => '<div class="adv-skel"></div>').join('');
       return paintPager();
     }
@@ -478,8 +353,6 @@
     byId('advNext').onclick = () => loadList(state.offset + PAGE);
   }
 
-  // ── Drawer ───────────────────────────────────────────────────────────────
-
   const TABS = [
     { id: 'overview',  label: 'Overview'  },
     { id: 'versions',  label: 'Affected'  },
@@ -503,7 +376,6 @@
     syncUrl(true);
     paintDrawer();
     markOpenRow();
-    // Back to the row that opened it, so a keyboard operator is not dropped at the top of the list.
     if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
     lastFocus = null;
   }
@@ -521,8 +393,6 @@
       <span class="adv-kv-v${mono ? ' mono' : ''}">${v}</span></div>`;
   }
 
-  // The feed hands these over as plain text with newlines, sometimes several entries deep. Rendered
-  // as paragraphs rather than one block, and escaped — it is vendor prose, not markup we own.
   function prose(value) {
     const parts = (Array.isArray(value) ? value : [value])
       .map(v => (v && typeof v === 'object') ? (v.value || '') : (v || ''))
@@ -586,8 +456,6 @@
     drawer.classList.toggle('open', open);
     overlay.classList.toggle('open', open);
     drawer.setAttribute('aria-hidden', String(!open));
-    // Nothing inside a shut drawer may be reached by Tab; `visibility:hidden` handles the pointer
-    // but the panel stays in the tab order without this.
     drawer.inert = !open;
     if (!open) return;
 
@@ -614,8 +482,6 @@
     if (!state.detailLoading) body.scrollTop = 0;
   }
 
-  // ── Loads ────────────────────────────────────────────────────────────────
-
   async function loadOverview() {
     if (state.overviewLoading) return;
     state.overviewLoading = true; state.overviewError = '';
@@ -629,15 +495,6 @@
     }
   }
 
-  // The refresh control asks the APPLIANCE to go and collect, it does not just re-read what is
-  // already stored. Re-reading was all it did until now, which made it a button that could never
-  // change its own answer.
-  //
-  // The collection is fire-and-forget on the wire (collectord owes mgmtd nothing; it answers by
-  // writing rows), so the result is waited for the only way there is: poll the overview until the
-  // sync stamp moves. A full walk of the feed is ~13s against a dozen throttled page fetches, so
-  // the deadline is generous and the failure mode is "stop waiting and show what is there" rather
-  // than an error — the rows may well have landed even if the stamp did not.
   const REFRESH_POLL_MS = 2000;
   const REFRESH_DEADLINE_MS = 120000;
 
@@ -667,7 +524,6 @@
         paintHead();
         if ((o.last_sync || '') !== before) break;
       } catch (_) {
-        // A poll that fails is not the run failing — keep waiting for the deadline.
       }
     }
 
@@ -697,12 +553,9 @@
       if (mine !== listSeq) return;
       state.items = Array.isArray(d.items) ? d.items : [];
       state.total = Number(d.total) || 0;
-      // The product list belongs to the whole corpus, not to the filtered page, so the server sends
-      // it whole and only the <select> is touched when it moves.
       if (Array.isArray(d.products) && d.products.join('\u0000') !== state.products.join('\u0000')) {
         state.products = d.products; patchProducts();
       }
-      // A filter change can leave the operator past the end of a now-shorter result.
       if (!state.items.length && offset > 0) { state.listLoading = false; return loadList(0); }
     } catch (e) {
       if (mine !== listSeq) return;
@@ -726,8 +579,6 @@
     if (mine === detailSeq) { state.detailLoading = false; paintDrawer(); }
   }
 
-  // ── Boot ─────────────────────────────────────────────────────────────────
-
   document.addEventListener('DOMContentLoaded', () => {
     readUrl();
     shell();
@@ -741,7 +592,6 @@
     if (e.key === 'Escape' && state.openId) { e.preventDefault(); closeDrawer(); }
   });
 
-  // Back/forward steps through opened advisories and filter changes rather than leaving the page.
   window.addEventListener('popstate', () => {
     const before = JSON.stringify([state.severity, state.product, state.q, state.window, state.sort]);
     const openBefore = state.openId;

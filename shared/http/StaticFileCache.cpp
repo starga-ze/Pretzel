@@ -27,7 +27,7 @@ StaticFileCache::StaticFileCache(std::string baseDir, bool reload) : m_baseDir(s
 {
     if (m_reload)
     {
-        LOG_INFO("static assets: disk-reload mode (base={})", m_baseDir);
+        LOG_INFO("Static assets served from disk on every request (reload=on, base={})", m_baseDir);
         return;
     }
 
@@ -41,7 +41,7 @@ void StaticFileCache::preload()
     std::error_code ec;
     if (!fs::exists(m_baseDir, ec))
     {
-        LOG_WARN("static asset dir missing — will 404 (base={})", m_baseDir);
+        LOG_WARN("Static asset directory not found; web UI requests will return 404 (base={})", m_baseDir);
         return;
     }
 
@@ -64,7 +64,8 @@ void StaticFileCache::preload()
         }
         catch (...)
         {
-            LOG_WARN("static preload skipped (path={})", it->path().string());
+            LOG_WARN("Static asset unreadable, not cached; requests for it will return 404 (path={})",
+                     it->path().string());
             continue;
         }
 
@@ -78,7 +79,7 @@ void StaticFileCache::preload()
         ++files;
     }
 
-    LOG_INFO("static assets preloaded (files={}, bytes={}, base={})", files, bytes, m_baseDir);
+    LOG_INFO("Static assets preloaded into memory (files={}, bytes={}, base={})", files, bytes, m_baseDir);
 }
 
 std::optional<StaticFileCache::Entry> StaticFileCache::get(const std::string& target) const

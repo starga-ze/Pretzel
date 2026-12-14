@@ -15,13 +15,13 @@ bool IpcdProcess::start()
 {
     if (!m_ipcServer)
     {
-        LOG_ERROR("IpcServer is not initialized");
+        LOG_ERROR("ipcd process not started: IPC server is not wired");
         return false;
     }
 
     if (!m_serviceManager)
     {
-        LOG_ERROR("service manager is not initialized");
+        LOG_ERROR("ipcd process not started: service manager is not wired");
         return false;
     }
 

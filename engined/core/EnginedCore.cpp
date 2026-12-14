@@ -2,6 +2,7 @@
 #include "util/Logger.h"
 
 #include <iostream>
+#include <unistd.h>
 
 namespace pz::engined
 {
@@ -23,13 +24,13 @@ void EnginedCore::onPreConfigLoad()
 
 bool EnginedCore::onInit()
 {
-    LOG_INFO("engined: starting up");
+    LOG_INFO("engined starting: config store, commit orchestration and persistence (pid={})", ::getpid());
 
     m_ipcClient = std::make_unique<pz::ipc::IpcClient>(ipcConfig(), pz::ipc::IpcDaemon::Engined);
 
     if (!m_ipcClient->init())
     {
-        LOG_ERROR("failed to initialize IPC client");
+        LOG_ERROR("engined startup aborted: IPC client failed to initialise; no daemon can be configured");
         return false;
     }
 
@@ -43,7 +44,7 @@ bool EnginedCore::onInit()
 
     if (!m_serviceManager)
     {
-        LOG_ERROR("failed to initialize service manager");
+        LOG_ERROR("engined startup aborted: service manager failed to initialise");
         return false;
     }
 
@@ -51,7 +52,7 @@ bool EnginedCore::onInit()
 
     if (!m_rxRouter)
     {
-        LOG_ERROR("failed to initialize RX router");
+        LOG_ERROR("engined startup aborted: rx router failed to initialise");
         return false;
     }
 
@@ -59,7 +60,7 @@ bool EnginedCore::onInit()
 
     if (!m_process)
     {
-        LOG_ERROR("failed to initialize process");
+        LOG_ERROR("engined startup aborted: process loop failed to initialise");
         return false;
     }
 
@@ -72,7 +73,7 @@ void EnginedCore::onLoop()
 {
     if (!m_process->start())
     {
-        LOG_ERROR("process failed to start");
+        LOG_ERROR("engined main loop not entered: process failed to start; daemon will exit");
         return;
     }
 
@@ -101,7 +102,9 @@ void EnginedCore::ensureStorePreflighted()
 
     if (!pz::config::Config::preflight())
     {
-        LOG_WARN("config store preflight retry failed — DB still unavailable");
+        if (m_preflightLatch.fail())
+            LOG_ERROR("Config store unavailable: database not reachable; config reads use defaults, retrying every 3s "
+                      "— check PostgreSQL");
         return;
     }
 
@@ -109,12 +112,14 @@ void EnginedCore::ensureStorePreflighted()
 
     pz::config::Config::invalidateConfigCache();
 
-    LOG_INFO("config store preflighted after DB became reachable");
+    LOG_INFO("Config store ready: database reachable again, config cache reloaded (failed_attempts={})",
+             m_preflightLatch.failures());
+    m_preflightLatch.reset();
 }
 
 void EnginedCore::onShutdown()
 {
-    LOG_INFO("shutting down");
+    LOG_INFO("engined stopping");
 
     pz::util::Logger::Shutdown();
 }

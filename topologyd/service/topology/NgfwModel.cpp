@@ -42,8 +42,6 @@ std::vector<std::string> split(const std::string& s, char sep)
     return out;
 }
 
-// The address without its prefix length or port — "1.214.192.59/28" and "1.214.192.59:12929" both
-// reduce to the host, which is the only part any comparison here cares about.
 std::string bareHost(const std::string& s)
 {
     std::string out = s;
@@ -51,7 +49,6 @@ std::string bareHost(const std::string& s)
     if (slash != std::string::npos)
         out = out.substr(0, slash);
     const auto colon = out.find(':');
-    // Only strip a port from something that is otherwise dotted-quad; an IPv6 literal is all colons.
     if (colon != std::string::npos && out.find('.') != std::string::npos && out.find(':') == out.rfind(':'))
         out = out.substr(0, colon);
     return out;
@@ -140,29 +137,20 @@ bool isPrivateV4(const std::string& cidrOrIp)
         return false;
 
     if (o[0] == 10)
-        return true;                                   // 10/8
+        return true;
     if (o[0] == 172 && o[1] >= 16 && o[1] <= 31)
-        return true;                                   // 172.16/12
+        return true;
     if (o[0] == 192 && o[1] == 168)
-        return true;                                   // 192.168/16
+        return true;
     if (o[0] == 100 && o[1] >= 64 && o[1] <= 127)
-        return true;                                   // 100.64/10 CGNAT
+        return true;
     if (o[0] == 169 && o[1] == 254)
-        return true;                                   // link-local
+        return true;
     if (o[0] == 127)
-        return true;                                   // loopback
+        return true;
     return false;
 }
 
-// Prisma Access publishes every tunnel endpoint under gpcloudservice.com, and the labels in between
-// are structured rather than decorative:
-//
-//   sherpain-hq . south-korea . sc . osy5synss5 . gpcloudservice . com
-//   south-korea-aspen . rn . nnjy2ycyn . gpcloudservice . com
-//
-// Reading right to left from the `sc`/`rn` marker is what makes both shapes work with one rule: the
-// label after the marker is always the tenant, everything before it is location, however many labels
-// the location happens to use.
 Peer classifyPeer(const std::string& addr)
 {
     Peer p;
@@ -182,9 +170,6 @@ Peer classifyPeer(const std::string& addr)
 
     if (host.find("gpcloudservice.com") == std::string::npos)
     {
-        // A hostname we cannot place. It is still a real peer and belongs in the picture — it just
-        // is not Prisma, and saying so is better than filing it under a fabric it has nothing to do
-        // with. `sc-fqdn-eval` and other half-finished entries land here too, correctly.
         p.kind = PeerKind::External;
         p.label = host;
         return p;
@@ -201,10 +186,6 @@ Peer classifyPeer(const std::string& addr)
         p.kind = sc ? PeerKind::ServiceConnection : PeerKind::RemoteNetwork;
         p.tenant = labels[i + 1];
 
-        // Everything left of the marker is where it lives. The last of those labels is the region
-        // for a Service Connection ("sherpain-hq.south-korea.sc.…"); a Remote Network folds region
-        // and SPN into one ("south-korea-aspen.rn.…"), so the whole label is the readable name and
-        // the region is only recoverable when a separate label carries it.
         if (i >= 2)
         {
             p.region = labels[i - 1];
@@ -221,7 +202,6 @@ Peer classifyPeer(const std::string& addr)
         return p;
     }
 
-    // Under gpcloudservice.com but not an sc/rn endpoint — a portal or gateway hostname, say.
     p.kind = PeerKind::External;
     p.label = host;
     return p;
@@ -239,8 +219,6 @@ json elementToJson(const ptree& node)
     {
         if (tag == "<xmlattr>")
         {
-            // `name` is the identity REST carries as "@name". The others an XML read can add (who
-            // changed a candidate value, and when) have no counterpart there.
             if (const auto name = child.get_optional<std::string>("name"))
                 out["@name"] = *name;
             continue;
@@ -249,7 +227,6 @@ json elementToJson(const ptree& node)
             continue;
 
         json value = elementToJson(child);
-        // REST lists these two even when there is only one.
         if (tag == "entry" || tag == "member")
             out[tag].push_back(std::move(value));
         else if (!out.contains(tag))
@@ -294,7 +271,6 @@ std::string resourcePath(const json& endpoint)
     for (const auto& [suffix, resource] : kResources)
     {
         const std::string tail = suffix;
-        // The container itself, or every entry in it.
         for (const std::string& end : {tail, tail + "/entry"})
             if (xpath.size() >= end.size() && xpath.compare(xpath.size() - end.size(), end.size(), end) == 0)
                 return resource;
@@ -318,8 +294,6 @@ json fromConfigXml(const std::string& body)
     if (doc.get<std::string>("response.<xmlattr>.status", "") != "success")
         return json::object();
 
-    // An xpath that ends at the container answers <result><ethernet><entry/>…, one that ends at the
-    // entries answers <result><entry/>…. A container repeats when the xpath spans several vsys.
     json entries = json::array();
     if (const auto result = doc.get_child_optional("response.result"))
         for (const auto& [tag, child] : *result)
@@ -401,8 +375,6 @@ std::string str(const json& o, const char* key)
 
 namespace
 {
-
-// The address out of a {"ip":{"ipv4":"…"}} or {"ip":"…"} node — PAN-OS uses both.
 std::string ipOf(const json& node)
 {
     if (!node.is_object())
@@ -414,7 +386,6 @@ std::string ipOf(const json& node)
     return {};
 }
 
-// The {interface, ip} pair that PAN-OS hangs off local-address, portal-config and gateways alike.
 void readLocalAddress(const json& node, std::string& iface, std::string& ip)
 {
     if (!node.is_object())
@@ -498,7 +469,6 @@ std::vector<IkeGateway> readIkeGateways(const json& doc)
         if (e.contains("local-address"))
             readLocalAddress(e["local-address"], g.interfaceName, g.localIp);
 
-        // The peer is an address or an FQDN, under its own key either way.
         if (e.contains("peer-address") && e["peer-address"].is_object())
         {
             const json& pa = e["peer-address"];
@@ -532,9 +502,6 @@ std::vector<GpPortal> readGpPortals(const json& doc)
         if (e.contains("portal-config") && e["portal-config"].contains("local-address"))
             readLocalAddress(e["portal-config"]["local-address"], p.interfaceName, p.localIp);
 
-        // The gateway list a client is handed. Nested three deep because a portal serves several
-        // client configurations and each one names its own gateways; flattened to the union, since
-        // the question the picture answers is "which gateways does this portal send users to".
         if (e.contains("client-config") && e["client-config"].is_object() &&
             e["client-config"].contains("configs"))
         {
@@ -561,8 +528,6 @@ std::vector<GpPortal> readGpPortals(const json& doc)
                             label += " @ " + addr;
                         if (label.empty())
                             continue;
-                        // The same gateway is normally listed by every client configuration; the
-                        // union is what is wanted, not one entry per mention.
                         if (std::find(p.gateways.begin(), p.gateways.end(), label) == p.gateways.end())
                             p.gateways.push_back(label);
                     }
@@ -591,8 +556,6 @@ std::vector<GpGateway> readGpGateways(const json& doc)
         const std::string tm = str(e, "tunnel-mode");
         g.tunnelMode = (tm == "yes" || tm == "true");
 
-        // The client IP pools, which are the only part of a gateway that shows up as routing on the
-        // LAN side — worth carrying because "where do VPN users appear from" is a real question.
         g.tunnelInterface = str(e, "remote-user-tunnel");
         if (e.contains("remote-user-tunnel-configs"))
         {

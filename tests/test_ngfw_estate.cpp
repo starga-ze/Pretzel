@@ -1,6 +1,3 @@
-// topologyd: the firewall's operational answers (NgfwOps), and what holds across several firewalls
-// (NgfwEstate).
-
 #include "service/topology/NgfwEstate.h"
 #include "service/topology/NgfwModel.h"
 #include "service/topology/NgfwOps.h"
@@ -46,8 +43,6 @@ json estate(json devices, json links, json tenants = json::array())
 
 }
 
-// ── Which command an endpoint runs ────────────────────────────────────────────────────────────
-
 TEST(Op, IsReadFromTheCommandHoweverItsEmptyElementsAreWritten)
 {
     EXPECT_EQ(opOf(op("<show><system><info/></system></show>")), Op::System);
@@ -64,8 +59,6 @@ TEST(Op, IgnoresOtherCommandsAndConfigurationReads)
     EXPECT_EQ(opOf({{"path", "/restapi/v10.2/Network/Zones"}}), Op::None);
     EXPECT_EQ(opOf({{"path", "/api/"}, {"params", {{{"name", "xpath"}, {"value", "/config"}}}}}), Op::None);
 }
-
-// ── What the answers say ──────────────────────────────────────────────────────────────────────
 
 TEST(ReadOp, NothingIsReadFromARefusedCutOrForeignBody)
 {
@@ -189,8 +182,6 @@ TEST(ReadOp, InterfacesLeaveOutWhatCarriesNoTraffic)
     EXPECT_EQ(r["list"][0]["name"], "loopback.1");
 }
 
-// A bare interface someone configured is a port like any other: here the firewall's only loopback is
-// "loopback" itself, in zone Trust, and dropping it put a GlobalProtect gateway on it in no zone.
 TEST(ReadOp, InterfacesKeepABareInterfaceThatWasConfigured)
 {
     const json r = readOp(Op::Interfaces, ok(
@@ -266,8 +257,6 @@ TEST(CutBody, KeepsEveryCompleteEntry)
     EXPECT_EQ(wholeEntries(""), "");
 }
 
-// ── Across firewalls ──────────────────────────────────────────────────────────────────────────
-
 TEST(Peers, AnAddressOnAnotherFirewallIsThatFirewall)
 {
     json m = estate({firewall("a", "10.0.0.1", "203.0.113.1/28"), firewall("b", "10.0.0.2", "203.0.113.2/28")},
@@ -278,7 +267,7 @@ TEST(Peers, AnAddressOnAnotherFirewallIsThatFirewall)
     EXPECT_EQ(l[0]["kind"], "managed");
     EXPECT_EQ(l[0]["peer_device"], "b");
     EXPECT_EQ(l[0]["label"], "fw-b");
-    EXPECT_EQ(l[1]["kind"], "external");   // its own address is not another firewall
+    EXPECT_EQ(l[1]["kind"], "external");
     EXPECT_EQ(l[2]["kind"], "external");
 }
 
@@ -339,7 +328,6 @@ TEST(Pairs, TwoReportsOfOneTunnelAreOneTunnel)
     EXPECT_EQ(m["ngfw"]["links"][2]["kind"], "external");
 }
 
-// a (public) and b (behind a NAT, so a knows it as 198.51.100.5).
 TEST(Pairs, ANatIsSeenThroughByTunnelSubnetOrByIdentity)
 {
     json a = firewall("a", "", "203.0.113.1/28"), b = firewall("b", "", "172.31.13.5/29");
@@ -348,7 +336,7 @@ TEST(Pairs, ANatIsSeenThroughByTunnelSubnetOrByIdentity)
 
     json unknown = estate({a, b}, links);
     const json alone = pairsOf(unknown);
-    ASSERT_EQ(alone.size(), 1u);   // b dials a, and which of a's tunnels answers is not known
+    ASSERT_EQ(alone.size(), 1u);
     EXPECT_EQ(alone[0]["a"]["device"], "b");
     EXPECT_EQ(alone[0]["b"]["interface"], "ethernet1/1");
     EXPECT_EQ(alone[0]["b"]["tunnel"], "");
@@ -394,7 +382,7 @@ TEST(HaPair, MembersPointAtEachOtherByManagementAddress)
     pairHa(d);
     EXPECT_EQ(d[0]["ha"]["peer_device"], "b");
     EXPECT_EQ(d[1]["ha"]["peer_device"], "a");
-    EXPECT_FALSE(d[2]["ha"].contains("peer_device"));   // its peer is not registered here
+    EXPECT_FALSE(d[2]["ha"].contains("peer_device"));
 }
 
 TEST(Shape, FollowsTheFanOut)
@@ -409,6 +397,30 @@ TEST(Shape, FollowsTheFanOut)
                                          link("b", "service_connection", "y", "t")})), "sase_hub");
     EXPECT_EQ(shape({a, b}, json::array({link("a", "service_connection", "x", "t"),
                                          link("a", "remote_network", "y", "u")})), "ngfw_hub");
+}
+
+TEST(Fit, SecurityRulesGoBeforeAnythingDrawn)
+{
+    json devices = json::array();
+    for (int i = 0; i < 4; ++i)
+    {
+        json d = {{"oid", std::to_string(i)},
+                  {"interfaces", {{"total", 3}, {"list", json::array({{{"name", "ethernet1/1"}}, {{"name", "ethernet1/2"}}, {{"name", "ethernet1/3"}}})}}},
+                  {"security", {{"total", 1500}, {"list", json::array()}}}};
+        for (int k = 0; k < 1500; ++k)
+            d["security"]["list"].push_back({{"name", "rule-" + std::to_string(k)}, {"comment", std::string(200, 'x')}});
+        devices.push_back(std::move(d));
+    }
+    json m = estate(std::move(devices), json::array());
+    ASSERT_GT(m.dump().size(), 1000000u);
+    fitWithin(m, 1000000);
+    EXPECT_LE(m.dump().size(), 1000000u);
+    const json& d0 = m["ngfw"]["devices"][0];
+    EXPECT_EQ(d0["security"]["cut"], true);
+    EXPECT_EQ(d0["security"]["total"], 1500);
+    EXPECT_LT(d0["security"]["list"].size(), 1500u);
+    EXPECT_EQ(d0["interfaces"]["list"].size(), 3u);
+    EXPECT_FALSE(d0["interfaces"].contains("cut"));
 }
 
 TEST(Fit, ShortensListsButKeepsEveryFirewallAndItsTotals)

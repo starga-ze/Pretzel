@@ -1,12 +1,3 @@
-/* ============================================================
-   topology.css — Insight › Site Infrastructure
-   ------------------------------------------------------------
-   A deliberately different surface from the rest of the admin UI: the estate is drawn on a dark
-   canvas, the way an operations wall is, so the live flows read at a glance and the light
-   configuration pages stay clearly "where you change things" rather than "where you watch".
-   The canvas borrows the sidebar's ink (#1a1d27 family) so the two dark regions belong together.
-   ============================================================ */
-
 .topo-page {
   display: flex;
   flex-direction: column;
@@ -14,7 +5,6 @@
   min-height: 0;
 }
 
-/* ── Control strip ──────────────────────────────────────────────────────────── */
 .topo-bar {
   display: flex;
   align-items: center;
@@ -40,7 +30,6 @@
   padding: 4px 8px; max-width: 220px;
 }
 
-/* Region chips — the estate is read one region at a time as often as it is read whole. */
 .topo-chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .topo-chip {
   font: inherit; font-size: 10.5px; font-weight: 600; color: var(--text-muted);
@@ -70,11 +59,8 @@
 
 .topo-stamp { font-size: 10px; color: var(--text-muted); white-space: nowrap; }
 .topo-stamp b { color: var(--text); font-weight: 600; }
-/* The trailing stamp now carries only a failed refresh, so it is empty most of the time. A flex item
-   with no text still spends a gap, which reads as crooked padding at the end of the bar. */
 .topo-stamp:empty { display: none; }
 
-/* ── Canvas ─────────────────────────────────────────────────────────────────── */
 .topo-canvas {
   position: relative;
   border-radius: 12px;
@@ -88,38 +74,31 @@
   min-height: 460px;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.04);
 
-  /* Every colour the drawing uses, in one place. */
   --tc-ink:      #e8ecf7;
   --tc-dim:      #8b93ab;
   --tc-faint:    #5a6379;
   --tc-line:     rgba(255,255,255,.10);
   --tc-card:     rgba(255,255,255,.045);
   --tc-card-hi:  rgba(255,255,255,.085);
-  --tc-gw:       #38bdf8;   /* GlobalProtect gateway — mobile-user tunnels  */
-  --tc-swg:      #a78bfa;   /* explicit proxy / Prisma Access Browser       */
-  --tc-portal:   #fbbf24;   /* portal — control plane, not user traffic     */
+  --tc-gw:       #38bdf8;
+  --tc-swg:      #a78bfa;
+  --tc-portal:   #fbbf24;
   --tc-other:    #64748b;
   --tc-lb:       #22d3ee;
   --tc-ok:       #34d399;
   --tc-warn:     #fb923c;
   --tc-bad:      #f87171;
-  --tc-pending:  #94a3b8;   /* dormant, not broken — see the hatch below */
-  --tc-rn:        #f472b6;   /* branch IPsec — its own lane, like GP and the proxy */
-  --tc-sc:        #2dd4bf;   /* Service Connection — the site's trunk into the fabric */
-  /* The other way in. Green like the Service Connection, because the pair answers one question —
-   how does the fabric reach the private estate — but a spring green rather than a teal, so which of
-   the two a card is stays readable at a glance and in the link that leaves it. */
+  --tc-pending:  #94a3b8;
+  --tc-rn:        #f472b6;
+  --tc-sc:        #2dd4bf;
   --tc-ztna:      #4ade80;
-  --tc-bg:        #12151f;   /* the canvas itself, for text sitting ON a coloured chip */
+  --tc-bg:        #12151f;
   --tc-chain:     #c084fc;
   --tc-zone:      linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,.02));
   --tc-zone-flat: rgba(255,255,255,.025);
   --tc-well:      rgba(0,0,0,.16);
 }
 
-/* The canvas follows the app theme like every other surface. It keeps its own token set rather than
-   reusing the page tokens, because a diagram needs hues chosen for lines and dots on the given
-   backdrop — the dark set is tuned for glow, the light set for contrast on paper-white. */
 :root[data-theme="light"] .topo-canvas {
   border-color: var(--border);
   background:
@@ -153,74 +132,32 @@
   --tc-well:      rgba(255,255,255,.72);
 }
 
-/* Lines need a touch more weight on a light backdrop to read at the same strength. */
 :root[data-theme="light"] .topo-link.kind-mu,
 :root[data-theme="light"] .topo-link.kind-swg,
 :root[data-theme="light"] .topo-link.kind-egress { opacity: .7; }
 :root[data-theme="light"] .topo-link.kind-internal { opacity: .5; }
-/* The light theme's softer lines are more specific than "dimmed", so dimming says so again here: a
-   filter that fades the other sessions has to fade them in both themes. */
 :root[data-theme="light"] .topo-link.is-dimmed,
 :root[data-theme="light"] .topo-dot.is-dimmed { opacity: .08; }
 
-/* The stage fills the deck rather than shrink-wrapping its content. Every card in it is sized by
-   what it holds, so a tenant with one region used to leave half the frame empty and a tenant with
-   six used to push the whole picture off the bottom — the drawing changed size with the estate.
-   Filling the frame fixes the outer geometry; the regions list absorbs the difference by scrolling
-   inside its own frame, so the hand-offs and the private stack under them never move. */
 .topo-stage {
   position: relative;
   min-width: 980px;
-  /* At least the deck's height, not exactly it. Pinning it to exactly 100% does make .topo-plane-b
-     the scroller — but then the regions scroll INSIDE a frame whose neighbours stay put, and every
-     wire crossing that frame has one end moving and the other still. The links are geometry over
-     live DOM and they follow, so nothing breaks; it just draws a tangle. Growing the stage and
-     letting the whole deck scroll keeps every card in one coordinate space, which is what keeps the
-     lines readable. */
   min-height: 100%;
   display: flex;
   flex-direction: column;
-  /* No reserve for the deck control any more: it stands below the canvas rather than over the last
-     card, so this is just the frame's own breathing room. */
   padding: 8px 16px 14px;
 }
 
-/* Wires run OVER the cards, not behind them: half of every link would otherwise disappear under a
-   zone card, and the packet crossing a node is exactly the moment worth seeing. Opacity keeps the
-   labels underneath readable. */
 .topo-links { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
-/* The two outer columns are one width, written once. They were 186px and 232px — sized to their
-   contents, which is how a drawing ends up asymmetric about its own centre for no reason a viewer
-   can see. Both are fixed and equal, so the middle column absorbs every change in the frame's width
-   and the sidebar opening or closing moves the picture without reshaping it. */
 .topo-cols  { position: relative; z-index: 1; display: grid;
   --topo-side: 212px;
   grid-template-columns: var(--topo-side) 1fr var(--topo-side);
   gap: 34px; align-items: stretch; align-content: stretch; grid-template-rows: minmax(0, 1fr);
   flex: 1 1 auto; min-height: 0; }
 
-/* 20px, not 12px. The seam between the Prisma Access band and the two cards under it is the most
-   meaningful boundary on the deck — one side is a service Palo Alto runs, the other is the
-   customer's own racks — and at 12px it was TIGHTER than the 18px of padding sitting unused
-   inside the band just above it. A page that separates its two halves less than it pads one of
-   them is telling the reader the wrong thing about which boundary matters.
-   `space-between` on top of that gap: the gap is the floor, and any room the column has over its
-   content is added to these two seams rather than pooling inside the band, where it had nothing
-   to do but look like a hole. */
 .topo-col { display: flex; flex-direction: column; gap: 20px; min-width: 0; min-height: 0;
   justify-content: space-between; }
 
-/* The middle column's slack belongs to Prisma Access, not to the seams.
-   It used to be spread with `justify-content: space-between`, which is the obvious reading of "the
-   column is taller than its content" and the wrong one here: the gaps are not neutral space, they
-   are where the hand-off wires run, and widening them by eighty pixels each pushed the customer's
-   own boxes — the NGFW and the private estate — to the bottom of the deck with two empty bands
-   above them. The slack now falls inside the Prisma Access band (see .topo-pa-zone), so the part
-   of the picture that scales with the estate is the part that grows, and the two private cards
-   keep the height their contents ask for. */
-
-
-/* ── Endpoint / destination cards (the two outer columns) ───────────────────── */
 .topo-end {
   background: var(--tc-card);
   border: 1px solid var(--tc-line);
@@ -237,22 +174,6 @@
 .topo-end-line b { color: var(--tc-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
 .topo-mini-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--topo-tone, var(--tc-gw)); flex: 0 0 auto; }
 
-/* ── The detail mark ──────────────────────────────────────────────────────────
-   One control, one corner, on every card that has a list behind it. Cards used to be clickable in
-   some places and inert in others with nothing to tell them apart, so the reader had to try; a mark
-   that always means the same thing is learned once and then read, not tested. Low-contrast at rest
-   so a dozen of them do not compete with the drawing, full strength on hover and on keyboard focus. */
-/* Only the outermost card of a group carries one: the data-plane frame rather than its regions and
-   their lanes, the NGFW card rather than each firewall row. A mark on a card inside a card asks the
-   reader to work out which level of the drawing is the clickable one, and the answer was "both",
-   which is worse than either. Fewer of them also means each can be drawn to be seen — at a fifth
-   opacity on a busy canvas it read as an artefact rather than a control. */
-/* ── The deck's two controls, drawn from one rule ─────────────────────────────
-   The detail mark and the data-plane's regions toggle sit on the same line at the top of the same
-   card, and they are the same kind of object: a small, quiet control on a card. One is square
-   because it holds a glyph and the other is label-width because it holds words — that is the ONLY
-   thing that should differ. Ground, border, radius, height, resting colour and hover behaviour are
-   shared here rather than restated in each, because restating them is how they drifted apart. */
 .topo-det, .topo-plane-more {
   height: 20px;
   border: 1px solid var(--tc-line); border-radius: 6px;
@@ -266,8 +187,6 @@
 }
 
 .topo-det {
-  /* The card's own padding — 7px 10px — so the mark lands exactly on the top-right corner of the
-     content box. A control placed at the end of the first row then aligns with it for free. */
   position: absolute; top: 7px; right: 10px; z-index: 3;
   font: inherit; cursor: pointer; flex: 0 0 auto;
   display: inline-grid; place-items: center;
@@ -282,18 +201,10 @@
   border-color: var(--topo-tone, var(--tc-gw));
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--topo-tone, var(--tc-gw)) 30%, transparent);
 }
-/* A card the pointer is already on brings its mark forward without being aimed at. */
 .topo-end:hover > .topo-det, .topo-half:hover > .topo-det, .topo-plane:hover > .topo-det,
 .topo-ctl:hover > .topo-det { color: var(--tc-ink); }
 
-/* Cards that hold one need to be its containing block. */
 .topo-end, .topo-half, .topo-plane, .topo-ctl { position: relative; }
-
-/* Nothing special: the control strip's mark floats in its corner exactly as the data-plane frame's
-   does, off the same rule and the same offsets. */
-/* The frame's header is a full-width toggle button, so the mark cannot sit inside it — it floats
-   over the corner and the header stops short of it. That reserve lives in .topo-plane-h's own rule,
-   below: set here it was overwritten by that rule's `padding: 0` and the summary ran under the mark. */
 
 .topo-tag {
   display: inline-flex; align-items: center; gap: 5px;
@@ -305,11 +216,6 @@
 }
 .topo-tag.pending { --topo-tone: var(--tc-pending); }
 
-/* The dest column is one card in a full-height lane, so the address list is shown whole rather than
-   folded behind a "+N more" in a card that had the room for it. No scroller of its own: the deck
-   scrolls the drawing, and a nested `overflow-y: auto` here swallowed the wheel — pointer over the
-   address list, page frozen — for the sake of an overflow it almost never has. It takes the card's
-   slack and, for a tenant with more addresses than that, grows the card and scrolls with the deck. */
 .topo-col-dest .topo-end { display: flex; flex-direction: column; min-height: 0; }
 .topo-col-dest .topo-end-body { flex: 1 1 auto; min-height: 0; }
 .topo-ips {
@@ -320,30 +226,25 @@
   font-family: var(--font-mono); font-size: 9.5px; color: var(--tc-dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-/* Which region the address egresses from — read alongside the address, not instead of it. */
 .topo-ip em { font-family: var(--font-ui); font-style: normal; font-size: 8.5px; color: var(--tc-faint); }
 
-/* ── Zone lane (the middle column) ──────────────────────────────────────────── */
 .topo-zone {
   border: 1px solid var(--tc-line);
   border-radius: 12px;
   background: var(--tc-zone);
-  padding: 6px 9px 8px 13px;   /* extra left: the channel incoming links cross */
+  padding: 6px 9px 8px 13px;
   transition: border-color var(--tr), opacity var(--tr), box-shadow var(--tr);
 }
 .topo-zone.is-global { background: var(--tc-zone-flat); }
 .topo-zone.is-dimmed { opacity: .28; filter: saturate(.4); }
 
 .topo-zone-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-/* A region sits inside the Data Plane card, so it reads under that card's own 10.5px title rather
-   than over it — it was the largest text on the deck while naming the smallest thing on it. */
 .topo-zone-nm { font-size: 10px; font-weight: 700; color: var(--tc-ink); letter-spacing: -.01em; }
 .topo-zone-counts { margin-left: auto; display: flex; align-items: center; gap: 10px; }
 .topo-count { display: inline-flex; align-items: center; gap: 4px; font-size: 9.5px; color: var(--tc-dim); }
 .topo-count b { color: var(--tc-ink); font-weight: 700; font-variant-numeric: tabular-nums; }
 .topo-count .topo-mini-dot { --topo-tone: var(--tc-gw); }
 
-/* Scale delta since the previous poll — the whole point of watching a cloud fabric. */
 .topo-delta { font-size: 9.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; }
 .topo-delta.up   { color: var(--tc-ok);   background: color-mix(in srgb, var(--tc-ok) 16%, transparent); }
 .topo-delta.down { color: var(--tc-warn); background: color-mix(in srgb, var(--tc-warn) 16%, transparent); }
@@ -356,42 +257,20 @@
 
 .topo-zone-body { display: flex; flex-direction: column; gap: 8px; margin-top: 5px; }
 
-/* ── Service group: load balancer → nodes ───────────────────────────────────── */
-/* The name column fits the longest label the vocabulary has — "RN-SPN · Remote Network" — because
-   a wrapped one costs the row a whole line and reads as two different things stacked. */
 .topo-svc {
   --topo-tone: var(--tc-other);
   display: grid; grid-template-columns: 152px 116px 1fr; gap: 10px; align-items: center;
   border: 1px solid var(--tc-line); border-left: 2px solid var(--topo-tone);
   border-radius: 9px; padding: 5px 8px;
   background: var(--tc-well);
-  /* Every lane stands as tall as a lane carrying traffic — one NLB card and one node card, which is
-     what a populated row is. A tenant that has not bought a service is the common case and it made
-     the drawing shorter than the same tenant will be tomorrow; sizing the frame to the estate means
-     the page fits until the day it matters. The rows are also the three same-sized slots the region
-     is offering, which is what makes "this one is empty" read at a glance. */
   min-height: 64px;
-  /* A fixed slot, and deliberately NOT a flex item that grows. Letting the lanes absorb the
-     frame's spare room made a lane's height mean something it must not mean: collapsed, one
-     region had the whole frame to itself and its lanes stood tall; expanded, six regions split
-     the same frame and the same lanes shrank — so "view all regions" appeared to resize the
-     fabric. A GlobalProtect lane is the same object either way, so it is the same height either
-     way, and what grows instead is the frame around it (.topo-plane-b). */
   flex: 0 0 auto;
 }
 .topo-svc.tone-gw     { --topo-tone: var(--tc-gw); }
 .topo-svc.tone-swg    { --topo-tone: var(--tc-swg); }
 .topo-svc.tone-portal { --topo-tone: var(--tc-portal); }
 .topo-svc.tone-rn     { --topo-tone: var(--tc-rn); }
-/* The remote-network lane keeps the grid — three columns, same widths, so its name and its card line
-   up with the lanes above it — and simply leaves the middle column empty: there is no load balancer in
-   front of an RN-SPN. Its slot label is set like every other lane's, because a lane that coloured its
-   own labels read as a different kind of row rather than as the same row carrying something else. */
 
-/* A lane the tenant does not run. The same hatch the endpoint cards use for "nothing flows here",
-   so the eye learns the treatment once and reads it the same wherever it appears — dormant, not
-   broken. It keeps its lane's tone at low strength: the row is still recognisably the GlobalProtect
-   or the Explicit Proxy row, which is the point of drawing it at all. */
 .topo-svc.is-absent {
   grid-template-columns: 152px auto 1fr;
   border-style: dashed;
@@ -405,12 +284,7 @@
 .topo-svc.is-absent .topo-svc-nm { color: color-mix(in srgb, var(--tc-pending) 45%, var(--tc-ink)); }
 .topo-svc.is-absent .topo-slot { align-self: center; gap: 4px; }
 
-/* Top-left, not centred. The row is now a fixed height whatever it holds, so a centred name floated
-   in the middle of its own lane and drifted relative to the name above it. Anchored to the top, the
-   three names line up as a column and the slots beside them stay centred on their cards. */
 .topo-svc-h { min-width: 0; align-self: start; padding-top: 1px; }
-/* An unrecognised serviceType can still be longer than the column; it clips rather than wraps, and
-   the row's own title carries the whole string. */
 .topo-svc-nm {
   font-size: 10px; font-weight: 700; color: var(--tc-ink); line-height: 1.25;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -423,7 +297,6 @@
 }
 .topo-nodes { display: flex; flex-wrap: wrap; gap: 4px; }
 
-/* A node card is one address the tenant answered with. */
 .topo-node {
   font: inherit; text-align: left; cursor: pointer;
   display: flex; flex-direction: column; gap: 1px;
@@ -440,19 +313,15 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .topo-node.is-lb { --topo-tone: var(--tc-lb); border-style: solid; }
-/* Only an explicit `network_load_balancer_active: false` is drawn as idle. An absent flag is not a
-   negative answer, so it keeps the ordinary treatment. */
 .topo-node.is-standby { opacity: .62; border-style: dashed; }
 .topo-node.is-aux { --topo-tone: var(--tc-other); }
 
-/* Scale-out: a node that was not in the previous snapshot announces itself once. */
 .topo-node.is-new { animation: topoNodeIn .9s ease both, topoNodeGlow 2.4s ease-out 2; }
 @keyframes topoNodeIn   { from { opacity: 0; transform: scale(.86); } to { opacity: 1; transform: none; } }
 @keyframes topoNodeGlow {
   0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--tc-ok) 60%, transparent); }
   100% { box-shadow: 0 0 0 12px transparent; }
 }
-/* Scale-in: the slot the departed node left, shown for one cycle so it is not just gone. */
 .topo-node.is-gone {
   border-style: dashed; opacity: .4; color: var(--tc-faint);
   --topo-tone: var(--tc-warn); text-decoration: line-through;
@@ -460,7 +329,6 @@
 
 .topo-empty-slot { font-size: 8.5px; color: var(--tc-faint); font-style: italic; }
 
-/* ── Flow lines ─────────────────────────────────────────────────────────────── */
 .topo-link { fill: none; stroke-linecap: round; }
 .topo-link.kind-mu       { stroke: var(--tc-gw);    stroke-width: 1.6; opacity: .55; }
 .topo-link.kind-swg      { stroke: var(--tc-swg);   stroke-width: 1.6; opacity: .55; }
@@ -469,7 +337,6 @@
 .topo-link.kind-sc       { stroke: var(--tc-sc);     stroke-width: 1.8; opacity: .6; }
 .topo-link.kind-internal { stroke: var(--tc-lb);    stroke-width: 1.1; opacity: .38; }
 .topo-link.kind-egress   { stroke: var(--tc-ok);    stroke-width: 1.6; opacity: .5; }
-/* The L4→L7 hop a full-tunnel browser session takes inside the fabric. */
 .topo-link.kind-chain    { stroke: var(--tc-chain); stroke-width: 1.5; opacity: .65; stroke-dasharray: 7 3; }
 .topo-link.kind-peer     { stroke: var(--tc-swg);    stroke-width: 1.6; opacity: .55; }
 .topo-link.kind-down     { stroke: var(--tc-bad);    stroke-width: 1.5; opacity: .75; stroke-dasharray: 3 5; }
@@ -477,9 +344,6 @@
 
 .topo-link.is-dimmed     { opacity: .08; }
 
-/* The moving packet. Size and hue say which lane it belongs to; the motion says the path is live.
-   Its position comes from a motion path set per dot in JS: the animation only drives how far along
-   it is, which is what lets a link be re-routed under a packet without interrupting it. */
 .topo-dot {
   r: 2.5;
   offset-rotate: 0deg;
@@ -504,17 +368,13 @@
   fill: var(--tc-faint);
 }
 
-/* Motion off: the picture must still be readable (and reviewable) without animation. */
 .topo-canvas.no-flow .topo-links .topo-dot { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .topo-links .topo-dot { display: none; }
   .topo-node.is-new { animation: none; }
 }
 
-/* ── Detail drawer ──────────────────────────────────────────────────────────── */
 .topo-drawer {
-  /* The panel stands outside the canvas, where the drawing's own colours are declared. Without
-     these, every dot and tag in it had no colour at all. */
   --tc-ink: var(--text); --tc-dim: var(--text-muted); --tc-faint: var(--text-muted);
   --tc-line: var(--border); --tc-well: var(--surface-2); --tc-bg: var(--surface);
   --tc-ok: var(--green); --tc-warn: var(--orange); --tc-bad: var(--red);
@@ -536,9 +396,6 @@
 }
 .topo-drawer-b { padding: 14px 16px; overflow-y: auto; }
 
-/* The list shape every detail panel is built from: a role, a name, a value, and how long ago —
-   whichever of the four the row actually has. One rhythm across a dozen panels is what keeps the
-   drawer readable when the thing behind each card is a different kind of list. */
 .topo-dl { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 2px; }
 .topo-dl-r {
   display: flex; align-items: center; gap: 7px;
@@ -569,26 +426,18 @@
   background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px;
 }
 
-/* ── States ─────────────────────────────────────────────────────────────────── */
 .topo-msg {
   display: grid; place-items: center; min-height: 320px; text-align: center;
   color: var(--tc-dim); font-size: 13px; padding: 40px;
 }
 .topo-msg b { display: block; color: var(--tc-ink); font-size: 15px; margin-bottom: 6px; }
 .topo-msg a { color: var(--accent); }
-/* The scope prompt fills the deck rather than sitting in a 320px box, so it lands in the same place
-   and at the same size as Insight ▸ API Collection's — the two ask the same question. */
 .topo-msg.is-full { height: 100%; min-height: 460px; }
 
-/* The gap is not only air: the connector's link runs down the channel between the middle column and
-   the dest column, so it cannot narrow past the room that line needs to be seen in. */
 @media (max-width: 1180px) {
   .topo-cols { --topo-side: 186px; gap: 26px; }
 }
 
-/* ── Endpoint lanes, notes, firewalls ─────────────────────────────────────────
-   The endpoint card lists its egress lanes as rows, because each row is where a link physically
-   leaves: the drawing then shows a choice made on the device, not one pipe splitting in the cloud. */
 .topo-lane {
   display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--tc-dim);
   border: 1px solid var(--tc-line); border-radius: 7px; padding: 3px 7px;
@@ -597,39 +446,21 @@
 .topo-lane-nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topo-lane b { color: var(--tc-ink); font-weight: 700; font-variant-numeric: tabular-nums; }
 
-/* More branches than the card names. It is a row so the list does not end on a ragged edge, and it
-   carries no dot and no link: nothing behind it is drawn. */
 .topo-lane.is-more {
   border-style: dashed; color: var(--tc-faint); font-size: 9px; justify-content: center;
 }
 
 .topo-note { font-size: 8.5px; line-height: 1.4; color: var(--tc-faint); }
 
-/* A card's whole body, for the four cards that describe things a tenant has several of: one line of
-   figures. No pills — the card already has a border and a title, so a box around each number was a
-   third frame around a single digit. The figure takes the card's own colour and carries the weight;
-   the word after it names what was counted and stays out of the way. The line's height does not
-   depend on how much of the estate is configured, which is the point of counting rather than
-   listing. Separators are drawn, not typed, so a wrapped line never starts with a stray dot. */
-/* Names rather than numbers, for the card whose things are asked for by name. The chip takes the
-   card's colour in its border and its ground; the text stays white, because on a coloured card the
-   colour is already saying which card this is and a tinted name only makes it harder to read. */
 .topo-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
 .topo-chip {
   display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
   border: 1px solid var(--tc-line); border-radius: 999px; padding: 2px 8px;
   background: var(--tc-well); color: var(--tc-ink); font-size: 9px;
-  line-height: 1.5;   /* one line box for every part, so centring is exact rather than eyeballed */
+  line-height: 1.5;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .topo-chip-nm { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* The second half of the same identity — a region, an address — read straight on from the name. No
-   rule between them: they are one answer said in two parts, and a divider made them look like two
-   columns of a table that had lost its header. */
-/* No variants. A monospace one existed for the address on the firewall chip, and that single class
-   was the whole difference between two chips that were supposed to be the same object — different
-   family, 8.5px against 9px, and its own tracking. Whatever the second half happens to be — a
-   location, a region, an address — it is set exactly one way. */
 .topo-chip-z { color: var(--tc-dim); }
 .topo-chip b { font-weight: 700; font-variant-numeric: tabular-nums; }
 .topo-chip.is-more { color: var(--tc-dim); font-weight: 700; background: none; border-style: dashed; }
@@ -651,8 +482,6 @@
 .topo-stat.is-health b { color: var(--tc-ink); }
 .topo-stat.is-health .topo-dot { width: 5px; height: 5px; border-radius: 50%; flex: 0 0 auto; }
 
-
-/* ── Endpoint rows, control-plane strip, private split ───────────────────────── */
 .topo-lane-l {
   font-size: 7.5px; font-weight: 800; letter-spacing: .06em; color: var(--tc-faint);
   border: 1px solid var(--tc-line); border-radius: 4px; padding: 0 4px; flex: 0 0 auto;
@@ -660,77 +489,22 @@
 
 .topo-svc-sub { font-size: 8.5px; color: var(--tc-dim); margin-top: 1px; }
 
-/* Portals and the auth cache: present, findable, and visibly not part of the traffic path. The
-   frame and its heading match .topo-plane exactly — same radius, same padding, and the label set in
-   from the edge by the width the data-plane chevron occupies, so the two titles start on the same x.
-   Only the colour differs, which is the one thing that should: this band carries no user traffic. */
 .topo-ctl { --topo-tone: var(--tc-portal); }
-/* Portal yellow, mixed the same way the plane's title mixes its own tone — each band titled in the
-   colour of what it holds. Grey read as smaller than the blue beside it even at the same 8px. */
-/* Titled like a card, because that is what these bands are. Small caps at wide tracking read as a
-   section rule from a different system than the cards inside them; the same 10px/700 the hand-off
-   cards use makes every heading on the deck one family. */
 
-
-/* ── Inside Prisma Access ─────────────────────────────────────────────────────
-   Four cards on this deck are the service someone else runs: the two control bands and the two
-   hand-offs out of the fabric. The rest — the firewall, the applications behind it, the users at
-   the edge — are the customer's own estate and stay neutral. Giving only the four a border and a
-   wash in their own colour is what makes that boundary a thing you can see rather than a thing you
-   have to know, and each colour is the one that lane's link is already drawn in.
-
-   Written as ID rules on purpose: .topo-half.is-pending sets its own border colour for the hatch,
-   and a class here would lose to it — a not-yet-configured hand-off should still read as the hand-off
-   it is. The hatch itself is a background-image, so a background-COLOR underneath it survives. */
 #dst-sc   { --topo-tone: var(--tc-sc); }
 #dst-ztna { --topo-tone: var(--tc-ztna); }
-/* White inside. The frame and the wash already say which card this is — tinting the words as well
-   made a name harder to read for no information anyone was missing. */
 #dst-sc .topo-stat, #dst-ztna .topo-stat,
 #dst-sc .topo-stat b, #dst-ztna .topo-stat b { color: var(--tc-ink); }
 
-/* ══════════════════════════════════════════════════════════════════════════════
-   THE PRISMA ACCESS BAND
-   A named ground under the four cards that are somebody else's service, ending where the customer's
-   own racks begin. The deck's most-asked question is "whose kit is this", and the four cards were
-   answering it in colour alone — which works only once the colours have been learned. A ground with
-   a name on it answers it on first sight, and it costs the drawing nothing: no extra frame competing
-   with the cards inside it, no second border, no box.
-
-   Deliberately restrained. It is a backdrop, not a panel: a hairline at the lowest contrast that
-   still resolves in both themes, a wash that fades out downward so the eye is carried toward the
-   boundary rather than stopped at it, and a label set small and widely tracked so it reads as a
-   region marker rather than as another card title. Everything louder than this competes with the
-   thing it is supposed to be behind.
-   ══════════════════════════════════════════════════════════════════════════════ */
 .topo-pa-zone {
   position: relative;
-  /* Wider than the column's own gap, and for a reason the column's gaps do not have: two links come
-     down out of the regions frame and land on the hand-offs, so this is a gap with traffic running
-     through it. At 12px the curves grazed both card edges and read as touching them. The band's
-     11px padding already puts more than this between it and the cards below, so widening here also
-     brings the two distances closer together rather than further apart. */
   display: flex; flex-direction: column; gap: 16px;
-  /* Top pads for the label; the rest is the band's own inset from the cards it holds. The foot is
-     tighter than the sides on purpose: the Data Plane card already carries 7px of its own below
-     the hand-offs, so an equal 11px here stacked into 18px of nothing under the last row — more
-     space than separated the whole band from the NGFW beneath it. */
   padding: 24px 11px 7px;
   border-radius: 17px;
   border: 1px solid color-mix(in srgb, var(--tc-gw) 15%, transparent);
-  /* An even ground, with a small lift at the top-left ON TOP of it rather than instead of it. The
-     first version faded to nothing by the foot of the band, which meant the two cards that matter
-     most down there — the hand-offs — sat outside the colour that was supposed to be claiming them.
-     A band that stops colouring halfway is not a band. */
   background:
     radial-gradient(120% 50% at 0% 0%, color-mix(in srgb, var(--tc-gw) 6%, transparent), transparent 70%),
     color-mix(in srgb, var(--tc-gw) 6%, transparent);
-  /* Content height. The band held the column's slack for one revision, pooled under the Data
-     Plane card, and a band with a hand's width of empty wash at the foot reads as something
-     failing to load rather than as room. The slack goes to the column's two seams instead —
-     see .topo-col — which is the one place on this deck where more space means more of what it
-     already means. The cards below are the customer's own racks and stay as tall as what they
-     hold, either way. */
   flex: 0 1 auto; min-height: 0;
 }
 
@@ -741,40 +515,14 @@
   pointer-events: none; user-select: none;
 }
 
-/* The two ways into the private estate, side by side because a tenant may run either or both.
-   What tells them apart is what leaves them: see the sideways path in geometry(), which is how the
-   connector's link says it never touches the firewall the Service Connection lands on. */
 .topo-priv-split { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
-/* The egress half of the data plane: the two ways out of the fabric into the customer's own estate.
-   Inside the frame because they carry user traffic like every lane above them, separated by a
-   hairline because they are the other end of the flow rather than another region. */
 .topo-plane-f { margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--tc-line); }
 
-/* All three columns end on the same line, because a column that stops short reads as content missing
-   rather than as content that fit. In the outer columns the cards are the SAME height — `1 1 0`, not
-   `1 1 auto`. With `auto` they shared the leftover equally but started from their own content, so
-   Mobile Users with three lanes in it stood a head taller than Remote Users with a tag in it, and
-   two endpoint cards of different heights read as two different kinds of thing. From a zero basis
-   they split the column evenly and a stub reads as a slot waiting to be filled. */
 .topo-col-edge > *,
 .topo-col-dest > * { flex: 1 1 0; min-height: 0; }
 
 
-
-/* ══════════════════════════════════════════════════════════════════════════════
-   INSIDE PRISMA ACCESS — one box, one heading, four cards
-   Control Plane, Data Plane, Service Connection and ZTNA Connector are the service someone else
-   runs, and on this deck they must read as one system. "Similar" is not a system: the previous
-   version set their padding, radius, title and subtitle from six classes across four blocks, two of
-   them declared twice with the later declaration quietly winning — which is how three cards meant to
-   be identical came out three pixels apart. So there is now exactly one rule for the box and one for
-   the heading, and all four use the same markup. Service Connection is the reference; these are its
-   numbers.
-
-   Each card supplies only `--topo-tone` and the frame and wash are derived from it. The tone never
-   touches the words: on a coloured card the colour has already said which card this is.
-   ══════════════════════════════════════════════════════════════════════════════ */
 .topo-pa {
   position: relative;
   border: 1px dashed color-mix(in srgb, var(--topo-tone, var(--tc-line)) 42%, var(--tc-line));
@@ -783,12 +531,9 @@
   background-color: color-mix(in srgb, var(--topo-tone, transparent) 8%, var(--tc-card));
   color: var(--tc-ink);
 }
-/* Icon, title, subtitle — one block, one set of numbers, every card on the deck. The endpoint cards
-   had their own copy of it at 11.5px/9px with a 24px icon while the four bands ran at 10px/8.5px with
-   none, which is two heading systems on one drawing. These are the numbers both now use. */
 .topo-hd {
   display: flex; align-items: center; gap: 8px; min-width: 0;
-  padding-right: 24px;   /* the 20px mark in the corner, plus air */
+  padding-right: 24px;
 }
 .topo-hd-ic {
   width: 21px; height: 21px; flex: 0 0 auto; border-radius: 6px;
@@ -810,102 +555,42 @@
   display: block; font-size: 8.5px; font-weight: 400; line-height: 1.3;
   color: var(--tc-dim); margin-top: 1px;
 }
-/* Whatever the card's body turns out to be — chips, counts, a tag, or the regions themselves — it
-   begins the same distance under the subtitle. */
 .topo-chips, .topo-stats, .topo-plane-b, .topo-end-body,
 .topo-half .topo-tag { margin-top: 5px; }
 .topo-half .topo-tag { align-self: flex-start; }
 
-/* The three single-row cards end on the same line. The grid already makes the two hand-offs equal to
-   each other; this makes the control band equal to both. The data-plane frame is deliberately not in
-   the list — it holds the regions and grows with them. */
 .topo-ctl, #dst-sc, #dst-ztna { min-height: 62px; }
 
-/* ── The four Prisma Access cards, headed from one place ──────────────────────
-   Control Plane, Data Plane, Service Connection and ZTNA Connector are one system, and a system is
-   only legible if its parts are set identically — not similarly. Every metric that decides where a
-   title and its subtitle land is written once here, after each card's own rules, so none of the four
-   can drift from the other three: the same box padding, the same title size and leading, the same
-   subtitle size and offset, and the same distance from the subtitle down to whatever the card's body
-   turns out to be (chips, counts, or a tag). */
 .topo-chips, .topo-stats, .topo-plane-b, .topo-end-body, .topo-half .topo-tag { margin-top: 5px; }
 
-/* Three of them are single-row cards standing side by side or one above the other, and a row of
-   cards that ends on three different lines reads as three different kinds of thing. The grid already
-   makes the two hand-offs equal to each other; this makes the control band equal to both. The
-   data-plane frame is deliberately not in the list — it holds the regions and grows with them. */
 .topo-ctl, .topo-half#dst-sc, .topo-half#dst-ztna { min-height: 62px; }
 
-/* The private side of the picture is short on words and long on meaning — give it presence rather
-   than letting it shrink-wrap next to a tall stack of regions. */
-
-/* ── Data-plane frame ─────────────────────────────────────────────────────────
-   The counterpart of the control-plane strip: everything inside carries user traffic. Framing it
-   also gives the coarse links (RN in, Service Connection out) one thing to attach to, instead of a
-   line per region having to travel down across every card below it. */
 .topo-plane {
   --topo-tone: var(--tc-gw);
   display: flex; flex-direction: column; min-height: 0;
-  /* As tall as the regions it holds, and no taller. It used to take the band's spare room, and
-     the room landed between the last region and .topo-plane-f — which draws a hairline across
-     the top of the hand-offs. That hairline is a separator: it means "the regions end here and
-     the egress begins". Floated off the regions with empty space on both sides it stopped
-     separating anything and just read as the card being torn in half. */
   flex: 0 1 auto;
 }
-/* Collapsed it shows one region instead of six, but it is still the part of the band that grows:
-   the room has to end up somewhere, and a taller Data Plane is the honest place for it — the band
-   exists to hold the regions. Were this `0 0 auto` the band would simply pad itself, which is the
-   same empty space one level further in. */
-/* The header band is as tall as the detail mark that floats over its right end, so the mark sits
-   inside the band instead of hanging into the first region below it. */
-/* The shared heading block on the left, the regions control at the end of the same line. No padding
-   of its own: the heading block carries the reserve for the detail mark, exactly as it does on the
-   other three cards, so all four titles start and end at the same place. */
 .topo-plane-h {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%;
   background: none; border: 0; padding: 0; cursor: pointer; font: inherit; text-align: left;
 }
-/* On this card the reserve belongs to the row — the regions control is what would otherwise end up
-   under the mark — and the control is aligned to the top of the row so its top edge is the mark's.
-   Both are 20px tall and both start at the content box's top, which is what makes them a pair. */
 .topo-plane-h { padding-right: 24px; align-items: flex-start; }
 .topo-plane-h .topo-hd { padding-right: 0; }
-/* It says what pressing it does, which is the only thing a control has to say. Counting the regions
-   here was the frame explaining itself twice — the region cards are right below it and the detail
-   panel has the census. Exactly the detail mark's height, and aligned to the same line, so the two
-   controls at the top of this card read as a pair rather than as two near-misses. */
 .topo-plane-more {
   display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
   padding: 0 9px; font-size: 9px; font-weight: 700;
 }
-/* Inherits the control's colour rather than carrying its own: the glyph and the words are one
-   control, and a faint sign next to a dim label read as two states of the same thing. */
 .topo-more-x { font-size: 12px; font-weight: 700; line-height: 1; color: inherit; }
 .topo-plane-h:hover .topo-plane-more {
   color: var(--tc-ink); border-color: color-mix(in srgb, var(--tc-gw) 45%, var(--tc-line));
 }
 .topo-plane.is-closed { padding-bottom: 7px; }
-/* Not a scroller. The deck scrolls the whole drawing in one coordinate space — that is what keeps
-   the wires readable — so this frame grows with its regions and lets the wheel through. It was an
-   `overflow-y: auto` box with `overscroll-behavior: contain`, and that combination is a trap: with
-   nothing of its own left to scroll it still swallowed the wheel rather than chaining to the deck,
-   so the pointer resting anywhere over the regions meant the page simply would not move. */
 .topo-plane-b {
   display: flex; flex-direction: column; gap: 6px; margin-top: 5px;
-  /* Content height. Growing it is what pushed the hand-off footer away from the regions it is
-     supposed to sit under — see .topo-plane. */
   flex: 0 1 auto; min-height: 0;
 }
-/* A region is as tall as the lanes it holds, in every state. The spare room stays in the frame,
-   below the regions and above the hand-off footer — which is the one place in this picture where
-   empty space is honest: it is the room the regions this frame is not currently showing would
-   occupy, and opening them fills it. Handing that room to the regions instead made the lanes
-   change size with the toggle; handing it to the gaps outside pushed the private cards down the
-   deck. Inside the frame it belongs to the thing it is about. */
 .topo-plane-b > * { flex: 0 0 auto; min-height: 0; }
 
-/* The regions the collapsed frame is not showing. Clicking it is the same as opening the frame. */
 .topo-more {
   font: inherit; cursor: pointer; width: 100%; margin-top: 5px;
   border: 1px dashed var(--tc-line); border-radius: 8px; padding: 4px 8px;
@@ -915,11 +600,6 @@
 }
 .topo-more:hover { color: var(--tc-ink); border-color: color-mix(in srgb, var(--tc-gw) 45%, var(--tc-line)); }
 
-/* ── "Nothing is flowing here" ────────────────────────────────────────────────
-   Colour alone could not carry this: a dim grey line reads as background on the dark canvas and as
-   a hairline on the light one. A hatch does read, identically in both themes, and it says dormant
-   rather than broken — which a red or amber treatment would not. Every lane that carries no traffic
-   yet gets the same hatch, so the eye learns it once. */
 .topo-end.is-pending,
 .topo-half.is-pending {
   background-image: repeating-linear-gradient(-45deg,
@@ -936,7 +616,6 @@
   border-style: dashed;
 }
 
-/* The same idea one level down: an allocated address that is not carrying traffic. */
 .topo-node.is-standby {
   opacity: 1;
   background-image: repeating-linear-gradient(-45deg,
@@ -946,15 +625,6 @@
   color: color-mix(in srgb, var(--tc-warn) 40%, var(--tc-ink));
 }
 
-
-/* ══════════════════════════════════════════════════════════════════════════════
-   TWO DECKS, ONE TOPOLOGY
-   The SASE fabric and the on-premise estate are not two pages — they are the same picture, one
-   floor apart. So both are laid out at all times, stacked, and the viewport slides between them
-   while the outgoing deck softens and the incoming one settles: the estate appears to reshape
-   rather than to be replaced. Height travels with the transform, which is what stops the page
-   below from jumping while the slide is in flight.
-══════════════════════════════════════════════════════════════════════════════ */
 .topo-viewport {
   position: relative;
   overflow: hidden;
@@ -967,8 +637,6 @@
   transition: transform .55s cubic-bezier(.4, 0, .2, 1);
   will-change: transform;
 }
-/* One viewport per deck, and each scrolls its own content. This is what keeps the frame — and the
-   controls pinned to it — a fixed target no matter how tall a deck's contents grow. */
 .topo-deck {
   flex: 0 0 100%;
   height: 100%;
@@ -986,18 +654,7 @@
   pointer-events: auto;
 }
 
-/* The move between them, named for where it goes and arrowed the way the screen will travel. It
-   used to be pinned inside the canvas, which meant it floated over whichever cards happened to be
-   scrolled under it — a control standing ON the drawing rather than beside it, and the taller the
-   data plane grew the more of the picture it covered. It is a way OUT of this deck, so it now sits
-   after the deck ends, in normal flow at the foot of the page. */
 .topo-deck-bar { display: flex; justify-content: center; flex: 0 0 auto; }
-/* Page tokens, not canvas tokens. Every --tc-* variable is declared ON .topo-canvas, so it exists
-   only for elements inside it — and this button now stands below the canvas, in normal flow. There
-   its background and border were color-mix() over undefined variables, which is an invalid value:
-   the background fell back to transparent and the border to currentColor. On the light theme that
-   still read as a button; on the dark one it was an outline on a dark ground and all but gone.
-   Everything here is drawn from the app's own tokens, which are defined for both themes. */
 .topo-deck-btn {
   display: inline-flex; align-items: center; gap: 7px;
   font: inherit; font-size: 10.5px; font-weight: 700; letter-spacing: .01em;
@@ -1019,19 +676,9 @@
 .topo-deck-btn svg { color: var(--accent); }
 .topo-deck-btn svg { width: 13px; height: 13px; flex: 0 0 auto; }
 
-/* ── Deck 2: on-premise infrastructure ───────────────────────────────────────
-   The estate: a card per firewall. One firewall: what comes in, the box and its ports, where it goes. */
-/* The fabric deck needs its 980px to keep its lanes side by side. This one does not: its columns
-   stack on a narrow screen, and inheriting that floor would force a horizontal scrollbar under a
-   layout that had already adapted. */
-/* The fill-the-frame behaviour above belongs to the fabric deck, whose height problem it solves.
-   This deck is a grid of however many firewalls the site has and was already content-sized, so it
-   opts back out rather than inheriting a stretch it has nothing to stretch. */
 .topo-stage-ngfw { position: relative; min-width: 0; padding-bottom: 16px;
   display: block; min-height: 0; }
 
-/* Both decks are headed the same way — a name and a one-line census — so moving between them feels
-   like changing floors in one building rather than opening a different page. */
 .topo-deck-h {
   position: relative; z-index: 1;
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;
@@ -1050,13 +697,9 @@
 .topo-search:focus { outline: none; border-color: var(--accent); }
 .topo-deck-h .topo-toggle { font: inherit; font-size: 10.5px; font-weight: 600; }
 
-/* ── The estate ──────────────────────────────────────────────────────────────
-   A card per firewall with the facts it is known by, and nothing drawn between them. Both views use
-   the fabric deck's cards at the fabric deck's size. */
 .topo-stage-ngfw {
   display: flex; flex-direction: column; min-height: 100%; box-sizing: border-box; overflow: clip; container-type: inline-size;
 }
-/* In the middle of the frame both ways, until there is more than the frame holds. */
 .nf-body { position: relative; z-index: 1; flex: 1 0 auto; display: flex; flex-direction: column; justify-content: center; }
 .nf-body .mono { font-family: var(--font-mono); }
 .nf-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
@@ -1083,14 +726,9 @@
 .nf-none { font-size: 11px; line-height: 1.5; color: var(--tc-dim); margin-top: 8px; }
 .nf-none a { color: var(--accent); }
 
-/* ── One firewall ────────────────────────────────────────────────────────────
-   The fabric deck's columns, band, lanes and nodes. It fills the deck up to the height its lanes look
-   right at (--nf-tall, from how many there are) and stands at the top, like the fabric does. */
 .nf-body > .nf-flow { flex: 1 1 auto; max-height: var(--nf-tall); margin-bottom: auto; }
-/* Their own heights first, since a list of tunnels is taller than a card with one figure; the room
-   that is left is shared, so the columns still end on one line. */
 .nf-flow > .topo-col > * { flex: 1 1 auto; min-height: auto; }
-.nf-flow #nf-net { flex: 1 1 auto; }   /* the only card on its side: it stands the full height, as the fabric deck's do */
+.nf-flow #nf-net { flex: 1 1 auto; }
 .nf-flow .topo-plane { flex: 1 0 auto; }
 .nf-flow .topo-lane { box-sizing: border-box; width: 100%; }
 .nf-flow button.topo-lane, .nf-flow button.topo-chip { font-family: inherit; text-align: left; cursor: pointer; }
@@ -1102,16 +740,7 @@
 .nf-bad, .nf-bad b { color: var(--tc-bad); }
 .nf-issues { display: inline-flex; flex-wrap: wrap; gap: 2px 12px; font-size: 11px; }
 
-/* One pipeline for every user, in the order PAN-OS handles a packet: the ports it comes in by stand on
-   the frame's left edge and the ones it leaves by on its right, like the ports on the front of the box;
-   between them the three lookups, as gates the packet goes through. */
 .nf-flow .topo-plane-b { flex: 1 0 auto; display: flex; flex-direction: column; }
-/* The firewall gets the width: the cards either side only say who is there. */
-/* Same outer columns and gutters as the fabric deck (.topo-cols), so flipping between the two decks keeps the cards where the eye left them. */
-/* Two or more regions fill the frame: the height a tall window adds opens up the space between
-   each region's service rows, and the rows keep their own height. A single region does not stretch
-   (three rows a hand's width apart read as something missing): the band keeps its content height at
-   the top of the column, the hand-offs right under the region, and the rest stays as background. */
 .topo-cols:not(.nf-flow) > .topo-col:not(.topo-col-edge):not(.topo-col-dest) { justify-content: flex-start; }
 .topo-cols:not(.nf-flow) .topo-col:has(.topo-plane-b > .topo-zone:nth-child(2)) .topo-pa-zone,
 .topo-cols:not(.nf-flow) .topo-plane:has(.topo-plane-b > .topo-zone:nth-child(2)),
@@ -1149,7 +778,6 @@
 .nf-stage-t em { font-size: 8.5px; font-style: normal; color: var(--tc-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .nf-col { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; padding: 14px 0; min-width: 0; }
-/* A zone on a rail: the ports in it, under the name the security policy is written against. */
 .nf-zone {
   box-sizing: border-box; width: 100%; max-width: 164px; display: flex; flex-direction: column; gap: 6px;
   padding: 16px 6px 6px; position: relative; border-radius: 8px;
@@ -1174,7 +802,6 @@
 .nf-pipe .topo-node.is-off { opacity: .18; }
 .nf-pipe .nf-zone .topo-node { max-width: none; }
 
-/* A port: a jack set into the frame's edge, its solid side the side of the box it is on. */
 .nf-port { border-radius: 4px; }
 .nf-port.is-in  { border-left: 4px solid var(--topo-tone); border-top-left-radius: 2px; border-bottom-left-radius: 2px; }
 .nf-port.is-out { border-right: 4px solid var(--topo-tone); border-top-right-radius: 2px; border-bottom-right-radius: 2px; text-align: right; }
@@ -1182,7 +809,6 @@
 .nf-port.is-out.nf-gate .nf-ic { grid-column: 2; grid-row: 1 / span 2; }
 .nf-port.is-out.nf-gate .topo-node-ip, .nf-port.is-out.nf-gate .topo-node-sub { grid-column: 1; }
 
-/* A lookup: an icon that says what it decides, then what it decided. */
 .nf-gate { display: grid; grid-template-columns: 15px minmax(0, 1fr); column-gap: 7px; align-items: center; border-radius: 999px; padding-left: 9px; }
 .nf-gate.is-policy { border-width: 1.5px; }
 .nf-gate.is-policy .topo-node-ip { font-family: inherit; font-weight: 700; font-size: 9.5px; letter-spacing: 0; }
@@ -1199,8 +825,6 @@
 .topo-links .topo-dot.kind-partial { fill: var(--tc-warn); }
 .topo-links .topo-link.is-dimmed, .topo-links .topo-dot.is-dimmed { opacity: .08; }
 
-/* ── The zone view ───────────────────────────────────────────────────────────
-   Inside zones on the left rail, outside zones on the right, a gate per zone pair between them. */
 .nf-zv {
   flex: 1 0 auto; display: grid; grid-template-rows: 1fr;
   grid-template-columns: minmax(170px, 0.9fr) minmax(240px, 1.2fr) minmax(170px, 0.9fr);
@@ -1249,8 +873,6 @@
 .nf-nat.is-none { font-family: inherit; color: var(--tc-dim); background: none; border-style: dashed; border-color: var(--tc-line); }
 .topo-link.kind-attach { stroke: var(--tc-dim); stroke-width: 1.2; opacity: .35; }
 
-/* An interface on a rail: one line — icon, name, state. Its coloured edge is the side the cable
-   leaves the box by, so the rails read as the two faces of one firewall. */
 .nf-if {
   font: inherit; cursor: pointer; box-sizing: border-box; width: 100%; min-width: 0;
   display: grid; grid-template-columns: 16px minmax(0, 1fr) 7px; grid-template-rows: auto auto; align-items: center;
@@ -1271,15 +893,16 @@
 .nf-if.is-right .nf-if-st { grid-column: 1; grid-row: 1; }
 .nf-if .nf-if-ic { grid-row: 1 / span 2; }
 .nf-if-info {
-  grid-column: 2; grid-row: 2; min-width: 0; font-size: 8.5px; color: var(--tc-dim);
-  font-family: var(--font-mono); letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  grid-column: 2; grid-row: 2; min-width: 0; font-size: 8.5px; font-weight: 400; line-height: 1.3; color: var(--tc-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.nf-if-info .mono, .nf-if-nm .mono { font-family: var(--font-mono); letter-spacing: -.02em; }
 .nf-if.is-down .nf-if-info { color: var(--tc-bad); }
 .nf-if:hover { border-color: color-mix(in srgb, var(--topo-tone) 65%, var(--tc-line)); transform: translateY(-1px); }
 .nf-if:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .nf-if-ic { width: 15px; height: 15px; fill: none; stroke: var(--topo-tone); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.nf-if-nm { min-width: 0; font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.nf-if-nm em { font-style: normal; color: var(--tc-dim); }
+.nf-if-nm { min-width: 0; font-size: 10.5px; font-weight: 700; line-height: 1.2; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nf-if-nm em { font-style: normal; font-weight: 500; color: var(--tc-dim); }
 .nf-if-st { width: 7px; height: 7px; border-radius: 50%; background: var(--tc-ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--tc-ok) 22%, transparent); }
 .nf-if.is-down .nf-if-st { background: var(--tc-bad); box-shadow: 0 0 0 2px color-mix(in srgb, var(--tc-bad) 25%, transparent); }
 .nf-if.is-standby { border-style: dashed; }
@@ -1288,16 +911,12 @@
 #nf-dp .nf-if.is-off { opacity: .2; }
 .nf-rail .nf-zone { gap: 8px; padding-top: 18px; }
 
-/* A group with no zone: said in the warning colour, since a policy cannot be written for it. */
 .nf-zone.is-none { border-color: color-mix(in srgb, var(--tc-warn) 45%, transparent); }
 .nf-zone-h.is-none { color: var(--tc-warn); cursor: help; pointer-events: auto; }
 
-/* ── Moving between the two ──────────────────────────────────────────────────*/
 .nf-ghost { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
 .nf-box, .nf-card { z-index: 1; }
 
-/* ── Drawer additions ────────────────────────────────────────────────────────
-   The peer column the tunnel table could never fill before the IKE gateways were collected. */
 .topo-peer { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .topo-peer-k {
   font-size: 7px; font-weight: 800; letter-spacing: .05em;
@@ -1314,7 +933,6 @@
 .topo-rl.role-edge { color: var(--tc-portal); border-color: var(--tc-portal); }
 .topo-rl.role-lan { color: var(--tc-ok); border-color: var(--tc-ok); }
 
-/* Arriving on the deck, the estate resolves in rather than appearing all at once. */
 .topo-deck.is-entering .nf-card {
   animation: topoFwIn .4s cubic-bezier(.34, 1.1, .5, 1) both;
 }
@@ -1324,24 +942,17 @@
   .topo-deck.is-entering .nf-card { animation: none; }
 }
 
-/* By the width of the deck rather than of the window: the sidebar takes its share of that. The room
-   comes out of the gaps first. */
 @container (max-width: 1180px) {
   .nf-flow { --topo-side: 186px; gap: 26px; }
   .nf-pipe { column-gap: 16px; }
   .nf-stage-t em { display: none; }
 }
 
-/* Below this the columns stop being columns, and a line has nothing left to cross. */
 @container (max-width: 880px) {
   .nf-flow { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; gap: 12px; }
   .nf-body > .nf-flow { max-height: none; }
   #ngfwLinks { display: none; }
 }
-
-/* ── ZTNA lane ───────────────────────────────────────────────────────────────
-   Connectors listed as their own endpoints. They are not attached to a firewall in the drawing
-   because they are not attached to one in reality — they dial out to the fabric themselves. */
 
 .topo-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tc-dim); flex: 0 0 auto; }
 .topo-dot.ok  { background: var(--tc-ok); }
@@ -1349,7 +960,6 @@
 .topo-dot.warn { background: var(--tc-warn); }
 .topo-dot.off { background: transparent; border: 1.5px solid var(--tc-faint); }
 
-/* ── Drawer tables (interfaces, tunnels) ─────────────────────────────────── */
 .topo-dsec {
   display: flex; align-items: baseline; gap: 8px;
   font-size: 12px; font-weight: 700; color: var(--text); margin: 18px 0 6px;
@@ -1376,17 +986,7 @@
 }
 .topo-none-block a { color: var(--accent); }
 
-/* ── Composing ───────────────────────────────────────────────────────────────
-   Shown while topologyd builds the picture, and only when there is nothing else to draw.
-
-   Laid out in normal flow with its own height rather than absolutely positioned: .topo-stage is
-   sized by its content, so `inset: 0` over an empty stage collapses to the padding and pins this to
-   the top. Its own min-height is what makes "centre of the deck" mean anything. */
 .topo-composing {
-  /* The deck's full height, so "centre" means the centre of what the operator is looking at. Not
-     wrapped in .topo-stage: that carries min-width: 980px and 8px/44px asymmetric padding for the
-     drawing's columns, which pushes this off-centre horizontally on a narrow window and 18px up on
-     every one. */
   height: 100%;
   display: flex; flex-direction: column;
   align-items: center; justify-content: center;
@@ -1394,7 +994,7 @@
 }
 
 .topo-ring-wrap { position: relative; width: 128px; height: 128px; }
-.topo-ring { width: 100%; height: 100%; transform: rotate(-90deg); }   /* 0% starts at 12 o'clock */
+.topo-ring { width: 100%; height: 100%; transform: rotate(-90deg); }
 .topo-ring .tr-track { fill: none; stroke: var(--tc-line); stroke-width: 6; }
 .topo-ring .tr-fill {
   fill: none; stroke: var(--tc-gw); stroke-width: 6; stroke-linecap: round;
@@ -1408,8 +1008,6 @@
 }
 .topo-ring-pct small { font-size: 12px; font-weight: 600; color: var(--tc-dim); margin-left: 1px; }
 
-/* A slow sweep behind the ring, so the indicator still reads as alive at the moments the percentage
-   is not visibly moving. */
 .topo-ring-wrap::after {
   content: ''; position: absolute; inset: -6px; border-radius: 50%;
   border: 1px solid transparent; border-top-color: var(--tc-gw); opacity: .35;
@@ -1428,15 +1026,11 @@
 
 
 
-
-/* ── Rules view ────────────────────────────────────────────────────────────────
-   Opened from a gate: the firewall's rulebases in their order, what this zone pair meets lit and
-   the rest faded. Built on the app's .modal, so it is the same dialog as everywhere else. */
 .nfr-overlay { --nfr-hit: #f59e0b; }
 .modal.nfr { width: min(1560px, 97vw); max-width: 97vw; max-height: 88vh; }
 .nfr-h { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .nfr-ic { width: 16px; height: 16px; align-self: center; fill: none; stroke: var(--nfr-hit); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.nfr-zones { font-size: 15px; font-weight: 800; }
+.nfr-zones { font-size: 14.5px; font-weight: 800; }
 .nfr-zones i { font-style: normal; color: var(--nfr-hit); margin: 0 4px; }
 .nfr-fw { font-size: 12px; color: var(--text-muted); }
 .nfr-tabs { display: flex; gap: 4px; padding: 10px 20px 0; border-bottom: 1px solid var(--border); }
@@ -1450,9 +1044,7 @@
   background: color-mix(in srgb, var(--nfr-hit) 16%, transparent); color: var(--nfr-hit); }
 .nfr-tab em.is-none { background: var(--surface-2); color: var(--text-muted); }
 .nfr-body { padding: 0; overflow-x: hidden; }
-/* Fixed layout: the columns share the dialog's width and long values wrap inside them, so the
-   table never runs past its right edge. Only the rule list scrolls, and only downwards. */
-.nfr-t { width: 100%; border-collapse: collapse; font-size: 11.5px; table-layout: fixed; }
+.nfr-t { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
 .nfr-t td, .nfr-t th { overflow-wrap: anywhere; }
 .nfr-t th {
   position: sticky; top: 0; z-index: 1; background: var(--surface); text-align: left; font-size: 10px; font-weight: 700;
@@ -1465,17 +1057,30 @@
 .nfr-t tr.is-hit td { background: color-mix(in srgb, var(--nfr-hit) 7%, transparent); }
 .nfr-t tr.is-hit td:first-child { box-shadow: inset 3px 0 0 var(--nfr-hit); }
 .nfr-t tr.is-applied td { background: color-mix(in srgb, var(--nfr-hit) 15%, transparent); }
-.nfr-t .mono { font-family: var(--mono, ui-monospace, monospace); font-size: 11px; }
-.nfr-any { color: var(--text-muted); font-style: italic; }
-.nfr-more { color: var(--text-muted); font-size: 10.5px; }
-.nfr-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 9.5px; font-weight: 700;
+.nfr-t .mono { font-family: var(--font-mono); font-size: 11.5px; font-weight: 400; }
+.nfr-t .mono b, .nfr-t b.mono { font-weight: 500; }
+.nfr-t td b { font-weight: 600; }
+.nfr-any { color: var(--text-muted); }
+.nfr-more { color: var(--text-muted); font-size: 11px; }
+.nfr-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
   background: var(--surface-2); color: var(--text-muted); vertical-align: 1px; }
 .nfr-tag.is-applied { background: var(--nfr-hit); color: #1a1205; }
 .nfr-tag.is-off { color: var(--red, #ef4444); }
-.nfr-act { font-weight: 700; text-transform: lowercase; }
+.nfr-act { font-weight: 600; text-transform: lowercase; }
 .nfr-act.is-allow { color: var(--green, #22c55e); }
 .nfr-act.is-deny { color: var(--red, #ef4444); }
-.nfr-x { font-size: 9.5px; font-weight: 800; letter-spacing: .04em; color: var(--text-muted); }
-.nfr-empty { padding: 28px 20px; font-size: 12.5px; color: var(--text-muted); line-height: 1.7; }
+.nfr-act.is-off { color: var(--text-muted); }
+.nfr-x { font-size: 10.5px; font-weight: 600; color: var(--text-muted); }
+.nfr-empty { padding: 28px 20px; font-size: 12px; color: var(--text-muted); line-height: 1.7; }
 .nfr-empty a { color: var(--orange, #f97316); }
-.nfr-cut { padding: 10px 20px; font-size: 11px; color: var(--text-muted); }
+.nfr-cut { padding: 10px 20px; font-size: 12px; color: var(--text-muted); }
+.nfr-cut.is-warn { color: var(--warning, #d97706); background: color-mix(in srgb, var(--warning, #d97706) 8%, transparent); border-bottom: 1px solid var(--border-color); }
+
+.nfr-routes tr.is-hit { background: none; box-shadow: none; }
+.nfr-proto { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+  background: color-mix(in srgb, currentColor 12%, transparent); }
+.nfr-proto.is-connected { color: var(--text-muted); }
+.nfr-proto.is-static { color: #3b82f6; }
+.nfr-proto.is-bgp { color: #a855f7; }
+.nfr-proto.is-ospf { color: #14b8a6; }
+.nfr-proto.is-rip, .nfr-proto.is-other { color: #f59e0b; }

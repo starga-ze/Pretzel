@@ -30,38 +30,45 @@ bool HttpListener::open()
     m_acceptor.open(m_endpoint.protocol(), ec);
     if (ec)
     {
-        LOG_ERROR("acceptor open failed (error={})", ec.message());
+        LOG_ERROR("HTTP listener open failed; web endpoint unavailable (port={}, error={})", m_endpoint.port(),
+                  ec.message());
         return false;
     }
 
     m_acceptor.set_option(boost::asio::socket_base::reuse_address(true), ec);
     if (ec)
     {
-        LOG_ERROR("reuse_address failed (error={})", ec.message());
+        LOG_ERROR("HTTP listener SO_REUSEADDR failed; web endpoint unavailable (port={}, error={})", m_endpoint.port(),
+                  ec.message());
         return false;
     }
 
     m_acceptor.bind(m_endpoint, ec);
     if (ec)
     {
-        LOG_ERROR("bind failed (error={})", ec.message());
+        LOG_ERROR("HTTP listener bind failed; web endpoint unavailable — is the port already in use? (address={}, "
+                  "port={}, error={})",
+                  m_endpoint.address().to_string(), m_endpoint.port(), ec.message());
         return false;
     }
 
     m_acceptor.listen(boost::asio::socket_base::max_listen_connections, ec);
     if (ec)
     {
-        LOG_ERROR("listen failed (error={})", ec.message());
+        LOG_ERROR("HTTP listener listen() failed; web endpoint unavailable (port={}, error={})", m_endpoint.port(),
+                  ec.message());
         return false;
     }
 
     if (m_sslContext)
     {
-        LOG_INFO("HTTPS listener opened (address={}, port={})", m_endpoint.address().to_string(), m_endpoint.port());
+        LOG_INFO("HTTPS listener accepting connections (address={}, port={})", m_endpoint.address().to_string(),
+                 m_endpoint.port());
     }
     else
     {
-        LOG_INFO("HTTP listener opened (address={}, port={})", m_endpoint.address().to_string(), m_endpoint.port());
+        LOG_INFO("HTTP listener accepting connections (address={}, port={}, tls=off)", m_endpoint.address().to_string(),
+                 m_endpoint.port());
     }
 
     return true;
@@ -93,7 +100,7 @@ void HttpListener::onAccept(boost::system::error_code ec, tcp::socket socket)
     }
     else
     {
-        LOG_TRACE("accept failed (error={})", ec.message());
+        LOG_DEBUG("HTTP accept failed; continuing to accept (error={})", ec.message());
     }
 
     doAccept();

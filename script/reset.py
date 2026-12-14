@@ -37,31 +37,25 @@ from script.utils import (
 
 TARGET = "pretzel.target"
 
-# The pretzel-owned tables, dropped with CASCADE so any dependent objects go too.
-# Everything the daemons create must be listed here, or a "clean" reset silently keeps rows.
-# The trailing block is retired tables — harmless if absent, but listed so an upgraded install
-# is left as clean as a fresh one.
 PZ_TABLES = [
-    # live
     "running_config",
     "startup_config",
     "local_users",
-    "ngfw_device",        # device projection (ICMP-reached firewalls)
-    "sase_device",        # device projection (API-reached tenants) + sealed api-key + egress cache
+    "ngfw_device",
+    "sase_device",
     "api_credential_state",
-    "ai_provider_credential_state",  # the AI providers' sealed API keys
-    "api_collection",     # connector endpoint-poll samples
-    "system_log",         # tailed daemon logs
-    "system_log_offset",  # per-daemon tailer checkpoint
-    # retired
-    "devices",            # pre-split mixed device projection
-    "inventory",          # pre-rename device projection
-    "probe_devices",      # mixed ICMP status + discovered SNMP data
-    "snmp_devices",       # pre-rename (snmpd -> collectord)
-    "state_snapshot",     # heartbeat snapshot, written but never read
-    "admin_user",         # pre-rename local_users
-    "device_credentials", # abandoned credential store, never wired
-    "api_endpoint_state", # declared before it had a writer
+    "ai_provider_credential_state",
+    "api_collection",
+    "system_log",
+    "system_log_offset",
+    "devices",
+    "inventory",
+    "probe_devices",
+    "snmp_devices",
+    "state_snapshot",
+    "admin_user",
+    "device_credentials",
+    "api_endpoint_state",
 ]
 
 
@@ -106,21 +100,17 @@ def run():
         print("[*] Aborted — nothing changed.")
         return
 
-    # 1. Stop the fleet so no daemon holds a DB connection or reseeds mid-reset.
-    #    postgresql.service is NOT PartOf pretzel.target, so it stays up (by design).
     if subprocess.run(["systemctl", "is-active", "--quiet", TARGET],
                       check=False).returncode == 0:
         run_cmd(["systemctl", "stop", TARGET], msg=f"Stopping {TARGET}")
     else:
         print(f"[*] {TARGET} not running")
 
-    # 2. Ensure the cluster is reachable before we touch it.
     if not _ensure_pg_ready():
         print(f"[Error] {PG_SERVICE} not accepting connections at "
               f"{PG_DB_HOST}:{PG_DB_PORT}; cannot reset.")
         sys.exit(1)
 
-    # 3. Drop the pretzel-owned tables in one statement (CASCADE resolves any deps).
     drop_sql = "DROP TABLE IF EXISTS " + ", ".join(PZ_TABLES) + " CASCADE;"
     print(f"[*] Dropping tables: {', '.join(PZ_TABLES)}")
     if _psql(drop_sql) != 0:
@@ -128,8 +118,6 @@ def run():
         sys.exit(1)
     print("[*] Database reset complete.")
 
-    # 4. Optionally start the fleet, which triggers engined preflight -> ensureSchema
-    #    + seedStore (factory baseline). Otherwise the next `./pretzel start` does it.
     if "--start" in sys.argv[2:]:
         run_cmd(["systemctl", "start", TARGET], msg=f"Starting {TARGET}")
         subprocess.run(["systemctl", "status", TARGET, "-n", "0", "--no-pager"], check=False)

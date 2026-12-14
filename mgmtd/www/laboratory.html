@@ -5,11 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pretzel — Laboratory</title>
   <link rel="stylesheet" href="css/main.css" />
-  <!-- Pre-paint: stamp the theme (and the collapsed rail) on <html> before the first frame, so the
-       page never flashes the wrong palette on its way to the right one. -->
   <script>try{var t=localStorage.getItem('theme');if(t!=='dark'&&t!=='light')t=(window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';document.documentElement.setAttribute('data-theme',t);if(localStorage.getItem('sidebarCollapsed')==='true')document.documentElement.classList.add('sb-init-collapsed')}catch(e){}</script>
   <style>
-    /* ── Laboratory page (scoped) ── */
     .lab-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
@@ -42,7 +39,6 @@
     }
     .lab-input { min-width: 160px; }
 
-    /* Drop zone */
     .lab-dropzone {
       display: flex; flex-direction: column; align-items: center; justify-content: center;
       gap: 8px;
@@ -65,7 +61,6 @@
     .lab-dropzone-hint { font-size: 12px; }
     .lab-dropzone-sub  { font-size: 11px; opacity: .8; }
 
-    /* Uploaded file list */
     .lab-file-list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
     .lab-file {
       display: flex; align-items: center; gap: 12px;
@@ -89,7 +84,6 @@
 
     .lab-empty { padding: 18px 4px; color: var(--text-muted); font-size: 12.5px; }
 
-    /* Activity log — useful for observing up/download timing */
     .lab-log {
       margin-top: 14px;
       max-height: 240px; overflow-y: auto;
@@ -114,7 +108,6 @@
     .lab-log-tag { flex-shrink: 0; font-weight: 700; width: 68px; }
     .lab-log-msg { color: var(--text); word-break: break-word; }
 
-    /* Record preview (DOM vs canvas comparison) */
     .lab-preview { margin-top: 14px; }
     .lab-preview-dom {
       margin: 0; padding: 12px 14px;
@@ -128,7 +121,6 @@
       border: 1px solid var(--border); border-radius: 8px; background: #fff;
     }
 
-    /* External app launch (custom scheme) */
     .lab-launch-url {
       margin-top: 12px; padding: 9px 12px;
       border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2);
@@ -151,7 +143,6 @@
     }
     .lab-note code { font-size: 11px; }
 
-    /* Canvas-rendered confirm dialog (UI drawn on <canvas>, not DOM) */
     .lab-cdlg-overlay {
       position: fixed; inset: 0; z-index: 1000; display: none;
       align-items: center; justify-content: center; background: rgba(15,23,42,.45);
@@ -162,7 +153,7 @@
 </head>
 <body>
 <div class="app-shell" id="appShell">
-  <aside class="sidebar" id="sidebar"><!-- populated by core/nav.js --></aside>
+  <aside class="sidebar" id="sidebar"> </aside>
   <div class="sidebar-overlay" id="sidebarOverlay"></div>
   <div class="rail-toggle" id="railToggle">
     <button class="rail-toggle-btn" id="railToggleBtn" aria-label="Open sidebar">
@@ -188,7 +179,6 @@
 
       <div class="lab-grid">
 
-        <!-- ── Download ── -->
         <div class="section-card">
           <div class="section-header">
             <span class="section-title">File Download</span>
@@ -252,7 +242,6 @@
           </div>
         </div>
 
-        <!-- ── Upload ── -->
         <div class="section-card">
           <div class="section-header">
             <span class="section-title">File Upload</span>
@@ -277,7 +266,6 @@
 
       </div>
 
-      <!-- ── External application launch (custom URL scheme) ── -->
       <div class="section-card" style="margin-top:16px">
         <div class="section-header">
           <span class="section-title">External App Launch</span>
@@ -421,7 +409,6 @@
         </div>
       </div>
 
-      <!-- ── Activity log ── -->
       <div class="section-card" style="margin-top:16px">
         <div class="section-header">
           <span class="section-title">Activity Log</span>
@@ -436,10 +423,6 @@
   </div>
 </div>
 
-<!-- Core, in dependency order: the session guard runs first because a page that renders
-     before it knows the session is valid has already shown the previous person's data; utils
-     before nav because nav draws on it; topbar after nav because the console's shape is nav's
-     to define; boot last, because boot is the only file that runs anything. -->
 <script src="js/core/session.js"></script>
 <script src="js/core/utils.js"></script>
 <script src="js/core/nav.js"></script>

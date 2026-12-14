@@ -22,7 +22,7 @@ void HeartbeatService::handleEvent(MgmtdServiceManager& serviceManager, const He
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("received empty heartbeat request");
+            LOG_WARN("Heartbeat request dropped: event carries no message");
             return;
         }
 
@@ -37,14 +37,14 @@ void HeartbeatService::handleEvent(MgmtdServiceManager& serviceManager, const He
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("ReceiveHeartbeatResult has empty message");
+            LOG_WARN("Heartbeat result dropped: event carries no message");
             return;
         }
 
         const auto& payload = msg->getPayload();
         if (payload.empty())
         {
-            LOG_WARN("HeartbeatResult payload is empty");
+            LOG_WARN("Heartbeat result dropped: payload is empty; Monitor keeps the previous snapshot");
             return;
         }
 
@@ -52,13 +52,13 @@ void HeartbeatService::handleEvent(MgmtdServiceManager& serviceManager, const He
 
         m_hasData.store(true, std::memory_order_relaxed);
 
-        LOG_TRACE("updated heartbeat result (len={})", m_latestJson.size());
+        LOG_TRACE("Heartbeat result updated (bytes={})", m_latestJson.size());
 
         break;
     }
 
     default:
-        LOG_WARN("unhandled event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Heartbeat event dropped: unhandled type (type={})", static_cast<std::uint32_t>(event.type()));
         break;
     }
 }
@@ -76,14 +76,14 @@ void HeartbeatService::handleAction(MgmtdServiceManager& serviceManager, const H
 
         auto msg = std::make_unique<pz::ipc::IpcMessage>(std::move(header));
 
-        LOG_TRACE("Tx HeartbeatResponse (dst={})", pz::ipc::IpcProtocol::daemonToStr(action.dst()));
+        LOG_TRACE("Heartbeat response sent (dst={})", pz::ipc::IpcProtocol::daemonToStr(action.dst()));
 
         serviceManager.txRouter().handleIpcMessage(std::move(msg));
         break;
     }
 
     default:
-        LOG_WARN("unhandled action (type={})", static_cast<std::uint32_t>(action.type()));
+        LOG_WARN("Heartbeat action dropped: unhandled type (type={})", static_cast<std::uint32_t>(action.type()));
         break;
     }
 }

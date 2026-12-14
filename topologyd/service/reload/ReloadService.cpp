@@ -13,7 +13,7 @@ void ReloadService::handleEvent(TopologydServiceManager&, const ReloadEvent& eve
         return;
     }
 
-    LOG_INFO("config reload received — scheduling daemon restart");
+    LOG_INFO("Config apply received; restarting topologyd to load the new config");
     pz::core::Core::scheduleReload();
 }
 

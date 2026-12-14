@@ -30,10 +30,9 @@ void onEndpointResponse(std::shared_ptr<ConnectorTest> ctx, pz::http::ClientResp
     const std::uint32_t seqNo = ctx->seqNo;
     json& out = ctx->out;
 
-    // Recorded from this call, not only from a keygen: with a stored key this is the only exchange.
     if (!recordTlsStep(res, !ctx->target.fingerprint.empty(), out))
     {
-        LOG_WARN("endpoint test stopped at TLS (seq={}, error={})", seqNo, out.value("message", std::string()));
+        LOG_DEBUG("NGFW endpoint test stopped at TLS (seq={}, error={})", seqNo, out.value("message", std::string()));
         out["ok"] = false;
         return sendTestResponse(*ctx->sm, seqNo, out);
     }
@@ -41,24 +40,22 @@ void onEndpointResponse(std::shared_ptr<ConnectorTest> ctx, pz::http::ClientResp
     if (res.status == 0)
     {
         const std::string error = res.error.empty() ? "no response from the device" : res.error;
-        LOG_WARN("endpoint test got no response (seq={}, error={})", seqNo, error);
+        LOG_DEBUG("NGFW endpoint test got no response (seq={}, error={})", seqNo, error);
         out["steps"]["endpoint"] = stepJson(false, error);
         out["ok"] = false;
         out["message"] = error;
         return sendTestResponse(*ctx->sm, seqNo, out);
     }
 
-    // The body is returned so the operator can confirm the path produced what they meant to
-    // collect, not merely that it returned 200. Capped at the same size collection keeps, so what
-    // the test panel shows is what a poll would store.
     const bool truncated = res.body.size() > kMaxSampleBody;
     const bool rejected = (res.status == 200) && xmlRejected(res.body);
     const bool ok = (res.status == 200) && !rejected;
 
     if (ok)
-        LOG_INFO("endpoint test result (seq={}, status={}, bytes={})", seqNo, res.status, res.body.size());
+        LOG_DEBUG("NGFW endpoint test passed (seq={}, status={}, bytes={})", seqNo, res.status, res.body.size());
     else
-        LOG_WARN("endpoint test result (seq={}, status={}, bytes={})", seqNo, res.status, res.body.size());
+        LOG_DEBUG("NGFW endpoint test failed (seq={}, status={}, bytes={}, rejected_by_device={})", seqNo, res.status,
+                  res.body.size(), rejected);
 
     out["steps"]["endpoint"] =
         stepJson(ok, "HTTP " + std::to_string(res.status) +
@@ -86,7 +83,6 @@ void callEndpoint(const std::shared_ptr<ConnectorTest>& ctx, const std::string& 
     const std::string apiType = input.value("subtype", input.value("api_type", std::string("rest")));
     const std::string endpoint = input.value("endpoint", std::string());
 
-    // Path + operator-supplied parameters, percent-encoded here so the operator can type raw values.
     std::string path = endpoint;
     for (const auto& p : input.value("params", json::array()))
     {
@@ -101,10 +97,8 @@ void callEndpoint(const std::shared_ptr<ConnectorTest>& ctx, const std::string& 
 
     call.target = path;
 
-    // What the operator is shown as the request line — the key never appears in it.
     std::string displayTarget = path;
 
-    // The two PAN-OS APIs carry the key differently: XML API as a query parameter, REST as a header.
     if (apiType == "xml")
     {
         const char sep = (path.find('?') == std::string::npos) ? '?' : '&';
@@ -122,14 +116,12 @@ void callEndpoint(const std::shared_ptr<ConnectorTest>& ctx, const std::string& 
                       {"url", displayUrl},
                       {"key_delivery", apiType == "xml" ? "key= query parameter" : "X-PAN-KEY header"}};
 
-    LOG_TRACE("endpoint request (seq={}, GET {})", ctx->seqNo, displayUrl);
+    LOG_TRACE("NGFW endpoint request (seq={}, GET {})", ctx->seqNo, displayUrl);
 
     pz::http::requestAsync(ctx->sm->ioContext(), std::move(call),
                            [ctx](pz::http::ClientResponse res) { onEndpointResponse(ctx, std::move(res)); });
 }
 
-// A key had to be issued first (none stored). It is used for this call only — an endpoint test is
-// about the path, so it does not persist the key (unlike the keygen test).
 void onKeygenForEndpoint(std::shared_ptr<ConnectorTest> ctx, pz::http::ClientResponse res)
 {
     const std::string key = readKeygenKey(res, !ctx->target.fingerprint.empty(), ctx->out);
@@ -152,13 +144,12 @@ void NgfwController::runEndpointTest(ApiService& api, CollectordServiceManager& 
     ctx->seqNo = seqNo;
     ctx->input = input;
 
-    // Backstop: mgmtd holds a browser on this seqNo, so a throw must not leave the ticket pending.
     try
     {
         ctx->target = parseTestTarget(input);
         const TestTarget& t = ctx->target;
 
-        LOG_DEBUG("endpoint test (seq={}, host={}, api_key_oid={})", seqNo, t.host, t.authProfileOid);
+        LOG_DEBUG("NGFW endpoint test requested (seq={}, host={}, auth_profile={})", seqNo, t.host, t.authProfileOid);
 
         if (t.host.empty())
             return rejectTest(ctx, "target is required");
@@ -174,8 +165,6 @@ void NgfwController::runEndpointTest(ApiService& api, CollectordServiceManager& 
 
         ctx->out["steps"] = json::object();
 
-        // Use the key already issued for this profile if there is one; otherwise issue a transient
-        // one (keygen) and continue to the call.
         const std::string stored = api.issuedKey(t.authProfileOid);
         if (!stored.empty())
         {
@@ -194,7 +183,7 @@ void NgfwController::runEndpointTest(ApiService& api, CollectordServiceManager& 
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("endpoint test failed to start (seq={}, error={})", seqNo, e.what());
+        LOG_WARN("NGFW endpoint test not started: request is malformed (seq={}, error={})", seqNo, e.what());
         json out;
         out["ok"] = false;
         out["steps"] = json::object();

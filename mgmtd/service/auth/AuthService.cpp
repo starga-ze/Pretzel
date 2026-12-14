@@ -7,6 +7,7 @@
 
 #include "config/Config.h"
 #include "db/Database.h"
+#include "util/LogThrottle.h"
 #include "util/Logger.h"
 #include "util/PasswordHash.h"
 
@@ -18,13 +19,6 @@
 
 namespace pz::mgmtd
 {
-
-// Every account, read where it is needed rather than cached here.
-//
-// This used to hold one row — `WHERE username = 'admin'` — and login compared the name against it
-// before checking anything else, so an account created in the console could be written correctly to
-// local_users and still be refused at the door. There is more than one account now, and the table
-// is the only thing that knows them all.
 AuthService::Stored AuthService::readAccount(const std::string& username)
 {
     Stored out;
@@ -45,14 +39,11 @@ AuthService::Stored AuthService::readAccount(const std::string& username)
     }
     catch (const std::exception& ex)
     {
-        LOG_WARN("local account read failed: {}", ex.what());
+        LOG_ERROR("Local account lookup failed: local_users query error; login refused (error={})", ex.what());
     }
     return out;
 }
 
-// The role is a declaration, so it comes from running_config and not from the credential table.
-// An account with a row and no declaration is one the appliance cannot say anything about, and the
-// safe reading of that is the lesser role.
 std::string AuthService::declaredRole(const std::string& username)
 {
     const auto& users = pz::config::Config::section(pz::config::scope::kPretzel, "user");
@@ -77,12 +68,21 @@ bool AuthService::loadCredential()
     }
     catch (const std::exception& ex)
     {
-        LOG_WARN("local account count failed: {}", ex.what());
+        LOG_DEBUG("Local account count query failed (error={})", ex.what());
         m_loaded = false;
     }
 
+    static pz::util::FailureLatch s_loadLatch;
     if (!m_loaded)
-        LOG_WARN("no readable local account — refusing logins until one is available (retrying)");
+    {
+        if (s_loadLatch.fail())
+            LOG_WARN("No usable local account in local_users; console logins refused, retrying every 1s — is the "
+                     "database up and seeded?");
+    }
+    else if (s_loadLatch.ok())
+    {
+        s_loadLatch.reset();
+    }
     return m_loaded;
 }
 
@@ -90,24 +90,19 @@ bool AuthService::adminSetupPending() const
 {
     try
     {
-        // Any account still on the password the seeder gave it. Only the seeded admin can be in
-        // that state — nothing else sets the flag — so this is the appliance asking whether its own
-        // first run is finished, which is why federated sign-in is not offered until it is.
         const auto rows = pz::db::Database::instance().queryRows(
             "SELECT count(*) FROM local_users WHERE must_change");
         return !rows.empty() && !rows.front().empty() && rows.front()[0] != "0";
     }
     catch (const std::exception& ex)
     {
-        LOG_WARN("admin setup check failed: {}", ex.what());
+        LOG_ERROR("Admin setup check failed: local_users query error (error={})", ex.what());
     }
     return false;
 }
 
 AuthService::LoginResult AuthService::login(const std::string& username, const std::string& password)
 {
-    // Checked before the hash so a blocked attempt costs nothing. Per username rather than per
-    // appliance: a global window meant one account being guessed at locked everyone else out.
     if (throttled(username))
     {
         LoginResult blocked;
@@ -118,9 +113,6 @@ AuthService::LoginResult AuthService::login(const std::string& username, const s
     const Stored account = readAccount(username);
     if (!account.found || account.passwordHash.empty())
     {
-        // Deliberately not throttled and deliberately silent about which half was wrong. An
-        // unknown username never reaches the KDF, so it costs nothing to answer and there is
-        // nothing to rate-limit; saying so would also tell a caller which names exist.
         return {};
     }
 
@@ -135,7 +127,7 @@ AuthService::LoginResult AuthService::login(const std::string& username, const s
     const auto sessionId = generateSessionId();
     if (sessionId.empty())
     {
-        LOG_ERROR("session id generation failed — refusing the login");
+        LOG_ERROR("Login refused: session id generation failed (no entropy?) (username={})", account.username);
         return {};
     }
 
@@ -146,7 +138,7 @@ AuthService::LoginResult AuthService::login(const std::string& username, const s
     session.mustChange = account.mustChange;
     m_sessions[sessionId] = session;
 
-    LOG_INFO("sign-in (user={}, role={})", account.username, session.role);
+    LOG_INFO("Console login (username={}, role={})", account.username, session.role);
 
     LoginResult result;
     result.success = true;
@@ -164,9 +156,6 @@ bool AuthService::throttled(const std::string& username)
 
 void AuthService::noteLoginFailure(const std::string& username)
 {
-    // Bounded. Only names that got as far as the KDF land here — an unknown one returns before
-    // this — but an attacker who knows several real names could still grow the map, so the oldest
-    // window is dropped rather than letting it run.
     if (m_throttles.size() >= kMaxThrottled && m_throttles.find(username) == m_throttles.end())
         m_throttles.erase(m_throttles.begin());
 
@@ -176,8 +165,6 @@ void AuthService::noteLoginFailure(const std::string& username)
     if (t.failures <= kFreeAttempts)
         return;
 
-    // Doubles per failure past the free allowance, capped — enough to make guessing
-    // impractical without locking a fat-fingered operator out for the rest of the day.
     std::uint64_t delay = 1;
     for (int i = kFreeAttempts + 1; i < t.failures && delay < kMaxBackoffSec; ++i)
         delay *= 2;
@@ -185,8 +172,8 @@ void AuthService::noteLoginFailure(const std::string& username)
 
     t.nextAllowedAt = now() + delay;
 
-    LOG_WARN("login throttled for '{}' after {} consecutive failures (retry in {}s)", username,
-             t.failures, delay);
+    LOG_WARN("Login throttled after repeated failures; next attempt allowed in {}s (username={}, failures={})", delay,
+             username, t.failures);
 }
 
 std::string AuthService::createSsoSession(const std::string& username)
@@ -195,8 +182,6 @@ std::string AuthService::createSsoSession(const std::string& username)
     Session session;
     session.expiresAt = now() + m_sessionTtlSec;
     session.username = username;
-    // Federated accounts are declared the same way local ones are, so the role comes from the
-    // same place. One that is not declared gets the lesser role rather than none at all.
     session.role = declaredRole(username);
     m_sessions[sessionId] = session;
     return sessionId;
@@ -240,14 +225,14 @@ AuthService::Credential AuthService::makeCredential(const std::string& newPasswo
     cred.salt = pz::util::generateSalt();
     if (cred.salt.empty())
     {
-        LOG_ERROR("salt generation failed — credential not created");
+        LOG_ERROR("Credential not created: salt generation failed (no entropy?)");
         return {};
     }
 
     cred.passwordHash = pz::util::hashPassword(newPassword, cred.salt);
     if (cred.passwordHash.empty())
     {
-        LOG_ERROR("password hashing failed — credential not created");
+        LOG_ERROR("Credential not created: password hashing failed");
         return {};
     }
 
@@ -278,9 +263,6 @@ bool AuthService::validateSession(const std::string& sessionId)
 
 bool AuthService::renewSession(const std::string& sessionId)
 {
-    // The router already validated the session before routing here, so an expired one cannot
-    // reach this — but the check is repeated rather than assumed: resurrecting a dead session
-    // is the one mistake this function could make.
     if (!validateSession(sessionId))
     {
         return false;
@@ -301,41 +283,30 @@ std::uint64_t AuthService::now()
         .count();
 }
 
-// 256 bits from the CSPRNG. The previous implementation seeded mt19937_64 from a single
-// random_device draw, so despite emitting a long string the whole session space was the 32 bits
-// of that seed — enumerable, and the timestamp prefix only narrowed it further. A session id is
-// a bearer token: guessing one is the same as stealing it.
 std::string AuthService::generateSessionId()
 {
-    // 32 bytes, from the system's entropy source. Empty when that fails, which callers treat as a
-    // refusal to issue a session rather than as a session with a blank id.
     return pz::algorithm::randomHex(32);
 }
 
-
-// authd verified (or rejected) a SAML assertion. seqNo is the ticket SsoController handed the
-// browser, so the answer is filed under it and drained there.
 void AuthService::handleEvent(MgmtdServiceManager& serviceManager, const AuthEvent& event)
 {
     if (event.type() != AuthEventType::ReceiveSamlAcsResponse)
     {
-        LOG_WARN("unhandled auth event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Auth event dropped: unhandled type (type={})", static_cast<std::uint32_t>(event.type()));
         return;
     }
 
     const auto* msg = event.message();
     if (!msg)
     {
-        LOG_WARN("received empty AuthSamlAcsResponse");
+        LOG_WARN("SAML ACS response dropped: event carries no message");
         return;
     }
 
     const auto& pl = msg->getPayload();
     if (pl.empty())
     {
-        // A browser is mid-login on this ticket. Dropping the message would leave it polling until
-        // its own timeout with nothing to show, so the ticket is failed explicitly instead.
-        LOG_WARN("empty SAML ACS response (seq={}) — failing the ticket", msg->getSeqNo());
+        LOG_WARN("SAML ACS response from authd is empty; login ticket failed (seq={})", msg->getSeqNo());
         serviceManager.setSsoResult(msg->getSeqNo(), R"({"ok":false,"error":"authd returned an empty result"})");
         return;
     }

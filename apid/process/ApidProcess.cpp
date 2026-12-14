@@ -23,13 +23,13 @@ bool ApidProcess::start()
 {
     if (!m_httpServer)
     {
-        LOG_ERROR("HTTP server is not initialized");
+        LOG_ERROR("apid process not started: HTTP server is not wired");
         return false;
     }
 
     if (!m_serviceManager)
     {
-        LOG_ERROR("service manager is not initialized");
+        LOG_ERROR("apid process not started: service manager is not wired");
         return false;
     }
 

@@ -19,7 +19,7 @@ std::unique_ptr<TopologydAction> TopologydActionFactory::create(TopologydActionD
         return std::make_unique<HeartbeatAction>(static_cast<HeartbeatActionType>(type), pz::ipc::IpcDaemon::Unknown);
 
     default:
-        LOG_WARN("unhandled domain (domain={})", static_cast<std::uint32_t>(domain));
+        LOG_WARN("Action dropped: no factory for domain (domain={})", static_cast<std::uint32_t>(domain));
         return nullptr;
     }
 }

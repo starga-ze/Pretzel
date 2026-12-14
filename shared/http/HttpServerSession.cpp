@@ -36,7 +36,7 @@ void HttpServerSession::onRead(beast::error_code ec, std::size_t)
 
     if (ec)
     {
-        LOG_TRACE("HTTP read failed (error={})", ec.message());
+        LOG_TRACE("HTTP session read ended (error={})", ec.message());
         m_handler->removeSession(m_id);
         return;
     }
@@ -59,7 +59,7 @@ void HttpServerSession::onWrite(bool close, beast::error_code ec, std::size_t)
 {
     if (ec)
     {
-        LOG_TRACE("HTTP write failed (error={})", ec.message());
+        LOG_TRACE("HTTP session write failed (error={})", ec.message());
         m_handler->removeSession(m_id);
         return;
     }

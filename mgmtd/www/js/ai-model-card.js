@@ -1,22 +1,3 @@
-/* ai-model-card.js — Configuration ▸ System Management ▸ Operation ▸ AI Model.
- *
- * Refreshes what each AI vendor's account actually serves. The list used to be shipped inside
- * ai-provider.js, so a model released the week after a build could not be selected until the next
- * one; it is fetched from the vendor now and stored in ai_provider_model, and the provider editor
- * reads it from there.
- *
- * Update sends nothing but a vendor name. The key that authenticates the vendor's list endpoint is
- * the same one the turns use, it is already sealed in the appliance's store, and collectord opens
- * it there — so this card has no key field and a vendor with no key stored cannot be picked. Two
- * places to type one key is two places for them to disagree.
- *
- * It sits on Operation rather than beside the provider editor for the same reason Benchtest Data
- * does: it is an act, not a setting. Nothing here is staged, committed or versioned — the catalog
- * is what the vendors say, not something an operator authored.
- *
- * Mounted by operation.js rather than inlined: that module replaces #contentBody wholesale on
- * every render, which would wipe anything this card had drawn itself.
- */
 (function () {
   'use strict';
 
@@ -24,41 +5,32 @@
   const { esc } = window.NMS.utils;
   const modal = () => window.NMS.modal;
 
-  // The vendors, in the order the provider editor lists them. Their labels only — which models each
-  // one serves is the whole point of this card and is never hard-coded here.
   const VENDORS = [
     { id: 'openai',    label: 'OpenAI' },
     { id: 'google',    label: 'Google' },
     { id: 'anthropic', label: 'Anthropic' },
   ];
 
-  let catalog = null;   // { <provider>: { fetched_at, models: [...] } } | null while unread
-  let keyed = null;     // Set of provider ids with a key stored | null while unread
-  let msg = null;       // { text, err }
+  let catalog = null;
+  let keyed = null;
+  let msg = null;
   let busy = false;
 
   const IC = window.NMS.utils.icons;
 
   const trimTs = (s) => (s ? String(s).split('.')[0].replace('T', ' ') : '—');
 
-  // ── Data ──────────────────────────────────────────────────────────────────
-
   async function load() {
-    // Both reads, together: the card cannot say anything useful about a vendor without knowing
-    // whether it has a key, and a vendor with no key is the one case where "0 models" is not a
-    // problem to report.
     try {
       const [c, k] = await Promise.all([
         window.NMS.utils.fetchJSON('/api/ai/models'),
         window.NMS.utils.fetchJSON('/api/ai/credentials'),
       ]);
-      if (!c || !k) return;                       // 401: fetchJSON already redirected
+      if (!c || !k) return;
 
       catalog = (c && typeof c === 'object' && !c.error) ? c : {};
       if (c && c.error) msg = { text: c.error, err: true };
 
-      // { providers: { <id>: { stored, updated_at?, last_test? } }, sealing_available }. The same
-      // document the provider editor reads; only `stored` is needed here, and a key is never in it.
       keyed = new Set();
       const provs = (k && k.providers && typeof k.providers === 'object') ? k.providers : {};
       Object.keys(provs).forEach((id) => { if (provs[id] && provs[id].stored) keyed.add(id); });
@@ -70,10 +42,6 @@
     render();
   }
 
-  // ── Render ────────────────────────────────────────────────────────────────
-
-  // One line per vendor: how many models it serves and when it last answered. A vendor with no key
-  // says so instead of showing an empty count, because the two are fixed in different places.
   function vendorRow(v) {
     const entry = catalog && catalog[v.id];
     const hasKey = keyed ? keyed.has(v.id) : false;
@@ -120,20 +88,8 @@
 
   function setMsg(text, err) { msg = { text, err: !!err }; render(); }
 
-  // ── Update ────────────────────────────────────────────────────────────────
-  //
-  // Every vendor, always. Per-vendor buttons were the first shape and they were furniture: the
-  // operator's question is "is my model list current", which is never about one vendor, and a
-  // three-way choice made them answer it three times. What is worth seeing per vendor is how the
-  // run WENT, so that is what the window shows.
+  const modalStep = { at: null };
 
-  const modalStep = { at: null };   // null | 'confirm' | 'running' | 'ended'
-
-  // One row per vendor for the run in flight: { state, detail }.
-  //   waiting  not started yet        skipped  no API key stored
-  //   running  the vendor is being asked
-  //   ok       replaced, detail is the count
-  //   failed   detail is why
   let runs = {};
 
   const STATE_LABEL = {
@@ -162,8 +118,6 @@
     if (modalStep.at === 'confirm') {
       const ready = VENDORS.filter(v => keyed && keyed.has(v.id));
       const without = VENDORS.filter(v => !(keyed && keyed.has(v.id)));
-      // Which vendors this touches is the one thing that decides the action, so it is a fact
-      // row rather than the footnote it used to be. Same shape as the tech-doc window.
       return paint('Update AI models',
         `<p class="dlg-lede">Asks each vendor for the models this appliance's account serves and
             replaces the stored list with what comes back.</p>
@@ -192,8 +146,6 @@
             : 'One vendor at a time — each is an internet round trip.'}</p>`,
         ended
           ? `<button class="btn-sm btn-primary" data-act="close">Close</button>`
-          // No Cancel: the request is already with collectord and the vendor, and a button that
-          // closed the window without stopping either would be describing something it does not do.
           : `<button class="btn-sm" data-act="close" disabled>Working…</button>`);
     }
     return null;
@@ -210,9 +162,6 @@
     renderWindow();
   }
 
-  // Sequential rather than three at once. Each is a round trip through collectord to a vendor, the
-  // window is reporting them one by one anyway, and three simultaneous fetches would have the card
-  // reload its catalog three times at the end for one operator action.
   async function runAll() {
     modalStep.at = 'running';
     runs = {};
@@ -249,19 +198,15 @@
     await load();
   }
 
-  // → { state, detail } for one vendor. Never throws: the run is a loop over all of them, and one
-  // vendor timing out must not take the other two down with it.
   async function fetchVendor(provider) {
     try {
-      // Two hops on the far side — collectord asks engined for the sealed key, then calls the
-      // vendor over the internet — so this is given a longer ceiling than a local read.
       const d = await window.NMS.utils.pollTicket(
         '/api/ai/models/update', '/api/ai/models/update-result',
         { dispatch: { method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ id: provider }) },
           everyMs: 500, tries: 80 });
-      if (!d) return { state: 'failed', detail: 'signed out' };   // 401: already redirecting
+      if (!d) return { state: 'failed', detail: 'signed out' };
 
       if (d.ok) {
         const n = Number(d.count) || 0;
@@ -272,8 +217,6 @@
       return { state: 'failed', detail: 'did not finish in time' };
     }
   }
-
-  // ── Wiring ────────────────────────────────────────────────────────────────
 
   function wire() {
     document.getElementById('aiModelUpdate')?.addEventListener('click', openConfirm);

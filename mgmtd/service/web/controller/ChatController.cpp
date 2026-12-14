@@ -14,6 +14,7 @@
 #include "ipc/IpcMessage.h"
 #include "ipc/IpcProtocol.h"
 #include "util/Logger.h"
+#include "util/LogThrottle.h"
 
 #include <nlohmann/json.hpp>
 
@@ -30,45 +31,22 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// A turn is a person typing, not a file upload. The cap is here rather than in pretzel-ai because a
-// request this size should never have crossed the IPC socket in the first place — and IPC frames
-// are bounded (IPC_MAX_FRAME_SIZE), so an oversized turn would fail as a transport error rather
-// than as the "too long" the operator needs to read.
 constexpr std::size_t kMaxMessageChars = 32 * 1024;
 
-// How far back a turn may carry its own conversation. Two caps, not one: a thread grows without
-// bound while the model's context does not, and the guardrail scans whatever is sent, so an
-// unbounded replay is a bill and a latency problem before it is a correctness one. Oldest turns
-// are dropped rather than newest — recent context is what a follow-up question depends on.
 constexpr std::size_t kMaxHistoryTurns = 20;
 constexpr std::size_t kMaxHistoryChars = 64 * 1024;
 
-// One operator request, named so it can be followed across everything pretzel-ai does to satisfy
-// it. Minted here rather than on the pretzel-ai side because "a request" is a fact about what a
-// person asked, and only this end knows where that began: with tool calls, one request becomes
-// several model calls, and pretzel-ai issues its own per-call id underneath this one.
-//
-// Random rather than a counter. The chat ticket is a counter and restarts with the process, which
-// is fine for a value only mgmtd dereferences, and wrong for one that leaves the appliance and
-// lands in someone else's scan logs beside other tenants' traffic.
 std::string newTransactionId()
 {
-    // Not fatal when entropy is unavailable. The id is a tracing aid; a turn that cannot be traced
-    // is still a turn the operator asked for, and refusing it would trade a real answer for a log
-    // field.
     const std::string id = pz::algorithm::randomHex(16);
     if (id.empty())
     {
-        LOG_WARN("transaction id generation failed — the turn proceeds without one");
+        LOG_WARN("Chat transaction id generation failed; turn proceeds without one");
         return {};
     }
     return "txn_" + id;
 }
 
-// The browser sends the thread it is showing. It is not trusted to send it well: a role outside
-// user/assistant is dropped rather than forwarded, because a mislabelled turn replayed as the
-// other party rewrites what the model believes was already said.
 std::vector<GrpcMessage::Turn> parseHistory(const json& input)
 {
     std::vector<GrpcMessage::Turn> out;
@@ -95,8 +73,6 @@ std::vector<GrpcMessage::Turn> parseHistory(const json& input)
         out.push_back(std::move(turn));
     }
 
-    // Trim from the front: the cap is reached by an old conversation, and the turns that matter to
-    // the question being asked now are the ones at the end.
     while (out.size() > kMaxHistoryTurns)
         out.erase(out.begin());
     while (chars > kMaxHistoryChars && !out.empty())
@@ -108,8 +84,6 @@ std::vector<GrpcMessage::Turn> parseHistory(const json& input)
     return out;
 }
 
-// The signed-in account's identity, as the conversations are owned by. Empty when the session has
-// gone, which is what stops a turn being filed under nobody.
 std::string ownerOf(MgmtdServiceManager& sm, const pz::http::HttpRequest& req)
 {
     const std::string user = sm.authService().sessionUser(sessionCookie(req));
@@ -124,30 +98,21 @@ std::string ownerOf(MgmtdServiceManager& sm, const pz::http::HttpRequest& req)
     }
     catch (const std::exception& ex)
     {
-        LOG_WARN("owner lookup failed for '{}': {}", user, ex.what());
+        LOG_ERROR("Chat owner lookup failed: local_users query error (username={}, error={})", user, ex.what());
     }
     return {};
 }
 
-// Hands a finished turn to engined, the only database writer. Both halves in one message: a turn is
-// one thing, and a pair that could half-land would leave a question on screen with no answer under
-// it.
 void storeTurn(MgmtdServiceManager& sm, const MgmtdServiceManager::ChatContext& ctx,
                const json& answer)
 {
     if (ctx.sessionOid.empty() || ctx.ownerOid.empty() || ctx.questionOid.empty())
         return;
 
-    // No seq on either half: engined assigns it from what the session already holds. The order
-    // within the turn is the order of this array, and the question is first.
     json question = {{"oid", ctx.questionOid},
                      {"role", "user"},
                      {"content", ctx.question}};
 
-    // On a turn that failed there is no reply, and the content is the reason — the same text the
-    // live thread shows on its error card. Storing the empty reply instead left the row with
-    // nothing in it, so a conversation read back later showed a question answered by a blank
-    // bubble and no way to tell a blocked turn from an unreachable vendor.
     const bool answered = answer.value("ok", false);
     json reply = {{"oid", ctx.answerOid},
                   {"role", "assistant"},
@@ -157,8 +122,6 @@ void storeTurn(MgmtdServiceManager& sm, const MgmtdServiceManager::ChatContext& 
                   {"ok", answered},
                   {"code", answer.value("code", std::string())},
                   {"latency_ms", answer.value("latency_ms", 0)}};
-    // The verdict, whole. It is most of the reason the conversation is kept at all — a blocked
-    // turn's findings used to vanish with the browser that held them.
     if (answer.contains("scan"))
         reply["scan"] = answer["scan"];
 
@@ -209,10 +172,6 @@ void ChatController::send(MgmtdServiceManager& sm, const pz::http::HttpRequest& 
     const std::uint32_t ticket = sm.nextChatTicket();
     const std::string transactionId = newTransactionId();
 
-    // Held for the poll that collects the answer. The browser sends the conversation's own fields
-    // — its id, its name, what is typed and not yet sent — because those are its to know; it does
-    // NOT send the owner, which is resolved from the cookie below. A client that could name the
-    // owner could write into someone else's conversation.
     MgmtdServiceManager::ChatContext ctx;
     ctx.sessionOid = sessionId;
     ctx.ownerOid = ownerOf(sm, req);
@@ -225,26 +184,14 @@ void ChatController::send(MgmtdServiceManager& sm, const pz::http::HttpRequest& 
     ctx.answerOid = input.value("answer_oid", std::string());
     sm.setChatContext(ticket, std::move(ctx));
 
-    // Delegated through the router, same as the old IPC path — the controller does not know or
-    // care that the transport underneath is now gRPC to the pretzel-ai service. The turn is
-    // fire-and-forget: the answer is filed under `ticket` when it lands (GrpcClientHandler), and
-    // result() below hands it back on the next poll. No system prompt is sent; the gateway uses
-    // its configured default.
     const std::size_t historyTurns = history.size();
     sm.txRouter().handleGrpcMessage(
         GrpcMessage::chat(ticket, model, message, std::string(), std::move(history), sessionId,
                           transactionId));
 
-    // The message itself is not logged. It is whatever an employee typed, and this log is read by
-    // people who have no business reading that; the ticket is enough to follow a turn through.
-    // The history is not logged either, and for the same reason — only how much of it there was.
-    // The transaction id IS logged, unlike the message and the history: it carries no content,
-    // and it is the only way to line this log up with a scan report someone is asking about.
-    LOG_DEBUG("chat turn delegated to pretzel-ai (ticket={}, model={}, chars={}, history={}, "
-             "session={}, txn={})",
-             ticket, model.empty() ? "default" : model, message.size(), historyTurns,
-             sessionId.empty() ? "none" : sessionId,
-             transactionId.empty() ? "none" : transactionId);
+    LOG_DEBUG("Chat turn forwarded to pretzel-ai (ticket={}, model={}, chars={}, history={}, session={}, txn={})",
+              ticket, model.empty() ? "default" : model, message.size(), historyTurns,
+              sessionId.empty() ? "none" : sessionId, transactionId.empty() ? "none" : transactionId);
 
     fill(resp, 202, json{{"ticket", ticket}, {"status", "pending"}}.dump());
 }
@@ -257,15 +204,9 @@ void ChatController::result(MgmtdServiceManager& sm, const pz::http::HttpRequest
     if (ticket == 0)
         return fill(resp, 400, R"({"error":"bad ticket"})");
 
-    // The turn is filed under its ticket by GrpcClientHandler::drain() once pretzel-ai answers;
-    // until then the poll returns pending. Grounding/retrieval is no longer part of this path.
     auto result = sm.takeChatResult(ticket);
     if (!result)
     {
-        // Still pending, but not necessarily silent: once the answer starts arriving the poll
-        // carries what has been written so far. `text` is cumulative rather than incremental —
-        // a poll can be missed or arrive out of order, and a client that appended deltas would
-        // end up with a mangled answer, while one that replaces its buffer cannot.
         return fill(resp, 200, json{{"status", "pending"},
                                     {"text", sm.chatPartial(ticket)}}.dump());
     }
@@ -277,8 +218,6 @@ void ChatController::result(MgmtdServiceManager& sm, const pz::http::HttpRequest
                                R"("error":"malformed answer from pretzel-ai"})");
     }
 
-    // Filed on the way past. The browser gets the same document it always did — storing it is not
-    // something it waits on, and a failure here must not cost the operator their answer.
     if (auto ctx = sm.takeChatContext(ticket))
         storeTurn(sm, *ctx, body);
 
@@ -295,8 +234,6 @@ void ChatController::sessions(MgmtdServiceManager& sm, const pz::http::HttpReque
     json out = json::array();
     try
     {
-        // Filtered on the owner in the query, not after it. There is no path here that reads
-        // someone else's row and then decides not to return it.
         for (const auto& r : pz::db::Database::instance().queryRows(
                  "SELECT s.oid, s.service, s.title, s.model, s.draft, "
                  "       to_char(s.created_at, 'YYYY-MM-DD\"T\"HH24:MI:SSOF'), "
@@ -314,7 +251,10 @@ void ChatController::sessions(MgmtdServiceManager& sm, const pz::http::HttpReque
     }
     catch (const std::exception& ex)
     {
-        LOG_WARN("chat session list failed: {}", ex.what());
+        static pz::util::LogThrottle s_queryThrottle{std::chrono::seconds(60)};
+        if (s_queryThrottle.allow())
+            LOG_ERROR("Chat session list query failed; request answered with an error (error={}, suppressed={})",
+                      ex.what(), s_queryThrottle.suppressed());
         return fill(resp, 503, R"({"error":"the conversations could not be read"})");
     }
 
@@ -334,8 +274,6 @@ void ChatController::session(MgmtdServiceManager& sm, const pz::http::HttpReques
     json out = json::array();
     try
     {
-        // The owner is joined in rather than checked afterwards: knowing a conversation's id must
-        // not be enough to read it.
         for (const auto& r : pz::db::Database::instance().queryRows(
                  "SELECT m.oid, m.seq, m.role, m.content, COALESCE(m.model,''), "
                  "       COALESCE(m.ok::int::text,''), COALESCE(m.code,''), "
@@ -364,7 +302,10 @@ void ChatController::session(MgmtdServiceManager& sm, const pz::http::HttpReques
     }
     catch (const std::exception& ex)
     {
-        LOG_WARN("chat message read failed: {}", ex.what());
+        static pz::util::LogThrottle s_queryThrottle{std::chrono::seconds(60)};
+        if (s_queryThrottle.allow())
+            LOG_ERROR("Chat message query failed; request answered with an error (error={}, suppressed={})", ex.what(),
+                      s_queryThrottle.suppressed());
         return fill(resp, 503, R"({"error":"the conversation could not be read"})");
     }
 
@@ -385,8 +326,6 @@ void ChatController::sessionDelete(MgmtdServiceManager& sm, const pz::http::Http
     if (oid.empty())
         return fill(resp, 400, R"({"error":"oid is required"})");
 
-    // The owner travels with it. engined matches on both, so the check is made twice — once here
-    // where the session is known, and once at the write where the row is.
     const json payload = {{"delete", true}, {"session", oid}, {"owner", owner}};
     const std::string body = payload.dump();
 
@@ -398,7 +337,7 @@ void ChatController::sessionDelete(MgmtdServiceManager& sm, const pz::http::Http
     msg->setPayload(std::vector<std::uint8_t>(body.begin(), body.end()));
     sm.txRouter().handleIpcMessage(std::move(msg));
 
-    LOG_INFO("chat session removal handed to engined (session={})", oid);
+    LOG_DEBUG("Chat session delete forwarded to engined (session={})", oid);
     fill(resp, 202, json{{"oid", oid}, {"status", "pending"}}.dump());
 }
 
@@ -416,9 +355,6 @@ void ChatController::sessionPatch(MgmtdServiceManager& sm, const pz::http::HttpR
     if (oid.empty())
         return fill(resp, 400, R"({"error":"oid is required"})");
 
-    // A conversation with no turns yet has no row, and that is correct: it is a name on a screen
-    // until someone says something. So this updates and does not create — the first turn is what
-    // brings it into being.
     MgmtdServiceManager::ChatContext ctx;
     ctx.sessionOid = oid;
     ctx.ownerOid = owner;
@@ -446,8 +382,6 @@ void ChatController::sessionPatch(MgmtdServiceManager& sm, const pz::http::HttpR
 
 void ChatController::onGrpcResponse(MgmtdServiceManager& sm, WebEvent& event)
 {
-    // The model list and a finished turn are the same shape here — one document, collected once by
-    // whoever is holding the ticket — so only the partial needs telling apart.
     if (event.grpcType() == WebGrpcEventType::ChatResponse)
     {
         const nlohmann::json body = nlohmann::json::parse(event.json(), nullptr, false);

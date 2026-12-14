@@ -1,5 +1,6 @@
 #include "AuthdCore.h"
 #include "util/Logger.h"
+#include <unistd.h>
 
 namespace pz::authd
 {
@@ -10,13 +11,13 @@ AuthdCore::AuthdCore() : Core("authd")
 
 bool AuthdCore::onInit()
 {
-    LOG_INFO("authd: starting up");
+    LOG_INFO("authd starting: local and SSO (OIDC/SAML) authentication (pid={})", ::getpid());
 
     m_ipcClient = std::make_unique<pz::ipc::IpcClient>(ipcConfig(), pz::ipc::IpcDaemon::Authd);
 
     if (!m_ipcClient->init())
     {
-        LOG_ERROR("failed to initialize IPC client");
+        LOG_ERROR("authd startup aborted: IPC client failed to initialise; logins cannot be served");
         return false;
     }
 
@@ -28,7 +29,7 @@ bool AuthdCore::onInit()
 
     if (!m_txRouter or !m_rxRouter)
     {
-        LOG_ERROR("failed to initialize IPC router");
+        LOG_ERROR("authd startup aborted: IPC router failed to initialise");
         return false;
     }
 
@@ -37,7 +38,7 @@ bool AuthdCore::onInit()
 
     if (!m_serviceManager)
     {
-        LOG_ERROR("failed to initialize service manager");
+        LOG_ERROR("authd startup aborted: service manager failed to initialise");
         return false;
     }
 
@@ -47,7 +48,7 @@ bool AuthdCore::onInit()
 
     if (!m_process)
     {
-        LOG_ERROR("failed to initialize process");
+        LOG_ERROR("authd startup aborted: process loop failed to initialise");
         return false;
     }
 
@@ -62,7 +63,7 @@ void AuthdCore::onLoop()
 {
     if (!m_process->start())
     {
-        LOG_ERROR("process failed to start");
+        LOG_ERROR("authd main loop not entered: process failed to start; daemon will exit");
         return;
     }
 
@@ -75,7 +76,7 @@ void AuthdCore::onLoop()
 
 void AuthdCore::onShutdown()
 {
-    LOG_INFO("shutting down");
+    LOG_INFO("authd stopping");
 
     pz::util::Logger::Shutdown();
 }

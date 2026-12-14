@@ -15,7 +15,7 @@ std::unique_ptr<CollectordAction> CollectordActionFactory::create(CollectordActi
         return std::make_unique<BootstrapAction>(static_cast<BootstrapActionType>(type));
 
     default:
-        LOG_WARN("unhandled domain (domain={})", static_cast<std::uint32_t>(domain));
+        LOG_WARN("Action dropped: no factory for domain (domain={})", static_cast<std::uint32_t>(domain));
         return nullptr;
     }
 }

@@ -14,13 +14,13 @@ void ApidTxRouter::handleIpcMessage(std::unique_ptr<pz::ipc::IpcMessage> msg)
 {
     if (!msg)
     {
-        LOG_WARN("message is not initialized");
+        LOG_WARN("IPC send dropped: message is null");
         return;
     }
 
     if (!m_ipcClientHandler)
     {
-        LOG_ERROR("IPC client handler is not initialized");
+        LOG_DEBUG("IPC send dropped: apid is running without IPC");
         return;
     }
 
@@ -31,7 +31,7 @@ void ApidTxRouter::handleHttpMessage(pz::http::HttpResponse response, pz::http::
 {
     if (!m_httpHandler)
     {
-        LOG_ERROR("HTTP handler is not initialized");
+        LOG_ERROR("HTTP response dropped: HTTP handler is not wired");
         return;
     }
 

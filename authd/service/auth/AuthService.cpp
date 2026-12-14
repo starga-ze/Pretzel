@@ -27,7 +27,7 @@ void AuthService::configure(const nlohmann::json& authConfig)
     {
         const std::string m = authConfig.value("method", std::string("oidc"));
         m_method = (m == "saml") ? Method::Saml : Method::Oidc;
-        LOG_INFO("auth: federated method = {}", (m_method == Method::Saml) ? "saml" : "oidc");
+        LOG_INFO("SSO method selected (method={})", (m_method == Method::Saml) ? "saml" : "oidc");
     }
     catch (const std::exception&)
     {
@@ -52,7 +52,7 @@ void AuthService::configure(const nlohmann::json& authConfig)
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("auth: bad oidc config ({}) — oidc disabled", e.what());
+        LOG_ERROR("OIDC disabled: auth.oidc config is malformed — fix it and re-apply the config (error={})", e.what());
         cfg = {};
     }
     m_okta.configure(cfg);
@@ -77,7 +77,7 @@ void AuthService::configure(const nlohmann::json& authConfig)
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("auth: bad saml config ({}) — saml disabled", e.what());
+        LOG_ERROR("SAML disabled: auth.saml config is malformed — fix it and re-apply the config (error={})", e.what());
         scfg = {};
     }
     m_saml.configure(scfg);
@@ -94,7 +94,7 @@ AuthService::LocalResult AuthService::verifyLocal(const std::string& username, c
 
     if (rows.empty() || rows.front().size() < 4)
     {
-        LOG_WARN("auth: no readable local_users row for '{}' — refusing", username);
+        LOG_DEBUG("Local login refused: no usable local_users row (username={})", username);
         return r;
     }
 
@@ -118,7 +118,7 @@ void AuthService::handleEvent(AuthdServiceManager& serviceManager, const AuthEve
     const auto* msg = event.message();
     if (!msg)
     {
-        LOG_WARN("auth: event without message (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Auth event dropped: carries no message (type={})", static_cast<std::uint32_t>(event.type()));
         return;
     }
 
@@ -138,10 +138,14 @@ void AuthService::handleEvent(AuthdServiceManager& serviceManager, const AuthEve
         }
         catch (const std::exception& e)
         {
-            LOG_WARN("auth: bad login request ({})", e.what());
+            LOG_DEBUG("Login request payload is not valid JSON; treated as empty credentials (error={})", e.what());
         }
 
         const auto res = verifyLocal(username, password);
+        if (res.success)
+            LOG_DEBUG("Local login succeeded (username={}, must_change={})", res.username, res.mustChange);
+        else
+            LOG_INFO("Local login failed: invalid credentials (username={})", username);
 
         nlohmann::json out;
         out["success"] = res.success;
@@ -197,10 +201,14 @@ void AuthService::handleEvent(AuthdServiceManager& serviceManager, const AuthEve
         }
         catch (const std::exception& e)
         {
-            LOG_WARN("auth: bad oidc callback ({})", e.what());
+            LOG_DEBUG("OIDC callback payload is not valid JSON; treated as empty (error={})", e.what());
         }
 
         const auto res = m_okta.exchangeAndVerify(code, state);
+        if (res.success)
+            LOG_DEBUG("OIDC login succeeded (username={})", res.username);
+        else
+            LOG_INFO("OIDC login failed (error={})", res.error);
 
         nlohmann::json out;
         out["success"] = res.success;
@@ -230,7 +238,7 @@ void AuthService::handleEvent(AuthdServiceManager& serviceManager, const AuthEve
             }
             catch (const std::exception& e)
             {
-                LOG_WARN("auth: bad saml start ({})", e.what());
+                LOG_DEBUG("SAML start payload is not valid JSON; using empty relay state (error={})", e.what());
             }
 
             const auto start = m_saml.buildAuthnRedirectUrl(relayState);
@@ -267,10 +275,14 @@ void AuthService::handleEvent(AuthdServiceManager& serviceManager, const AuthEve
             }
             catch (const std::exception& e)
             {
-                LOG_WARN("auth: bad saml acs ({})", e.what());
+                LOG_DEBUG("SAML ACS payload is not valid JSON; treated as empty response (error={})", e.what());
             }
 
             const auto res = m_saml.verifyResponse(samlResponse);
+            if (res.success)
+                LOG_DEBUG("SAML login succeeded (username={})", res.username);
+            else
+                LOG_INFO("SAML login failed (error={})", res.error);
             out["success"] = res.success;
             out["username"] = res.username;
             if (!res.success)
@@ -281,7 +293,7 @@ void AuthService::handleEvent(AuthdServiceManager& serviceManager, const AuthEve
     }
 
     default:
-        LOG_WARN("auth: unhandled event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Auth event dropped: unhandled type (type={})", static_cast<std::uint32_t>(event.type()));
         break;
     }
 }
@@ -313,7 +325,7 @@ void AuthService::handleAction(AuthdServiceManager& serviceManager, const AuthAc
         cmd = pz::ipc::IpcCmd::AuthSamlAcsResponse;
         break;
     default:
-        LOG_WARN("auth: unhandled action (type={})", static_cast<std::uint32_t>(action.type()));
+        LOG_WARN("Auth action dropped: unhandled type (type={})", static_cast<std::uint32_t>(action.type()));
         return;
     }
 
@@ -327,7 +339,7 @@ void AuthService::handleAction(AuthdServiceManager& serviceManager, const AuthAc
 
     auto msg = std::make_unique<pz::ipc::IpcMessage>(std::move(header), std::move(payload));
 
-    LOG_TRACE("auth: Tx {} (dst={}, seq={})", pz::ipc::IpcProtocol::cmdToStr(cmd),
+    LOG_TRACE("Auth response sent (cmd={}, dst={}, seq={})", pz::ipc::IpcProtocol::cmdToStr(cmd),
               pz::ipc::IpcProtocol::daemonToStr(action.dst()), action.seqNo());
 
     serviceManager.txRouter().handleIpcMessage(std::move(msg));

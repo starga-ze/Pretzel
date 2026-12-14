@@ -1,18 +1,3 @@
-/* operation.js — Configuration ▸ System Management ▸ Operation.
- *
- * Running-configuration lifecycle, five actions on one card:
- *   View   — open the running-config document
- *   Save   — snapshot the running-config to a named file on the appliance (/etc/pretzel/saved-configs)
- *   Load   — pick one of those on-box snapshots and apply it (commit + reload)
- *   Export — pick an on-box snapshot and download it to the local device
- *   Import — upload a config file; it is only stored into the appliance's saved-configs (applying
- *            it is left to Load), so nothing is committed or reloaded by Import itself
- *
- * Save / Load / Export share one picker built from the appliance's saved-config list. Load
- * decomposes the chosen document into the per-domain {daemon, domain, values} changes the editors
- * emit and commits them through /api/settings/commit — the same validated path a normal edit takes.
- * No staging provider: nothing here is edited into the pending set.
- */
 (function () {
   'use strict';
 
@@ -22,13 +7,12 @@
   const { esc } = window.NMS.utils;
   const modal = () => window.NMS.modal;
 
-  // Trim Postgres' fractional seconds + offset tail: "2026-07-27 14:08:00.435975+09" -> "…14:08:00".
   const trimTs = (s) => (s ? String(s).split('.')[0] : '—');
 
   const IC = window.NMS.utils.icons;
 
-  let running = null;   // { version, committed_at, config }
-  let msg = null;       // { text, err } — transient feedback on the page
+  let running = null;
+  let msg = null;
 
   const getJson = (url) =>
     fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
@@ -97,7 +81,6 @@
 
   function setMsg(text, err) { msg = { text, err: !!err }; render(); }
 
-  // ── Apply path (shared by Load and Import) ─────────────────────────────────────────────
   function toChanges(config) {
     const changes = [];
     Object.keys(config || {}).forEach((daemon) => {
@@ -130,8 +113,6 @@
     } catch (e) { setMsg('Apply failed: ' + e.message, true); return; }
 
     if (!d.applied) { setMsg('Nothing applied — no section was accepted.', true); return; }
-    // No "skipped" count to report: a commit is accepted whole or rejected whole, so anything that
-    // failed validation came back above as a rejection with nothing applied.
     setMsg(`Applied ${d.applied} section(s). The daemons are reloading onto it.`, false);
     await load(); render();
   }
@@ -145,7 +126,6 @@
     URL.revokeObjectURL(url);
   }
 
-  // ── Shared saved-config picker (Save / Load / Export) ──────────────────────────────────
   const TITLE = { save: 'Save configuration', load: 'Load configuration', export: 'Export configuration' };
 
   function listHtml(files, mode) {
@@ -208,10 +188,6 @@
     if (mode === 'load') {
       ov.querySelectorAll('[data-load]').forEach(btn => btn.addEventListener('click', async () => {
         const name = btn.getAttribute('data-load');
-        // NMS.confirm renders into the same centre-screen modal this picker is already using, so
-        // asking here replaces the list. That is fine on the way forward — the list is closed
-        // either way — but a cancel has to put it back, or the operator is left staring at nothing
-        // after declining.
         const ok = await window.NMS.confirm({
           title: 'Load configuration',
           message: `Load "${name}" and apply it?`,
@@ -227,7 +203,6 @@
       return;
     }
 
-    // export
     ov.querySelectorAll('[data-export]').forEach(btn => btn.addEventListener('click', async () => {
       const name = btn.getAttribute('data-export');
       const doc = await getJson('/api/settings/saved-config-content?name=' + encodeURIComponent(name));
@@ -236,7 +211,6 @@
     }));
   }
 
-  // ── Wiring ─────────────────────────────────────────────────────────────────────────────
   function wire() {
     document.getElementById('opView')?.addEventListener('click', () => {
       if (typeof window.NMS.viewRunningConfig === 'function') window.NMS.viewRunningConfig();
@@ -245,8 +219,6 @@
     document.getElementById('opLoad')?.addEventListener('click', () => openPicker('load'));
     document.getElementById('opExport')?.addEventListener('click', () => openPicker('export'));
 
-    // Import only lands the file in the appliance's saved-configs (named after the upload); applying
-    // it is left to Load, so nothing is committed or reloaded here.
     const file = document.getElementById('opFile');
     document.getElementById('opImport')?.addEventListener('click', () => file && file.click());
     file?.addEventListener('change', async (e) => {
@@ -270,7 +242,6 @@
     });
   }
 
-  // ── Init ─────────────────────────────────────────────────────────────────────
   const operationRefresh = async () => { msg = null; await load(); render(); };
 
   function activate() {

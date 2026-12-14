@@ -1,13 +1,3 @@
-/* diff.js — line diffs, rendered two ways.
- *
- *   NMS.diff.html(before, after)              whole-document, side by side
- *   NMS.diff.entityHtml(before, after, heads)  one entity, with gutters and folded context
- *   NMS.diff.fmtStamp(iso)
- *
- * Both are driven by the same longest-common-subsequence pass. They are apart from the flows
- * that use them because they are about TEXT, not about configuration: the review dialog and the
- * revert confirmation each render a diff, and neither should own how one is drawn.
- */
 (function () {
   'use strict';
 
@@ -15,8 +5,6 @@
 
   const { esc } = window.NMS.utils;
 
-
-  // Longest-common-subsequence diff, rendered as aligned left/right rows.
   function splitDiff(beforeStr, afterStr) {
     const a = beforeStr.split('\n'), b = afterStr.split('\n');
     const n = a.length, m = b.length;
@@ -54,15 +42,8 @@
       </div>`;
   }
 
-
-  // ── Entity diff (line numbers, folded context) ───────────────────────────────
-  // The review dialog's diff, as opposed to diffHtml above: one entity rather than a whole
-  // domain, so it can afford gutters and it cannot afford to print forty identical lines around
-  // the one that moved. Both panes are cells of a single grid — not two scrolling columns — so a
-  // line and its counterpart stay on the same row no matter how they wrap, and a fold can span
-  // the full width without being drawn twice.
-  const FOLD_CONTEXT = 3;   // unchanged lines kept either side of a change
-  const FOLD_MIN     = 4;   // a shorter run costs less to show than a button to reveal it
+  const FOLD_CONTEXT = 3;
+  const FOLD_MIN     = 4;
 
   function fmtStamp(value) {
     if (!value) return null;
@@ -78,10 +59,6 @@
     const bStr = before === undefined ? null : JSON.stringify(before, null, 2);
     const aStr = after === undefined ? null : JSON.stringify(after, null, 2);
 
-    // An added or removed entity has one side that does not exist — which is not the same as a
-    // side that is empty, and is why this does not go through splitDiff. An empty string splits
-    // into one empty line, so an added site used to open with a phantom red row deleting a line
-    // that was never there, directly under a header saying nothing had been published.
     let rows;
     if (bStr === null || aStr === null) {
       const lines = (bStr === null ? aStr : bStr).split('\n');
@@ -89,10 +66,6 @@
         ? { l: null, r: line, ch: true }
         : { l: line, r: null, ch: true }));
     } else {
-      // splitDiff is an LCS over an (n+1)×(m+1) Int32Array, so its memory is the product of the
-      // two line counts. An entity is one site or one rule and never comes near this; the cap is
-      // here so that the day something does, the dialog renders both sides plainly instead of
-      // allocating hundreds of megabytes in the operator's tab and taking the browser with it.
       const bl = bStr.split('\n'), al = aStr.split('\n');
       if (bl.length * al.length > 4000000) {
         const n = Math.max(bl.length, al.length);
@@ -110,7 +83,6 @@
       r.rn = r.r == null ? null : ++rn;
     });
 
-    // A row is kept when it changed or sits within FOLD_CONTEXT of something that did.
     const keep = new Array(rows.length).fill(false);
     rows.forEach((r, i) => {
       if (!r.ch) return;
@@ -142,8 +114,6 @@
               + `Expand ${run.length} unchanged row${run.length > 1 ? 's' : ''}`
               + `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor"`
               + ` stroke-width="3"><polyline points="6 9 12 15 18 9"/></svg></button>`
-              // display:contents via the class, so these cells rejoin the parent grid when shown
-              // and the fold is one `display:none` rather than a row-by-row toggle.
               + `<div class="rv-fold is-folded">${run.map(pair).join('')}</div>`;
       }
       i = j;

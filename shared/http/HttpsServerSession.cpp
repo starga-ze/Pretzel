@@ -31,7 +31,7 @@ void HttpsServerSession::onHandshake(beast::error_code ec)
 {
     if (ec)
     {
-        LOG_TRACE("HTTPS handshake failed (error={})", ec.message());
+        LOG_DEBUG("HTTPS TLS handshake failed; connection dropped (error={})", ec.message());
         m_handler->removeSession(m_id);
         return;
     }
@@ -57,7 +57,7 @@ void HttpsServerSession::onRead(beast::error_code ec, std::size_t)
 
     if (ec)
     {
-        LOG_TRACE("HTTPS read failed (error={})", ec.message());
+        LOG_TRACE("HTTPS session read ended (error={})", ec.message());
         m_handler->removeSession(m_id);
         return;
     }
@@ -80,7 +80,7 @@ void HttpsServerSession::onWrite(bool close, beast::error_code ec, std::size_t)
 {
     if (ec)
     {
-        LOG_TRACE("HTTPS write failed (error={})", ec.message());
+        LOG_TRACE("HTTPS session write failed (error={})", ec.message());
         m_handler->removeSession(m_id);
         return;
     }
@@ -104,7 +104,7 @@ void HttpsServerSession::onShutdown(beast::error_code ec)
 {
     if (ec && ec != boost::asio::error::eof)
     {
-        LOG_TRACE("HTTPS shutdown failed (error={})", ec.message());
+        LOG_TRACE("HTTPS session TLS shutdown incomplete (error={})", ec.message());
     }
 
     m_handler->removeSession(m_id);

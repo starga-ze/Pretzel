@@ -1,81 +1,14 @@
-/* collection.js — Insight › API Collection
- *
- * What this page is for
- * ---------------------
- * Configuration ▸ API Connector is where an operator DECLARES that an endpoint should be polled.
- * Nothing there can say whether it worked. This page is the other half of that sentence: for every
- * declared stream, is the cycle turning, is it turning on time, and what is coming back.
- *
- * Why the payload is not in the table
- * -----------------------------------
- * A hundred endpoints are a hundred different JSON schemas. There is no set of columns that means
- * anything across "list every address object" and "show system info" — put them in one table and the
- * table is empty in every cell but the two both happen to have. So the payload is never tabulated
- * across streams. What IS shared by every stream is the SHAPE OF THE CALL — when, how long, how big,
- * did it answer — and that is what the table shows, one row per stream, uniform and comparable. The
- * payload is opened one sample at a time, in the drawer, where the page can adapt to whatever that
- * single API returns.
- *
- * The unit: a stream
- * ------------------
- * One connector's one endpoint, on its own interval. Its identity is (connector, endpoint), it
- * belongs to a device, and the device belongs to a site — which is what the Site and Device choices at
- * the top of the page narrow by. One site is the site the sidebar names, shared with Infrastructure;
- * "All sites" is this page's own, because only here can the whole estate be read as one list.
- *
- * Declared vs observed
- * --------------------
- * GET /api/collection/overview joins the operator's declaration with what the collector actually
- * produced, and the difference between the two is the whole point. A stream is judged:
- *
- *   error     config says it cannot run (no credential bound, endpoint deleted, legacy shape).
- *             collectord refuses these at load, so they would otherwise sit at "never" forever.
- *   disabled  declared, deliberately switched off.
- *   never     declared and runnable, but nothing has come back yet — normal for the first minute
- *             after a commit, a problem after that.
- *   failing   the last poll came back not-ok. The error is on the row.
- *   stale     the last poll was fine, but it was too long ago for the interval — the cycle STOPPED.
- *             This is the state that a naive "last result: ok" display hides completely, and the one
- *             an operator most needs, because nothing about it looks wrong until you check the clock.
- *   live      turning, on time.
- *
- * "Stale" is deliberately generous — three intervals, floor 90 seconds — so that one skipped tick on
- * a busy appliance is not reported as an outage.
- *
- * Honesty about the payload
- * -------------------------
- * The Data tab derives its table from the response itself: it finds the record array, unions the
- * keys, and renders them. That is a GUESS about an unknown schema, and it is always one click from
- * Raw, which is the bytes the device sent, unmodified. Where the guess and the payload disagree, Raw
- * is the truth — which is why the raw response is stored and served verbatim rather than normalised
- * on the way in.
- *
- * Bodies are retained for the most recent samples per stream only (engined's CollectionService
- * prunes them); an older sample keeps its row and its timings but reports its payload as released
- * rather than pretending the poll returned nothing.
- */
 (function () {
   'use strict';
 
-  // Live re-runs exactly what the topbar's refresh button runs (NMS.onRefresh → load), on a timer.
-  // One minute: collection intervals are declared in minutes and hours, so a faster poll would
-  // redraw the same numbers, and the interval is stated on the button rather than left to be
-  // guessed at.
   const REFRESH_MS = 60000;
   const REFRESH_LABEL = '1m';
   const SAMPLE_PAGE = 50;
   const MAX_TABLE_COLS = 14;
-  const MAX_TABLE_ROWS = 300;    // beyond this the drawer is a scroll test, not a reading
+  const MAX_TABLE_ROWS = 300;
   const MAX_TREE_NODES = 4000;
 
-  // The site is a scope, not a filter: it travels to mgmtd, which enumerates only that site's
-  // streams. So switching sites is a re-fetch and the page has a real waiting state.
-  //
-  // This is the scale the ring's arc fills on, NOT a minimum hold — the page paints the moment the
-  // answer arrives. See finishFetching.
   const FETCH_PACE_MS = 2000;
-  // What is actually happening, in order. mgmtd reads the database directly here — there is no
-  // second daemon in the path and nothing is composed, so these say "fetch", not "render".
   const FETCH_STAGES = [
     'Requesting collection state',
     'Reading collection samples',
@@ -90,46 +23,41 @@
   const relAge = (s) => window.NMS.utils.relAge(s);
 
   const state = {
-    site: '',            // '' = none chosen; otherwise the sidebar's site
-    all: false,          // every site at once, whatever the sidebar names
-    device: '',          // one device's streams; '' = every device in scope
-    booting: true,       // first load after a restored scope
-    fetching: false,     // the ring owns the page until it finishes
-    answered: false,     // the response is in; the ring may complete
+    site: '',
+    all: false,
+    device: '',
+    booting: true,
+    fetching: false,
+    answered: false,
     live: true,
     streams: [],
     sites: [],
     orphans: 0,
     windowHours: 24,
     error: '',
-    // Drawer
-    sel: null,           // selected stream key
+    sel: null,
     tab: 'overview',
-    sample: null,        // { meta, body } of the sample whose payload is on screen
+    sample: null,
     sampleOid: '',
     sampleErr: '',
     sampleLoading: false,
-    rawPretty: true,     // Raw tab: reflowed for reading, or the exact stored bytes
+    rawPretty: true,
     list: { rows: [], cursor: null, status: '', loading: false },
   };
 
-  // Come back where you left off. Restoring is NOT a scope change: no ring, because the operator did
-  // not ask for anything — they returned to a page they were already on.
   state.site = window.NMS.utils.siteScope.get();
 
-  // Per browser tab, like a table's search and filters: part of what is being looked at right now.
   const VIEW_KEY = 'pz.collection.view';
   try {
     const saved = JSON.parse(sessionStorage.getItem(VIEW_KEY) || '{}');
     state.all = saved.all === true;
     state.device = typeof saved.device === 'string' ? saved.device : '';
-  } catch (_) { /* private mode — the page opens on the sidebar's site */ }
+  } catch (_) {  }
   function saveView() {
     try { sessionStorage.setItem(VIEW_KEY, JSON.stringify({ all: state.all, device: state.device })); }
-    catch (_) { /* private mode — the choice just does not survive a reload */ }
+    catch (_) {  }
   }
 
-  // What the request asks for: one site's oid, every site, or '' for the site list alone.
   const ALL = 'all';
   const scopeParam = () => (state.all ? ALL : state.site);
   const shownStreams = () =>
@@ -138,9 +66,6 @@
   let timer = null;
   let ringTimer = null;
   let fetchStart = 0;
-  // ── Stream judgement ────────────────────────────────────────────────────────
-  // One stream's interval decides how late is late. Three ticks, never less than 90 seconds: a
-  // single skipped poll is noise, two in a row is a stopped cycle.
   const staleAfterSec = (intervalSec) => Math.max(3 * (Number(intervalSec) || 60), 90);
 
   function ageSec(ts) {
@@ -162,8 +87,6 @@
     never: 'no data', disabled: 'disabled', error: 'config error',
   };
 
-  // Observed cadence: the median gap between consecutive samples in the spark series. Compared
-  // against the declared interval, this is what turns "it ran" into "it ran on schedule".
   function observedIntervalSec(s) {
     const pts = (s.spark || []).map(p => parseTs(p.at)).filter(Boolean);
     if (pts.length < 3) return null;
@@ -175,11 +98,6 @@
 
   const byKey = (key) => state.streams.find(s => s.key === key) || null;
 
-  // ── Waiting ─────────────────────────────────────────────────────────────────
-  // The same indicator Insight ▸ Infrastructure uses. The two pages fetch differently — that one
-  // asks a daemon to compose, this one reads the database — but from the operator's side both are
-  // "the scope changed, the page is getting it", and one waiting state for both is one thing to
-  // learn rather than two.
   function ringHtml() {
     return `<div class="col-panel col-fetching">
         <div class="col-ring-wrap">
@@ -199,8 +117,6 @@
     const fill = document.querySelector('.col-ring .cr-fill');
     if (!fill) return;
 
-    // 100% only once the answer is in hand: a full ring over an unfinished fetch turns "working"
-    // into "done, and nothing happened".
     const elapsed = Date.now() - fetchStart;
     const pct = Math.min(state.answered ? 1 : 0.9, elapsed / FETCH_PACE_MS);
     fill.setAttribute('stroke-dashoffset', (RING_C * (1 - pct)).toFixed(1));
@@ -226,9 +142,6 @@
     ringTimer = setInterval(tickRing, 40);
   }
 
-  // Paints as soon as the answer is in hand. The ring used to be held for a fixed two seconds so it
-  // would be legible, which put that two seconds on every site switch for a read that settles in
-  // tens of milliseconds. It now covers only the time actually spent waiting.
   function finishFetching(then) {
     if (!state.fetching) return then();
     clearInterval(ringTimer);
@@ -237,8 +150,6 @@
     then();
   }
 
-  // The streams on screen belong to the scope being left. Clearing them first is what makes the ring
-  // appear — otherwise they count as data already in hand.
   function enterScope(all) {
     state.all = all;
     state.site = window.NMS.utils.siteScope.get();
@@ -251,55 +162,41 @@
     load();
   }
 
-  // The site itself is shared with the sidebar, so a change made in either place arrives here. Bound
-  // once, or subscriptions would accumulate.
   let scopeBound = false;
   function bindScope() {
     if (scopeBound) return;
     scopeBound = true;
 
     window.NMS.utils.siteScope.subscribe((oid) => {
-      // The sidebar dropping a deleted site is not a request to leave "All sites".
       if (state.all && !oid) state.site = '';
       else enterScope(false);
     });
   }
 
   function chooseSite(value) {
-    // Writing the shared scope comes back through the subscription above; "All sites", and returning
-    // from it to the site the sidebar already names, change nothing there.
     if (value === ALL || value === window.NMS.utils.siteScope.get()) enterScope(value === ALL);
     else window.NMS.utils.siteScope.set(value);
   }
 
-  // ── Load ────────────────────────────────────────────────────────────────────
   async function load() {
     const asked = scopeParam();
     try {
-      // The scope travels with the request; with none chosen mgmtd answers with the site list alone,
-      // which is exactly what the page needs to ask the question.
       const d = await window.NMS.utils.fetchJSON(
         '/api/collection/overview?window=' + state.windowHours + '&site=' + encodeURIComponent(asked));
       if (!d) return;
-      // An answer for the scope just left can still arrive after the switch; that switch has its own
-      // request on the way.
       if (asked !== scopeParam()) return;
       state.streams = (Array.isArray(d.streams) ? d.streams : [])
         .sort((a, b) => (a.endpoint_name || '').localeCompare(b.endpoint_name || ''));
       state.sites = Array.isArray(d.sites) ? d.sites : [];
-      // Feeds the sidebar switcher; this page already holds the list, so it costs nothing.
       window.NMS.utils.siteScope.publish(state.sites);
       state.orphans = d.orphan_streams || 0;
       state.windowHours = d.window_hours || state.windowHours;
       state.error = '';
-      // The chosen device can lose its connector between two polls, or belong to another site.
       if (state.device && !state.streams.some(s => s.device_oid === state.device)) {
         state.device = '';
         saveView();
       }
 
-      // A remembered site can have been deleted between visits, and a first visit to a one-site
-      // estate has exactly one sensible answer. Both settled here, on the first answer only.
       if (state.booting) {
         state.booting = false;
         const known = (state.sites || []).map(x => x.oid);
@@ -321,14 +218,10 @@
     }
 
     state.answered = true;
-    // A ring that is up is torn down here; either way the page paints now.
     if (state.fetching) finishFetching(paint);
     else paint();
   }
 
-  // ── Shell ───────────────────────────────────────────────────────────────────
-  // Built once. Refreshes repaint the tiles and the table's rows — never the whole page, so the
-  // search box keeps focus and the drawer keeps its scroll position through a poll.
   function mount() {
     bindScope();
     const root = document.getElementById('contentBody');
@@ -386,9 +279,6 @@
     document.getElementById('colDrawerB').addEventListener('click', onDrawerClick);
   }
 
-  // ── Paint ───────────────────────────────────────────────────────────────────
-  // The whole page from current state. Called on load and on each poll, so the drawer is repainted
-  // in `live` mode — see paintDrawer.
   function paint() {
     paintScope();
     paintTiles();
@@ -396,12 +286,8 @@
     paintDrawer(true);
   }
 
-  // The scope decides which streams mgmtd enumerates at all, so with none chosen there is nothing to
-  // draw and the page says so rather than showing an empty grid that looks like an empty estate.
   const scopeChosen = () => !!scopeParam();
 
-  // Which site, then which of its devices. Above the tiles because it governs them as well as the
-  // table. Rebuilt only when it would read differently, so a refresh does not close an open list.
   let scopeDrawn = '';
   function paintScope() {
     const el = document.getElementById('colScope');
@@ -431,8 +317,6 @@
     const el = document.getElementById('colTiles');
     if (!el) return;
 
-    // Nothing to summarise before a scope is chosen, and nothing worth summarising while it is being
-    // fetched — a row of dashes under a spinning ring is noise.
     if (!scopeChosen() || state.fetching) { el.innerHTML = ''; return; }
 
     const rows = shownStreams();
@@ -469,25 +353,17 @@
            'across streams in scope');
   }
 
-  // ── The table ───────────────────────────────────────────────────────────────
-  // Streams are grouped by the device they are collected from: a connector belongs to exactly one
-  // device, so this is the estate's own hierarchy (site → device → its APIs), and "is this box
-  // answering" is the question the table is scanned for. With every site listed the heading names the
-  // site too.
   const siteText = (s) => s.site_name || 'No site';
   const deviceText = (s) =>
     (state.all ? siteText(s) + ' / ' : '')
     + ([s.device_name, s.device_target].filter(Boolean).join(' · ') || 'Unknown device');
 
-  // Worst first. The same order sorts the Status column and floats the devices that need attention.
   const HEALTH_ORDER = ['error', 'failing', 'stale', 'never', 'live', 'disabled'];
   const healthRank = (s) => HEALTH_ORDER.indexOf(healthOf(s));
   const HEALTH_CLASS = {
     live: 'st-ok', failing: 'st-fail', error: 'st-fail', stale: 'st-warn', never: 'st-never', disabled: 'st-never',
   };
 
-  // Where each device's heading stands: its site's devices together, and within a site the ones that
-  // need looking at first.
   let deviceRanks = new Map();
   function rankDevices() {
     const urgency = (s) => ({ error: 0, failing: 0, stale: 1, never: 2 }[healthOf(s)] ?? 3);
@@ -504,7 +380,6 @@
     deviceRanks = new Map(order.map((g, i) => [g.k, i]));
   }
 
-  // Out of the same polls the bars draw, the newest SPARK_POINTS, so the figure and the bars agree.
   function endpointCell(s) {
     const pts = s.spark || [];
     const sub = [(s.api_type || '').toUpperCase(), pts.length ? `${pts.filter(p => p.ok).length}/${pts.length} ok` : '']
@@ -559,7 +434,6 @@
       { key: 'endpoint', label: 'Endpoint', cls: 'col-ep', width: 28, min: 160, filter: 'text',
         text: (s) => s.endpoint_path, cell: endpointCell },
       { key: 'spark', label: 'Recent Polls', cls: 'col-polls', width: 9, min: 140, cell: sparkHtml },
-      // Like Expiry: a filter on an age would stop being true while it is being read.
       { key: 'last', label: 'Last Collected', cls: 'col-last', width: 9, min: 116, filter: false, search: false,
         text: (s) => (s.last ? relAge(s.last.at) : ''),
         sortValue: (s) => (s.last ? parseTs(s.last.at)?.getTime() : null), cell: lastCell },
@@ -572,9 +446,6 @@
     ],
   });
 
-  // No "last polled" summary for the page: streams run on their own intervals, so the newest sample
-  // says nothing about the slowest one, and each row carries its own age. This says only that a
-  // refresh failed and the screen is not current.
   function paintTools() {
     const stamp = document.getElementById('colStamp');
     if (stamp) stamp.textContent = state.error ? 'Refresh failed — showing last known' : '';
@@ -591,8 +462,6 @@
     if (state.fetching) { el.innerHTML = ringHtml(); return; }
     if (state.booting && scopeChosen()) { el.innerHTML = ''; return; }
 
-    // The sidebar gates the link until a site is named. This is the answer for anyone who arrived by
-    // URL anyway.
     if (!scopeChosen()) {
       const sites = state.sites || [];
       el.innerHTML = `<div class="col-panel">
@@ -607,8 +476,6 @@
     }
 
     rankDevices();
-    // Mounted once and then only given new rows, so a refresh does not take the search box away from
-    // somebody typing in it.
     if (document.getElementById('colTable')) table.setRows(shownStreams());
     else {
       el.innerHTML = '<div id="colTable"></div>';
@@ -628,19 +495,8 @@
     return 'every ' + txt;
   }
 
-  // One bar per poll: height is latency, colour is outcome. A failed poll has no latency worth
-  // plotting, so it is drawn full height in red — a break in the rhythm should be the loudest thing
-  // in the row, not the shortest bar.
-  //
-  // Bars keep a fixed narrow width instead of dividing the track between them, and the series is
-  // anchored to the RIGHT edge. Dividing would make three samples read as three fat blocks and
-  // thirty as hairlines — the same rhythm drawn two unrelated ways — and floating the last bar
-  // wherever the count happened to end would put "now" in a different place on every row. Anchored
-  // right, the newest poll is always against the Last-collected column, and a short history simply
-  // leaves the track empty behind it, which is the honest picture. A column dragged narrower crops the
-  // oldest bars ("slice", anchored right) instead of squeezing them all.
   const BAR_W = 4, BAR_GAP = 2;
-  const SPARK_POINTS = 20;   // the newest polls the overview sends per stream (kSparkPoints)
+  const SPARK_POINTS = 20;
 
   function sparkHtml(s) {
     const pts = s.spark || [];
@@ -649,8 +505,8 @@
     const W = SPARK_POINTS * (BAR_W + BAR_GAP) - BAR_GAP, H = 26;
     const step = BAR_W + BAR_GAP;
     const fit = Math.max(1, Math.floor((W + BAR_GAP) / step));
-    const shown = pts.slice(-fit);                       // newest survive a long history
-    const x0 = W - (shown.length * step - BAR_GAP);      // right-anchored
+    const shown = pts.slice(-fit);
+    const x0 = W - (shown.length * step - BAR_GAP);
     const max = Math.max(1, ...shown.map(p => Number(p.latency_ms) || 0));
 
     const bars = shown.map((p, i) => {
@@ -668,7 +524,6 @@
     return `<svg class="col-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMaxYMid slice"><title>${esc(title)}</title>${bars}</svg>`;
   }
 
-  // ── Drawer ──────────────────────────────────────────────────────────────────
   function openStream(key) {
     const s = byKey(key);
     if (!s) return;
@@ -690,10 +545,6 @@
     paintDrawer();
   }
 
-  // `live` marks the call as coming from the background poll rather than from something the operator
-  // did. A poll may refresh Overview — that tab IS live data — but must not touch Samples, Data or
-  // Raw: those are a reading of one fixed sample, and rebuilding them every 15 seconds would collapse
-  // an opened JSON tree and throw away the scroll position mid-sentence.
   function paintDrawer(live) {
     const drawer = document.getElementById('colDrawer');
     const overlay = document.getElementById('colOverlay');
@@ -727,7 +578,6 @@
     const rate = total ? (ok / total) * 100 : null;
     const obs = observedIntervalSec(s);
     const declared = Number(s.interval_sec) || 0;
-    // A quarter off the declared interval is drift worth naming; anything less is scheduler jitter.
     const drift = (obs && declared) ? Math.abs(obs - declared) / declared : 0;
 
     let banner = '';
@@ -834,9 +684,6 @@
         l.loading ? 'Loading…' : l.cursor ? 'Load older samples' : 'No older samples in retention'}</button>`;
   }
 
-  // ── Payload views ───────────────────────────────────────────────────────────
-  // Which sample is on screen only needs saying when it is not the latest one — otherwise the Data
-  // and Raw tabs are simply "what this endpoint is returning", which is what the operator assumed.
   function payloadHeader(s) {
     const m = state.sample && state.sample.meta;
     if (!m || !s.last || String(s.last.oid) === String(m.oid)) return '';
@@ -891,11 +738,6 @@
        <div class="col-sec">Full structure</div><div class="col-tree">${treeHtml(parsed.value)}</div>`;
   }
 
-  // Raw is the stored response. Devices send it minified — one 64 KB line is unreadable — so it is
-  // reflowed by default and the exact bytes are one click away. Reflowing only ever changes
-  // whitespace, and where that is not good enough (a truncated body, a checksum, anything where the
-  // literal bytes are the point) Exact is the same text untouched. Copy and Download always take
-  // what is on screen, so what you paste is what you were reading.
   function rawHtml(s) {
     const gate = payloadGate(s);
     if (gate !== null) return gate;
@@ -904,8 +746,6 @@
     const pretty = state.rawPretty ? formatBody(state.sample.body) : null;
     const shown = pretty ? pretty.text : state.sample.body;
 
-    // The toggle is pointless on a payload that has no other form — offering it would imply the
-    // page is withholding a nicer one.
     const canPretty = !!(pretty || formatBody(state.sample.body));
     const toggle = canPretty
       ? `<button class="col-btn" id="colFmt" type="button">${state.rawPretty ? 'Exact bytes' : 'Reflow'}</button>`
@@ -926,7 +766,6 @@
        <pre class="col-raw" id="colRaw">${esc(shown)}</pre>`;
   }
 
-  // The on-screen text, whichever form is showing — what Copy and Download hand over.
   function shownBody() {
     const body = state.sample ? state.sample.body : '';
     if (!state.rawPretty) return body || '';
@@ -934,8 +773,6 @@
     return p ? p.text : (body || '');
   }
 
-  // Reflow a payload for reading, or null when there is nothing to reflow (plain text, or a body cut
-  // mid-structure by the collector's cap, which cannot parse and must not be guessed at).
   function formatBody(text) {
     const t = String(text == null ? '' : text).trim();
     if (!t) return null;
@@ -951,8 +788,6 @@
     return null;
   }
 
-  // Indent XML by nesting depth. An element whose entire content is text stays on one line —
-  // <member>10.0.0.1</member> broken across three lines is more indentation than information.
   function prettyXml(src) {
     const doc = new DOMParser().parseFromString(src, 'application/xml');
     if (doc.querySelector('parsererror') || !doc.documentElement) return null;
@@ -973,7 +808,6 @@
       if (t[0] !== '<') { out.push(pad + t); continue; }
 
       const selfClosing = t.slice(-2) === '/>' || t.indexOf('<?') === 0 || t.indexOf('<!') === 0;
-      // <tag>text</tag> — collapse the three tokens onto one line.
       if (!selfClosing && tokens[i + 1] && tokens[i + 1][0] !== '<' &&
           tokens[i + 2] && tokens[i + 2].trim().indexOf('</') === 0) {
         out.push(pad + t + tokens[i + 1].trim() + tokens[i + 2].trim());
@@ -1029,7 +863,6 @@
     }
   }
 
-  // ── Sample fetches ──────────────────────────────────────────────────────────
   async function loadSample(oid) {
     state.sampleLoading = true;
     state.sampleErr = '';
@@ -1072,11 +905,6 @@
     paintDrawer();
   }
 
-  // ── Payload shaping ─────────────────────────────────────────────────────────
-  // Everything below is a best-effort reading of an unknown schema. It never mutates and never hides
-  // the original — Raw is one tab away, and any disagreement between the two is resolved in Raw's
-  // favour.
-
   function parsePayload(text) {
     const t = String(text == null ? '' : text).trim();
     if (!t) return { kind: 'text', value: '' };
@@ -1103,9 +931,6 @@
     return { kind: 'text', value: text };
   }
 
-  // XML → plain object, in the convention PAN-OS responses are usually read with: attributes carry an
-  // `@` prefix, repeated siblings collapse into an array, an element that is only text becomes that
-  // text. Lossless enough for a reading, and the Raw tab holds the original either way.
   function xmlToObj(el) {
     const out = {};
     for (let i = 0; i < el.attributes.length; i++) out['@' + el.attributes[i].name] = el.attributes[i].value;
@@ -1137,9 +962,6 @@
 
   const isRecord = (v) => v && typeof v === 'object' && !Array.isArray(v);
 
-  // Where the repeating rows live. The named paths are tried first because PAN-OS puts them in the
-  // same two places every time and guessing would only ever agree with them; the sweep afterwards is
-  // for every other API, and simply takes the biggest array of objects it can find.
   const KNOWN_PATHS = [
     ['result', 'entry'], ['response', 'result', 'entry'], ['result', 'members', 'entry'],
     ['result', 'rules', 'entry'], ['entry'], ['result'], ['data'], ['items'], ['records'], ['rows'],
@@ -1172,9 +994,6 @@
     return best || { records: null, path: '' };
   }
 
-  // Columns are the union of the records' keys. Identity-ish fields lead — a table whose first column
-  // is an internal flag reads as noise however correct it is — and the rest follow by how many
-  // records actually carry them, so sparse extras sink to the right instead of pushing rows wide.
   const LEAD_KEYS = ['@name', 'name', '@uuid', 'uuid', 'id', '@id', '@loc', '@location', 'location',
                      '@vsys', 'vsys', 'type', '@type', 'description'];
 
@@ -1194,18 +1013,13 @@
     if (v === null || v === undefined || v === '') return `<span class="col-null">—</span>`;
     if (typeof v !== 'object') return esc(String(v));
 
-    // PAN-OS wraps every list of scalars as { member: [...] }; unwrapping it is the difference
-    // between a readable cell and a chip that has to be opened to learn it holds two names.
     if (!Array.isArray(v) && v.member !== undefined) {
       const m = Array.isArray(v.member) ? v.member : [v.member];
       if (m.every(x => typeof x !== 'object')) return esc(m.join(', '));
     }
     if (!Array.isArray(v) && Object.keys(v).length === 1) {
       const [k] = Object.keys(v);
-      // XML text node — the wrapper carries nothing.
       if (k === '#text') return esc(String(v[k]));
-      // A lone scalar under a lone key ({"enable":"no"}) says more spelled out than a chip reading
-      // "{1}" that has to be hovered to learn the same thing.
       if (v[k] === null || typeof v[k] !== 'object') return esc(`${k}=${v[k]}`);
     }
 
@@ -1236,8 +1050,6 @@
         <thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>${more}${cut}`;
   }
 
-  // Collapsible structure view. Depth-first with a node budget: an address-object dump can carry
-  // thousands of nodes, and a page that locks up rendering them is worse than one that says so.
   function treeHtml(value) {
     let budget = MAX_TREE_NODES;
 
@@ -1262,7 +1074,6 @@
       if (!entries.length) return `<div class="leaf">${label}<span class="z">${Array.isArray(v) ? '[]' : '{}'}</span></div>`;
 
       const summary = `${label}<span class="z">${Array.isArray(v) ? `[${v.length}]` : `{${entries.length}}`}</span>`;
-      // Only the first two levels start open: deeper than that and the point of a tree is lost.
       return `<details ${depth < 2 ? 'open' : ''}><summary>${summary}</summary>${
         entries.map(([k, x]) => walk(x, k, depth + 1)).join('')}</details>`;
     };
@@ -1273,7 +1084,6 @@
       : html;
   }
 
-  // ── Formatting ──────────────────────────────────────────────────────────────
   const fmtTs = (s) => window.NMS.utils.fmtTs(s) === '—' ? (s || '—') : window.NMS.utils.fmtTs(s);
 
   function fmtBytes(n) {
@@ -1284,7 +1094,6 @@
     return (v / 1048576).toFixed(1) + ' MB';
   }
 
-  // ── Lifecycle ───────────────────────────────────────────────────────────────
   function schedule() {
     clearInterval(timer);
     timer = null;

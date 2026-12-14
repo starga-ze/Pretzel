@@ -12,6 +12,7 @@
 #include "ipc/IpcProtocol.h"
 #include "util/Logger.h"
 #include "util/Secret.h"
+#include "util/LogThrottle.h"
 
 #include <memory>
 
@@ -27,15 +28,8 @@ namespace
 
 constexpr auto kInterval = std::chrono::seconds(60);
 
-// A device whose api-key has not arrived yet is not a device that has been probed. The keys come
-// from engined over IPC moments after start, and a config commit RESTARTS this daemon — so the
-// first cycle after adding a SASE device routinely fires before its key exists, skips the device,
-// and leaves it unprobed for a full interval. The topology page then has a tenant with no
-// infrastructure and says so, on a device the operator has just finished configuring. When that
-// happens the next cycle comes in seconds instead.
 constexpr auto kKeyRetry = std::chrono::seconds(3);
 
-// Split "https://host[:port]/path" into its parts. Requires https; defaults port 443, path "/".
 struct ParsedUrl
 {
     std::string host;
@@ -48,7 +42,7 @@ ParsedUrl parseUrl(const std::string& url)
 {
     ParsedUrl r;
     if (url.rfind("https://", 0) != 0)
-        return r;   // require TLS — the api-key must never cross a plaintext hop
+        return r;
 
     const std::string rest = url.substr(8);
     const auto slash = rest.find('/');
@@ -76,9 +70,6 @@ ParsedUrl parseUrl(const std::string& url)
     return r;
 }
 
-// Seal an api-key with the credential store and hand it to engined for sase_device.api_key_enc.
-// Returns false when the store is unavailable, so the caller can say so rather than reporting a save
-// that did not happen. The plaintext never crosses the socket — only the sealed blob.
 bool sealAndStoreApiKey(CollectordServiceManager& sm, const std::string& oid, const std::string& apiKey)
 {
     auto sealed = pz::util::secret::encrypt(apiKey);
@@ -106,8 +97,6 @@ StatusController::StatusController(boost::asio::io_context& ioc) : m_ioc(ioc)
 {
 }
 
-// This is the SASE counterpart of probed's ProbeResult — a target is in exactly one of alive/down
-// once probed; unconfigured ones are in neither, so engined leaves their status untouched.
 void StatusController::report(CollectordServiceManager& sm) const
 {
     json payload;
@@ -135,14 +124,12 @@ void StatusController::tick(std::chrono::steady_clock::time_point now, const Api
         return;
     m_lastRun = now;
 
-    // Whatever is already known, before firing this cycle's probes. A cycle that finds nothing new
-    // still re-states the last verdicts, which is what keeps a target from ageing out of the answer.
     report(sm);
 
     const auto& site = pz::config::Config::section(pz::config::scope::kPretzel, "site");
     const auto devices = site.value("sase_devices", json::array());
 
-    bool deferred = false;   // at least one configured device is still waiting for its key
+    bool deferred = false;
     for (const auto& d : devices)
     {
         if (!d.is_object())
@@ -155,31 +142,30 @@ void StatusController::tick(std::chrono::steady_clock::time_point now, const Api
 
         const auto health = d.value("health", json::object());
         const std::string url = health.value("url", std::string());
-        // The api-key is not in config — it comes sealed from engined, opened into ApiService's cache
-        // keyed by the device oid (same fetch as issued keys).
         const std::string apiKey = api.issuedKey(oid);
         if (url.empty())
-            continue;   // not configured for health — unknown, and nothing to wait for
+            continue;
         if (apiKey.empty())
         {
-            // Configured, but the key is not here yet. That is a wait, not a verdict: leaving it
-            // unprobed is right, waiting a full interval to try again is not.
             deferred = true;
             continue;
         }
 
         if (m_inFlight[target])
-            continue;   // a probe from a previous slow cycle is still running
+            continue;
 
         const ParsedUrl u = parseUrl(url);
         if (!u.ok)
         {
             m_result[target] = false;
-            LOG_WARN("sase probe url is not a valid https url (target={})", target);
+            static pz::util::LogThrottle s_badUrlThrottle{std::chrono::seconds(60)};
+            if (s_badUrlThrottle.allow())
+                LOG_WARN("SASE health probe skipped: health URL is not a valid https URL; device reported down — fix "
+                         "the device's health URL (target={}, suppressed={})",
+                         target, s_badUrlThrottle.suppressed());
             continue;
         }
 
-        // Body defaults to {} but is normally {"serviceType":"all","addrType":"all","location":"all"}.
         std::string body = "{}";
         if (health.contains("body"))
             body = health["body"].is_string() ? health["body"].get<std::string>() : health["body"].dump();
@@ -191,15 +177,12 @@ void StatusController::tick(std::chrono::steady_clock::time_point now, const Api
         req.target = u.path;
         req.headers = {{"header-api-key", apiKey}, {"Content-Type", "application/json"}};
         req.body = std::move(body);
-        req.verifyCa = true;   // Prisma Access serves a CA-signed cert — verify the chain, no pinning
-        // getPrismaAccessIP is slow (~8s observed); the default 8s deadline races it, so give it room.
+        req.verifyCa = true;
         req.timeout = std::chrono::seconds(25);
 
         m_inFlight[target] = true;
-        LOG_TRACE("sase probe start (target={}, host={})", target, u.host);
+        LOG_TRACE("SASE health probe sent (target={}, host={})", target, u.host);
 
-        // `sm` outlives every probe — the service manager is owned by the core for the life of the
-        // process, the same lifetime the collector jobs rely on for their back-pointers.
         CollectordServiceManager* const manager = &sm;
         pz::http::requestAsync(m_ioc, std::move(req), [this, target, manager](pz::http::ClientResponse res) {
             m_inFlight[target] = false;
@@ -209,25 +192,18 @@ void StatusController::tick(std::chrono::steady_clock::time_point now, const Api
                 const auto parsed = json::parse(res.body, nullptr, false);
                 ok = parsed.is_object() && parsed.value("status", std::string()) == "success";
                 if (ok)
-                    m_egress[target] = parsed;   // cache the egress-IP payload for engined to store
+                    m_egress[target] = parsed;
             }
             m_result[target] = ok;
-            LOG_TRACE("sase probe result (target={}, status={}, ok={})", target, res.status, ok);
+            LOG_DEBUG("SASE health probe result (target={}, http_status={}, ok={})", target, res.status, ok);
 
-            // Report as soon as the cycle is done, not on the next tick. A commit restarts this
-            // daemon, so a newly added SASE device is probed within a second — but its egress
-            // document used to sit in this cache until the following tick, a full interval later.
-            // For the whole of that minute the topology page had a tenant with no infrastructure and
-            // said so, on a device the operator had just finished configuring. Nothing was broken;
-            // the answer simply had not been handed over yet.
             for (const auto& [t, running] : m_inFlight)
                 if (running)
-                    return;   // siblings still out; the last one home does the reporting
+                    return;
             report(*manager);
         });
     }
 
-    // Rewind the clock so the next cycle lands in kKeyRetry rather than kInterval.
     if (deferred)
         m_lastRun = now - (kInterval - kKeyRetry);
 }
@@ -255,10 +231,6 @@ const std::unordered_map<std::string, nlohmann::json>& StatusController::egressR
     return m_egress;
 }
 
-// On-demand SASE device health test: run getPrismaAccessIP with the operator's api-key, and on
-// success seal the api-key and hand it to engined for sase_device.api_key_enc. This is both the
-// "does it work?" check and how the api-key gets persisted (it never touches running_config),
-// mirroring how a keygen test both validates and stores an NGFW key.
 void StatusController::runSaseTest(ApiService& api, CollectordServiceManager& sm, std::uint32_t seqNo,
                                    const json& input)
 {
@@ -268,14 +240,10 @@ void StatusController::runSaseTest(ApiService& api, CollectordServiceManager& sm
     ctx->seqNo = seqNo;
     ctx->input = input;
 
-    // Backstop: mgmtd holds a browser on this seqNo, so a throw must not leave the ticket pending.
     try
     {
     const std::string oid = input.value("oid", std::string());
     const std::string url = input.value("url", std::string());
-    // The browser carries the plaintext key only in the moment it was pasted; from then on it renders
-    // bullets and sends none, so fall back to the key already stored for this device. A key that came
-    // from the operator is (re-)sealed on success below; a stored one is already where it belongs.
     std::string apiKey = input.value("api_key", std::string());
     const bool keyFromOperator = !apiKey.empty();
     if (apiKey.empty())
@@ -317,7 +285,7 @@ void StatusController::runSaseTest(ApiService& api, CollectordServiceManager& sm
     req.target = path;
     req.headers = {{"header-api-key", apiKey}, {"Content-Type", "application/json"}};
     req.body = std::move(body);
-    req.verifyCa = true;   // Prisma Access serves a CA-signed cert
+    req.verifyCa = true;
     req.timeout = std::chrono::seconds(25);
 
     pz::http::requestAsync(ctx->sm->ioContext(), std::move(req),
@@ -342,20 +310,12 @@ void StatusController::runSaseTest(ApiService& api, CollectordServiceManager& sm
         ctx->out["ok"] = ok;
         ctx->out["message"] = ok ? "SASE health check passed — api-key saved" : note;
 
-        // Hand back what the tenant actually answered — the same document the periodic probe caches
-        // in sase_device.egress_result (the egress IP list is the point of the call, so the operator
-        // wants to read it, not just see a green tick). A non-JSON body travels as raw text so an
-        // error page is still visible rather than silently dropped.
         ctx->out["http_status"] = res.status;
         if (!parsed.is_discarded())
             ctx->out["egress"] = parsed;
         else if (!res.body.empty())
             ctx->out["egress_raw"] = res.body;
 
-        // A key the operator just entered is proven by this call, so persist it now. One that came
-        // from the store is already there. Cache it locally in the same breath: the fetch from engined
-        // happens once at startup, so a key that only made the round trip would be invisible to the
-        // next test and to the periodic probe until collectord restarts.
         if (ok && keyFromOperator)
         {
             if (sealAndStoreApiKey(*ctx->sm, oid, apiKey))
@@ -369,7 +329,7 @@ void StatusController::runSaseTest(ApiService& api, CollectordServiceManager& sm
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("sase test failed to start (seq={}, error={})", seqNo, e.what());
+        LOG_WARN("SASE health test not started: request is malformed (seq={}, error={})", seqNo, e.what());
         json out;
         out["ok"] = false;
         out["steps"] = json::object();
@@ -378,11 +338,6 @@ void StatusController::runSaseTest(ApiService& api, CollectordServiceManager& sm
     }
 }
 
-// Store a SASE device's health api-key without calling the device. The operator pastes the api-key
-// while creating the device and saves; the key must not sit in the browser waiting for someone to
-// press Test, and it must never reach running_config (append-versioned and shown verbatim in the
-// review diff). So it is sealed here and stored in sase_device.api_key_enc, the same column a passing
-// test writes — engined upserts, so this works before the device projection exists.
 void StatusController::storeApiKey(ApiService& api, CollectordServiceManager& sm, std::uint32_t seqNo,
                                    const json& input)
 {
@@ -401,24 +356,21 @@ void StatusController::storeApiKey(ApiService& api, CollectordServiceManager& sm
         }
         else if (!sealAndStoreApiKey(sm, oid, apiKey))
         {
-            LOG_WARN("sase api-key not stored — credential store unavailable (oid={})", oid);
+            LOG_ERROR("SASE API key not stored: secret store unavailable — check credentials.key (oid={})", oid);
             out["ok"] = false;
             out["message"] = "the credential store is unavailable — the api-key was not saved";
         }
         else
         {
-            // engined now owns the durable copy, but collectord fetches the issued keys only once at
-            // startup: without this the key the operator just saved cannot be found by the test they
-            // press two seconds later, nor by the periodic probe.
             api.rememberIssuedKey(oid, apiKey);
-            LOG_INFO("sase api-key sealed and sent to engined (oid={})", oid);   // never log the key
+            LOG_INFO("SASE API key stored (oid={})", oid);
             out["ok"] = true;
             out["message"] = "api-key saved";
         }
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("sase api-key store failed (seq={}, error={})", seqNo, e.what());
+        LOG_WARN("SASE API key store request failed: request is malformed (seq={}, error={})", seqNo, e.what());
         out["ok"] = false;
         out["message"] = std::string("the api-key could not be saved: ") + e.what();
     }

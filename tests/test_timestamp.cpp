@@ -1,9 +1,3 @@
-// ISO-8601 UTC, the format three places were producing by hand.
-//
-// The trailing Z is the part that matters: it is what tells an IdP the value is UTC rather than
-// local time, and a SAML clock-skew window is judged against it. A copy that drifted would not
-// fail loudly — it would make a skew check compare two things measured differently.
-
 #include "algorithm/Timestamp.h"
 
 #include <gtest/gtest.h>
@@ -16,14 +10,12 @@ using namespace std::chrono;
 
 TEST(UtcTimestamp, RendersAKnownInstantExactly)
 {
-    // 2026-09-15T04:05:06Z as seconds since the epoch.
     const auto at = system_clock::time_point(seconds(1789445106));
     EXPECT_EQ("2026-09-15T04:05:06Z", utcTimestamp(at));
 }
 
 TEST(UtcTimestamp, IsUtcRatherThanLocalTime)
 {
-    // The epoch itself: any local-time rendering outside UTC would show a different hour or date.
     EXPECT_EQ("1970-01-01T00:00:00Z", utcTimestamp(system_clock::time_point{}));
 }
 

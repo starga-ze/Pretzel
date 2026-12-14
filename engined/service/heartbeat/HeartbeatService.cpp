@@ -19,6 +19,7 @@ namespace pz::engined
 
 namespace
 {
+constexpr int kMissedRoundsBeforeWarn = 3;
 
 std::chrono::milliseconds pollInterval()
 {
@@ -63,7 +64,7 @@ void HeartbeatService::start()
         m_daemonMap[daemon] = DaemonEntry{};
     }
 
-    LOG_INFO("heartbeat service started (targets={})", targets().size());
+    LOG_DEBUG("Heartbeat service started (daemons={})", targets().size());
 }
 
 std::unique_ptr<EnginedEvent> HeartbeatService::schedule(std::chrono::steady_clock::time_point now)
@@ -72,7 +73,7 @@ std::unique_ptr<EnginedEvent> HeartbeatService::schedule(std::chrono::steady_clo
     {
         if (now - m_roundStartedAt >= responseTimeout())
         {
-            LOG_DEBUG("response timeout, finalizing round");
+            LOG_TRACE("Heartbeat round closed on timeout");
             markTimeoutsAsDead();
             m_roundActive = false;
             m_pendingCount = 0;
@@ -114,7 +115,7 @@ void HeartbeatService::handleEvent(EnginedServiceManager& serviceManager, const 
                 std::make_unique<HeartbeatAction>(HeartbeatActionType::SendHeartbeatRequest, daemon));
         }
 
-        LOG_TRACE("sent heartbeat requests (daemons={})", m_pendingCount);
+        LOG_TRACE("Heartbeat requests sent (daemons={})", m_pendingCount);
         break;
     }
 
@@ -123,7 +124,7 @@ void HeartbeatService::handleEvent(EnginedServiceManager& serviceManager, const 
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("ReceiveHeartbeatResponse has empty message");
+            LOG_WARN("Heartbeat response dropped: event carries no message");
             return;
         }
 
@@ -139,7 +140,7 @@ void HeartbeatService::handleEvent(EnginedServiceManager& serviceManager, const 
     }
 
     default:
-        LOG_WARN("unhandled event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Heartbeat event dropped: unhandled type (type={})", static_cast<std::uint32_t>(event.type()));
         break;
     }
 }
@@ -157,7 +158,7 @@ void HeartbeatService::handleAction(EnginedServiceManager& serviceManager, const
 
         auto msg = std::make_unique<pz::ipc::IpcMessage>(std::move(header));
 
-        LOG_TRACE("Tx HeartbeatRequest (dst={})", pz::ipc::IpcProtocol::daemonToStr(action.dst()));
+        LOG_TRACE("Heartbeat request sent (dst={})", pz::ipc::IpcProtocol::daemonToStr(action.dst()));
 
         serviceManager.txRouter().handleIpcMessage(std::move(msg));
         break;
@@ -175,14 +176,14 @@ void HeartbeatService::handleAction(EnginedServiceManager& serviceManager, const
         auto msg = std::make_unique<pz::ipc::IpcMessage>(std::move(header));
         msg->setPayload(reinterpret_cast<const std::uint8_t*>(jsonStr.data()), jsonStr.size());
 
-        LOG_TRACE("Tx HeartbeatResult to mgmtd");
+        LOG_TRACE("Heartbeat result sent to mgmtd");
 
         serviceManager.txRouter().handleIpcMessage(std::move(msg));
         break;
     }
 
     default:
-        LOG_WARN("unhandled action (type={})", static_cast<std::uint32_t>(action.type()));
+        LOG_WARN("Heartbeat action dropped: unhandled type (type={})", static_cast<std::uint32_t>(action.type()));
         break;
     }
 }
@@ -194,7 +195,8 @@ void HeartbeatService::onHeartbeatResponse(EnginedServiceManager& serviceManager
     auto it = m_daemonMap.find(src);
     if (it == m_daemonMap.end())
     {
-        LOG_WARN("unexpected response (daemon={})", pz::ipc::IpcProtocol::daemonToStr(src));
+        LOG_DEBUG("Heartbeat response ignored: daemon is not monitored (daemon={})",
+                  pz::ipc::IpcProtocol::daemonToStr(src));
         return;
     }
 
@@ -202,7 +204,7 @@ void HeartbeatService::onHeartbeatResponse(EnginedServiceManager& serviceManager
 
     if (!entry.pending)
     {
-        LOG_TRACE("duplicate response (daemon={})", pz::ipc::IpcProtocol::daemonToStr(src));
+        LOG_TRACE("Heartbeat response ignored: duplicate or late (daemon={})", pz::ipc::IpcProtocol::daemonToStr(src));
         return;
     }
 
@@ -214,7 +216,13 @@ void HeartbeatService::onHeartbeatResponse(EnginedServiceManager& serviceManager
     entry.latencyMs = latency;
     --m_pendingCount;
 
-    LOG_TRACE("response (daemon={}, latency_ms={})", pz::ipc::IpcProtocol::daemonToStr(src), latency);
+    if (entry.reportedDown)
+        LOG_INFO("Daemon answering heartbeats again (daemon={}, missed_rounds={}, latency_ms={})",
+                 pz::ipc::IpcProtocol::daemonToStr(src), entry.missedRounds, latency);
+    entry.reportedDown = false;
+    entry.missedRounds = 0;
+
+    LOG_TRACE("Heartbeat response (daemon={}, latency_ms={})", pz::ipc::IpcProtocol::daemonToStr(src), latency);
 
     if (m_pendingCount <= 0)
     {
@@ -234,7 +242,19 @@ void HeartbeatService::markTimeoutsAsDead()
             entry.pending = false;
             entry.alive = false;
             entry.latencyMs = -1;
-            LOG_DEBUG("heartbeat timed out (daemon={})", pz::ipc::IpcProtocol::daemonToStr(daemon));
+            ++entry.missedRounds;
+            if (!entry.reportedDown && entry.missedRounds >= kMissedRoundsBeforeWarn)
+            {
+                entry.reportedDown = true;
+                LOG_WARN("Daemon not answering heartbeats; shown as down in Monitor — check that it is running "
+                         "(daemon={}, missed_rounds={})",
+                         pz::ipc::IpcProtocol::daemonToStr(daemon), entry.missedRounds);
+            }
+            else
+            {
+                LOG_DEBUG("Heartbeat missed (daemon={}, missed_rounds={})", pz::ipc::IpcProtocol::daemonToStr(daemon),
+                          entry.missedRounds);
+            }
         }
     }
 }

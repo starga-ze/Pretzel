@@ -34,9 +34,6 @@ private:
 
     std::unique_ptr<pz::ipc::IpcClient> m_ipcClient;
 
-    // Drives outbound device calls (pz::http::requestAsync). collectord serves no HTTP of its own,
-    // so unlike mgmtd there is no HttpServer to host the context — it is pumped directly from
-    // CollectordProcess::tick(), and every completion handler therefore runs on the main loop.
     std::unique_ptr<boost::asio::io_context> m_ioContext;
 
     std::unique_ptr<CollectordProcess> m_process;

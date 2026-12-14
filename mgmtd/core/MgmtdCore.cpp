@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <thread>
+#include <unistd.h>
 
 namespace
 {
@@ -30,7 +31,7 @@ MgmtdCore::MgmtdCore() : Core("mgmtd")
 
 bool MgmtdCore::onInit()
 {
-    LOG_INFO("mgmtd: starting up");
+    LOG_INFO("mgmtd starting: management console and web API (pid={})", ::getpid());
 
     if (!loadHttpConfig())
     {
@@ -40,7 +41,8 @@ bool MgmtdCore::onInit()
     m_ipcClient = std::make_unique<pz::ipc::IpcClient>(ipcConfig(), pz::ipc::IpcDaemon::Mgmtd);
     if (!m_ipcClient->init())
     {
-        LOG_WARN("IPC client unavailable — running in metrics-only mode");
+        LOG_WARN("mgmtd running without IPC: console serves metrics only; logins, commits and device actions are "
+                 "unavailable until ipcd is reachable and mgmtd is restarted");
         m_ipcClient.reset();
     }
 
@@ -49,8 +51,6 @@ bool MgmtdCore::onInit()
 
     auto httpHandler = std::make_shared<pz::http::HttpHandler>();
 
-    // The pretzel-ai inference service address. An env override for labs and split deploys; the
-    // loopback default is where the service runs when it is co-located with mgmtd.
     const char* aiTargetEnv = std::getenv("PZ_PRETZEL_AI_TARGET");
     const std::string aiTarget = (aiTargetEnv && *aiTargetEnv) ? aiTargetEnv : "127.0.0.1:50051";
     m_grpcClientHandler = std::make_unique<GrpcClientHandler>(aiTarget);
@@ -63,7 +63,7 @@ bool MgmtdCore::onInit()
 
     if (!m_serviceManager)
     {
-        LOG_ERROR("failed to initialize service manager");
+        LOG_ERROR("mgmtd startup aborted: service manager failed to initialise");
         return false;
     }
 
@@ -74,22 +74,10 @@ bool MgmtdCore::onInit()
 
     m_rxRouter = std::make_unique<MgmtdRxRouter>(m_eventFactory.get(), m_serviceManager.get());
 
-    // pretzel-ai's answers enter through the rx router, exactly as an inbound IPC message does:
-    // the transport reports (cmd, ticket, json) and the event it becomes decides what it means.
-    // Invoked only from GrpcClientHandler::drain(), on this loop thread, so the ServiceManager
-    // stays single-threaded — and every write to it now happens inside an event handler rather
-    // than in a lambda wired up here.
     MgmtdRxRouter* const rxRouter = m_rxRouter.get();
     m_grpcClientHandler->setResultSink([rxRouter](GrpcCmd cmd, std::uint32_t ticket, std::string json)
                                        { rxRouter->handleGrpcMessage(cmd, ticket, std::move(json)); });
 
-    // pretzel-ai came back. It caches what it was last pushed, so a restarted one usually
-    // returns on the configuration it had — but a fresh install, or one whose cache was lost,
-    // comes back with nothing and no other event would ever correct it: every other push is
-    // triggered by something happening on THIS side.
-    //
-    // Delivered on the loop thread by GrpcClientHandler::poll(), which is what makes it safe to
-    // read the running config and use the tx router from here.
     m_grpcClientHandler->setReconnectSink(
         [sm = m_serviceManager.get()] { pushAiConfig(*sm, "pretzel-ai reconnected"); });
 
@@ -109,7 +97,8 @@ bool MgmtdCore::onInit()
                                                           m_httpConfig.keyFile, "pz-mgmtd", std::move(httpHandler));
     if (!m_httpServer || !m_httpServer->init())
     {
-        LOG_ERROR("failed to initialize HTTP server");
+        LOG_ERROR("mgmtd startup aborted: HTTP server failed to initialise; console unreachable (address={}, port={})",
+                  m_httpConfig.listenAddress, m_httpConfig.listenPort);
         return false;
     }
 
@@ -117,7 +106,7 @@ bool MgmtdCore::onInit()
                                                m_grpcClientHandler.get(), m_serviceManager.get());
     if (!m_process)
     {
-        LOG_ERROR("failed to initialize process");
+        LOG_ERROR("mgmtd startup aborted: process loop failed to initialise");
         return false;
     }
 
@@ -128,7 +117,7 @@ void MgmtdCore::onLoop()
 {
     if (!m_process->start())
     {
-        LOG_ERROR("failed to start process");
+        LOG_ERROR("mgmtd main loop not entered: process failed to start; daemon will exit");
         return;
     }
 
@@ -158,13 +147,13 @@ void MgmtdCore::ensureCredentialLoaded()
 
     if (m_serviceManager->authService().loadCredential())
     {
-        LOG_INFO("admin credential loaded from local_users");
+        LOG_INFO("Local accounts loaded; console logins enabled");
     }
 }
 
 void MgmtdCore::onShutdown()
 {
-    LOG_INFO("shutting down");
+    LOG_INFO("mgmtd stopping: closing console listener");
 
     if (m_httpServer)
     {
@@ -176,24 +165,12 @@ void MgmtdCore::onShutdown()
 
 bool MgmtdCore::loadHttpConfig()
 {
-    // `console` rather than `http`: the appliance has two listeners, and naming them by protocol
-    // left two domains called the same thing in two daemon sections. This one is the web console.
     const auto& http = pz::config::Config::section(pz::config::scope::kPretzel, "console");
 
-    // Refused, not defaulted. The listener is how an operator reaches this appliance at all, and a
-    // compiled fallback for it is worse than no daemon: mgmtd came up "healthy" on a different port
-    // with TLS off, and the only symptom was that the console had vanished.
-    //
-    // It is absent for one reason in practice — this process read the running config before engined
-    // finished seeding or back-filling it, which is a race the unit ordering cannot close (After=
-    // orders the start, not the readiness). Exiting is the right answer to that: Restart=always
-    // brings mgmtd back in three seconds, by which time the config is there. A daemon that guessed
-    // instead would still be guessing an hour later.
     if (http.empty())
     {
-        LOG_ERROR("no 'console' domain in the running configuration — refusing to start rather "
-                  "than binding a guessed address. If engined is still seeding, the restart will "
-                  "pick it up");
+        LOG_ERROR("mgmtd startup aborted: running config has no 'console' section; refusing to bind a guessed address. "
+                  "If engined is still seeding the config, the service restart will pick it up");
         return false;
     }
     m_httpConfig.listenAddress = http.value("listen_address", "0.0.0.0");

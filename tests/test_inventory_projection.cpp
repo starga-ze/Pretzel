@@ -1,14 +1,3 @@
-// engined's device tables are a projection of the operator's configuration, not an accumulation of
-// what has ever been seen. Every reload rewrites them: what the configuration declares is upserted,
-// and everything else is swept away by a delete keyed on the oid list this projection returns.
-//
-// That makes two failure modes silent and expensive. A device the projection fails to read simply
-// vanishes from the inventory on the next reload — no error, no log, just an empty row in the UI and
-// a probe that stops running. And a value it reads wrongly is written over the good one, because the
-// upsert always wins.
-//
-// The SQL stays in ProbeService; this is the part that decides what the SQL is handed.
-
 #include "service/probe/InventoryProjection.h"
 
 #include <gtest/gtest.h>
@@ -33,8 +22,6 @@ json siteWithSase(json devices)
 
 }
 
-// ── NGFW rows ───────────────────────────────────────────────────────────────────────────────────
-
 TEST(InventoryProjection, CarriesEveryConfigProjectedNgfwColumn)
 {
     const auto p = projectSite(siteWithNgfw(json::array({json{{"oid", "dev-1"},
@@ -55,8 +42,6 @@ TEST(InventoryProjection, CarriesEveryConfigProjectedNgfwColumn)
 
 TEST(InventoryProjection, MissingOptionalFieldsBecomeEmptyRatherThanDroppingTheDevice)
 {
-    // A device is created with a name and an address long before it has a pin or a site, and it
-    // still has to appear in the inventory while that is true.
     const auto p = projectSite(siteWithNgfw(json::array({json{{"oid", "dev-1"}, {"name", "new-fw"}}})));
 
     ASSERT_EQ(1u, p.ngfw.size());
@@ -68,8 +53,6 @@ TEST(InventoryProjection, MissingOptionalFieldsBecomeEmptyRatherThanDroppingTheD
 
 TEST(InventoryProjection, AcceptsTheOlderSpellingsOfTheIdentityField)
 {
-    // The field has been called all three across the configuration's history. A saved configuration
-    // written under an older name must still project, or reloading it deletes those devices.
     const auto p = projectSite(siteWithNgfw(json::array({json{{"oid", "by-oid"}},
                                                          json{{"uuid", "by-uuid"}},
                                                          json{{"id", "by-id"}}})));
@@ -91,8 +74,6 @@ TEST(InventoryProjection, PrefersOidWhenSeveralSpellingsArePresent)
 
 TEST(InventoryProjection, SkipsADeviceWithNoIdentityAtAll)
 {
-    // A row with no oid could never be updated or deleted afterwards — the upsert conflicts on oid
-    // and the sweep compares on it. Writing one would leave an unreachable row behind forever.
     const auto p = projectSite(siteWithNgfw(json::array({json{{"name", "nameless"}},
                                                          json{{"oid", ""}, {"name", "blank oid"}},
                                                          json{{"oid", "real"}}})));
@@ -121,8 +102,6 @@ TEST(InventoryProjection, KeepsConfigurationOrder)
     EXPECT_EQ("c", p.ngfw[2].oid);
 }
 
-// ── SASE rows ───────────────────────────────────────────────────────────────────────────────────
-
 TEST(InventoryProjection, CarriesEveryConfigProjectedSaseColumn)
 {
     const auto p = projectSite(siteWithSase(json::array({json{{"oid", "tenant-1"},
@@ -142,8 +121,6 @@ TEST(InventoryProjection, CarriesEveryConfigProjectedSaseColumn)
 
 TEST(InventoryProjection, SerialisesAHealthBodyTypedAsJsonRatherThanRejectingIt)
 {
-    // The field is operator-authored and the UI lets it be written either way. A structured body
-    // has to reach the probe as the text it will send.
     const auto p = projectSite(siteWithSase(json::array({json{
         {"oid", "t"}, {"health", {{"url", "https://x"}, {"body", {{"scope", "tsg"}, {"n", 2}}}}}}})));
 
@@ -153,7 +130,6 @@ TEST(InventoryProjection, SerialisesAHealthBodyTypedAsJsonRatherThanRejectingIt)
 
 TEST(InventoryProjection, LeavesTheHealthProbeBlankWhenItIsNotConfigured)
 {
-    // A tenant with no health probe declared is still a device; it just has nothing to poll yet.
     for (const json device : {json{{"oid", "t"}},
                               json{{"oid", "t"}, {"health", json::object()}},
                               json{{"oid", "t"}, {"health", {{"url", "https://x"}}}}})
@@ -166,7 +142,6 @@ TEST(InventoryProjection, LeavesTheHealthProbeBlankWhenItIsNotConfigured)
 
 TEST(InventoryProjection, SurvivesAHealthFieldThatIsNotAnObject)
 {
-    // Malformed configuration must not take engined down on the reload path.
     for (const json health : {json("a string"), json(42), json::array({1}), json(nullptr)})
     {
         json device{{"oid", "t"}, {"name", "tenant"}};
@@ -182,8 +157,6 @@ TEST(InventoryProjection, SurvivesAHealthFieldThatIsNotAnObject)
 
 TEST(InventoryProjection, TheTwoDeviceKindsAreReadIndependently)
 {
-    // The array IS the type since the schema split, so an ngfw entry must never surface as a sase
-    // row or the wrong table gets a device that has no business in it.
     json site;
     site["ngfw_devices"] = json::array({json{{"oid", "fw"}}});
     site["sase_devices"] = json::array({json{{"oid", "tenant"}}});
@@ -194,8 +167,6 @@ TEST(InventoryProjection, TheTwoDeviceKindsAreReadIndependently)
     EXPECT_EQ("fw", p.ngfw[0].oid);
     EXPECT_EQ("tenant", p.sase[0].oid);
 }
-
-// ── A configuration that says nothing ───────────────────────────────────────────────────────────
 
 TEST(InventoryProjection, AnAbsentOrMalformedArrayYieldsNoRowsRatherThanThrowing)
 {
@@ -214,8 +185,6 @@ TEST(InventoryProjection, AnAbsentOrMalformedArrayYieldsNoRowsRatherThanThrowing
     }
 }
 
-// ── The oid list the delete sweep runs on ───────────────────────────────────────────────────────
-
 TEST(InventorySweep, ListsTheOidOfEveryProjectedRowInOrder)
 {
     const auto p = projectSite(
@@ -232,7 +201,6 @@ TEST(InventorySweep, ListsSaseOidsSeparatelyFromNgfwOnes)
 
     const auto p = projectSite(site);
 
-    // Each table is swept against its own list; crossing them would delete every row of both.
     EXPECT_EQ(json::array({"fw"}), oidsOf(p.ngfw));
     EXPECT_EQ(json::array({"tenant"}), oidsOf(p.sase));
 }
@@ -241,9 +209,6 @@ TEST(InventorySweep, AnEmptyProjectionProducesAnEmptyJsonArrayNotNull)
 {
     const auto p = projectSite(json::object());
 
-    // The sweep interpolates this into `oid <> ALL(ARRAY(SELECT jsonb_array_elements_text($1)))`.
-    // An empty array means "keep nothing", which is right for a configuration declaring no devices
-    // — but it has to be a JSON array, because null would make the query fail rather than clear.
     EXPECT_TRUE(oidsOf(p.ngfw).is_array());
     EXPECT_TRUE(oidsOf(p.sase).is_array());
     EXPECT_EQ("[]", oidsOf(p.ngfw).dump());
@@ -251,8 +216,6 @@ TEST(InventorySweep, AnEmptyProjectionProducesAnEmptyJsonArrayNotNull)
 
 TEST(InventorySweep, ExcludesTheDevicesTheProjectionSkipped)
 {
-    // The important consequence of skipping: a device with no oid is not merely absent from the
-    // upsert, it is also absent from the keep-list, so any row it once had is swept.
     const auto p = projectSite(
         siteWithNgfw(json::array({json{{"oid", "keep"}}, json{{"name", "no identity"}}, "garbage"})));
 

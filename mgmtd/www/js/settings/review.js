@@ -1,11 +1,3 @@
-/* review.js — reading the configuration, and committing it.
- *
- *   NMS.viewRunningConfig()   the committed document in full, read-only
- *   NMS.reviewFlow(opts)      the review dialog, and the publish behind it
- *
- * The dialog lists the entities that moved and opens each one's diff in place; publishing hands
- * the batch to /api/settings/commit and then watches the fleet converge onto the new version.
- */
 (function () {
   'use strict';
 
@@ -16,10 +8,6 @@
   const RELOAD_TIMEOUT_MS = 30000;
   const POLL_MS = 800;
 
-  // ── Running-config viewer ────────────────────────────────────────────────────
-  // The committed document in full, as the daemons see it — the counterpart to Publish's diff,
-  // which only shows what is about to change. Read-only, so it reuses the modal without a foot
-  // action beyond Close.
   window.NMS.viewRunningConfig = async function () {
     const ov = window.NMS.modal.ensure();
     ov.querySelector('#cmTitle').textContent = 'Running configuration';
@@ -86,27 +74,14 @@
     if (st && st.status === 'complete') {
       setProg(100, 'Published', 'ok');
 
-      // Re-read the page behind the modal, exactly as the refresh button does. Until now the
-      // operator had to press it themselves: a published site appeared in the list, or a deleted
-      // one left it, only on the next manual refresh — so the screen that had just been changed was
-      // the one screen still showing the old answer. Convergence is the right moment for it, not
-      // the click on Done: by the time the modal is closed the page underneath is already current.
-      //
-      // The page's own handler, so each one reloads the way it knows how; every settings module's
-      // reload goes through NMS.utils.loadSettings, which is also what refills the sidebar's site
-      // switcher. No fallback to location.reload() — that would tear down this modal mid-sentence.
       if (typeof window.NMS._onRefresh === 'function') {
-        try { window.NMS._onRefresh(); } catch (_) { /* a page that cannot reload still published */ }
+        try { window.NMS._onRefresh(); } catch (_) {  }
       }
 
       foot.innerHTML = `<button class="btn-primary btn-sm" id="cmDone">Done</button>`;
       document.getElementById('cmDone').onclick = window.NMS.modal.close;
       return;
     }
-    // The configuration was written but the fleet did not converge onto it — a daemon failed to come
-    // back. Distinct from a timeout, which says only that it is taking longer than we wait: this is
-    // engined reporting that it is not coming. Nothing here can be retried by publishing again, so
-    // the message points at the logs rather than offering a button that would not help.
     if (st && st.status === 'failed') {
       setProg(100, 'Applied, but the daemons did not come back', 'error');
       document.getElementById('cmBody')?.insertAdjacentHTML('beforeend', `<div class="cm-warn">
@@ -145,10 +120,6 @@
       });
       const res = await r.json().catch(() => ({}));
 
-      // `failed` has to be read even on a 2xx, and the body has to be read even on a non-2xx. A
-      // partially accepted batch used to answer 200 with the rejections buried in `results`, and
-      // this only looked at `applied` — so onPublished below cleared the drafts for changes the
-      // server never took. That was the one way a published edit could vanish without a word.
       const rejected = (res.results || []).filter(x => x && x.ok === false);
       if (!r.ok || (res.failed | 0) > 0 || (res.applied | 0) <= 0) {
         throw Object.assign(new Error(res.error || 'HTTP ' + r.status), { rejected });
@@ -166,10 +137,6 @@
     pollProgress(Date.now());
   }
 
-  // Why nothing was published. The server answers per change, and those reasons are the useful part
-  // — "connector collects an endpoint that does not exist" names what to go and fix, where a bare
-  // status code sends the operator to the logs. The closing line matters as much: the drafts are
-  // still staged, so this is a retry rather than lost work.
   function rejectionBlock(message, rejected) {
     const items = (rejected && rejected.length)
       ? rejected.map(x => `<li><b>${esc(x.daemon)}.${esc(x.domain)}</b> — ${esc(x.error || 'rejected')}</li>`).join('')
@@ -182,10 +149,6 @@
       </div>`;
   }
 
-  // Dangling references are worth stopping on: they publish quietly and only show up later as a
-  // red "missing" in a table. The commonest cause is staged edits outliving the configuration
-  // they were made against — a server reset or rollback leaves drafts pointing at objects that
-  // no longer exist, since staging is per browser tab and survives both.
   function problemBlock(problems) {
     if (!problems || !problems.length) return '';
     return `<div class="cm-warn">
@@ -197,23 +160,9 @@
       </div>`;
   }
 
-
-  // ── Review and publish ───────────────────────────────────────────────────────
-  // The candidate, laid out as what it is: a list of entities that moved, each openable to the
-  // lines that moved in it. The old flow showed one diff of every domain concatenated, which
-  // answered "is anything different" and not "what did I change", and on a busy candidate the
-  // thing the operator was looking for was somewhere in four hundred lines.
-  //
-  // Nothing here sends anything. Publish hands the same payload to doCommit that the old flow
-  // did, so the commit, its rejection reporting and the convergence poll are untouched.
   window.NMS.reviewFlow = function (opts) {
     const changes = opts.changes || [];
 
-    // Said out loud rather than returned from silently. A provider whose dirty() is true while
-    // its before()/after() describe no entity is the one failure this flow cannot render — the
-    // operator would press Publish, watch a dialog refuse to open, and have no way to tell that
-    // from a dead button. It is also the exact bug the key-state views exist to prevent, so the
-    // message names where to look.
     if (!changes.length) {
       window.NMS.notice({
         title: 'Nothing to review',
@@ -231,8 +180,6 @@
     ov.classList.add('open');
 
     const state = { pane: 'changes', q: '', type: 'all', change: 'all', open: {} };
-    // Filled from the appliance below; the dialog opens on what it already knows so the list is
-    // readable before the fetch lands, and the version line fills in when it does.
     let published = { version: null, committed_at: null };
 
     const types = Array.from(new Set(changes.map(c => c.type))).sort();
@@ -373,10 +320,6 @@
       const search = body.querySelector('#rvSearch');
       if (search) search.addEventListener('input', () => { state.q = search.value; refreshList(); });
 
-      // The list only, never the whole pane. Repainting would rebuild the two selects underneath
-      // the themed dropdown that just dispatched this event — its trigger and its body-mounted
-      // panel are built around the live <select>, and tearing that out mid-`choose()` leaves the
-      // focus on a detached node. It also kept the caret out of the search box on every keystroke.
       body.querySelector('#rvType')?.addEventListener('change', (e) => {
         state.type = e.target.value; refreshList();
       });
@@ -384,17 +327,11 @@
         state.change = e.target.value; refreshList();
       });
 
-      // Native <select> option lists are drawn by the operating system and cannot be styled, so
-      // the console replaces them everywhere — this dialog included, or it would be the one
-      // surface wearing Windows' dropdown on a Windows box and GTK's on this one. The <select>
-      // stays as the value store, which is why the listeners above are attached first and keep
-      // working afterwards.
       window.NMS.utils?.enhanceSelects?.(body);
 
       wireRows();
     }
 
-    // The rows and the count, in place.
     function refreshList() {
       const body = ov.querySelector('#cmBody');
       const rows = body.querySelector('.rv-rows');
@@ -412,8 +349,6 @@
       body.querySelectorAll('[data-toggle]').forEach(b => b.addEventListener('click', () => {
         const id = b.dataset.toggle;
         state.open[id] = !state.open[id];
-        // Only this row is rebuilt: repainting the list would collapse every other open diff and
-        // throw away the scroll position, which on a long review is the operator's place in it.
         const row = body.querySelector(`[data-row="${CSS.escape(id)}"]`);
         const c = changes.find(x => rowId(x) === id);
         if (!row || !c) return;
@@ -459,15 +394,9 @@
 
       ov.querySelector('#cmCancel').onclick = window.NMS.modal.close;
       ov.querySelector('#cmPublish').onclick = () => {
-        // Back to the ordinary width before the progress bar replaces the list: a 12px bar
-        // centred in 1180px of empty dialog reads as something having gone wrong.
         ov.querySelector('.cm-dialog').classList.remove('cm-dialog-wide');
         doCommit(opts);
       };
-      // Discard leaves this dialog and opens the revert confirmation rather than discarding
-      // where it stands: throwing the candidate away is the one irreversible thing on this
-      // screen, and it is not going to happen on a single click next to Cancel. Cancelling that
-      // confirmation comes back here, so a mis-click costs the operator nothing.
       ov.querySelector('#rvDiscard').onclick = () =>
         window.NMS.staging.revert({ onCancel: () => window.NMS.reviewFlow(opts) });
     }
@@ -475,20 +404,15 @@
     paint();
     foot();
 
-    // The published version and its timestamp, for the diff headers and the version pane. Asked
-    // for after the dialog is up: it is a label on work the operator can already read, so making
-    // them wait on a fetch to see their own changes would be the wrong way round.
     fetch('/api/settings/running-config', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
       .then(r => (r.ok ? r.json() : null))
       .then(d => {
         if (!d || !ov.classList.contains('open')) return;
         published = { version: Number(d.version), committed_at: d.committed_at || null };
-        // Repainting would close any diff opened while the fetch was in flight, so only the two
-        // places that name the version are rewritten.
         const sub = ov.querySelector('.rv-nav-item[data-pane="version"] i');
         if (sub) sub.textContent = 'Version #' + (published.version + 1);
         if (state.pane === 'version') paint();
       })
-      .catch(() => { /* the headers fall back to their unlabelled form */ });
+      .catch(() => {  });
   };
 })();

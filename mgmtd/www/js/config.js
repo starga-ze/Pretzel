@@ -1,31 +1,13 @@
-/* config.js — Configuration ▸ Devices.
- *
- * A Device is one managed box (or one cloud tenant) belonging to a Site. `device_type` decides how it
- * can be reached, and Access Type picks one of those ways:
- *
- *   ngfw   on-prem/VM firewall → its own address            → IP:Port or FQDN
- *   sase   cloud platform      → a tenant-scoped API        → Tenant ID
- *
- * Access Type is chosen in the editor but never stored: the saved identifier already says which one
- * it is, so a second copy could only ever disagree with it.
- *
- * The device also carries `fingerprint`, the pinned certificate of its host. It is not an
- * operator-entered field: the first API Key test records it once the operator confirms it, and
- * every later call to this box is checked against it. Credentials do not live here — an API Key
- * (Configuration ▸ API Credentials) references a device and holds the account used against it.
- */
 (function () {
   'use strict';
 
   window.NMS = window.NMS || {};
 
-  // Read live (not once): settings tabs switch client-side without a page load (see core/topbar.js).
   const activeTab = () => new URLSearchParams(location.search).get('tab') || window.NMS.settingsDefaultTab;
   const DRAFT_KEY = 'devices';
 
   const { esc, newUuid } = window.NMS.utils;
 
-  // [key, label, the access types it can be reached by]
   const DEVICE_TYPES = [
     ['ngfw', 'NGFW', ['ip', 'fqdn']],
     ['sase', 'SASE', ['tenant']],
@@ -40,24 +22,20 @@
     tenant: { label: 'Tenant ID', hint: '' },
   };
 
-  // "host" or "host:port". Two colons or more is an IPv6 literal, which is left whole.
   function splitTarget(target) {
     const parts = String(target || '').split(':');
     return parts.length === 2 ? { host: parts[0], port: parts[1] } : { host: target || '', port: null };
   }
   const isIp = (host) => host.split(':').length > 2 ||
     (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) && host.split('.').every(n => Number(n) <= 255));
-  // Dotted labels; an all-numeric last label is a mistyped address, not a name.
   const isHostName = (host) =>
     /^(?!-)[a-z0-9_-]+(?<!-)(\.(?!-)[a-z0-9_-]+(?<!-))*$/i.test(host) && !/(^|\.)\d+$/.test(host);
 
-  // Which access type a saved device uses, read from its identifier.
   function accessOf(d) {
     if (d.device_type === 'sase') return 'tenant';
     return isHostName(splitTarget(d.target).host) ? 'fqdn' : 'ip';
   }
 
-  // collectord drops a port it cannot read and dials 443 instead, so a bad one is refused here.
   function targetError(d, access) {
     if (!d.target) return `${ACCESS_TYPES[access].label} is required.`;
     if (access === 'tenant') return '';
@@ -76,27 +54,18 @@
   const state = { devices: [] };
   let deployed = [];
   let editIdx = null;
-  let draftOid = null;           // survives the rebuild a device-type change performs
-  let draftFingerprint = '';     // NGFW pinned cert, held across rebuilds like draftOid
-  let draftAccess = 'ip';        // the Access Type picked in the open editor; not part of the device
-  // The SASE api-key in plaintext, held ONLY between a paste and the Save that ships it to the
-  // appliance. It is deliberately not part of state.devices: the staged draft goes to localStorage,
-  // and a secret has no business being there. Once saved it lives sealed in the database and the
-  // editor shows bullets, so this is empty on every later visit.
+  let draftOid = null;
+  let draftFingerprint = '';
+  let draftAccess = 'ip';
   let draftApiKey = '';
-  // device oid -> true when the appliance holds a sealed api-key for it (/api/connector/keys-state).
   let keyStored = {};
 
-  // Staged edits are held in NMS.draft so they survive a full page reload.
-  // Dirty state and publish are owned by the cross-tab staging registry (js/commit.js).
   const stage = () => { window.NMS.draft.set(DRAFT_KEY, state.devices); refreshPending(); };
   const refreshPending = () => window.NMS.staging.refresh();
 
   function normalize(d) {
-    // `type`/`platform` are the pre-consolidation keys: everything that was not a tenant
-    // platform was an on-prem firewall, so it maps to ngfw.
     let deviceType = d.device_type;
-    if (deviceType === 'prisma_access') deviceType = 'sase';   // pre-rename canonical value
+    if (deviceType === 'prisma_access') deviceType = 'sase';
     if (!DEVICE_TYPES.some(([k]) => k === deviceType)) {
       const legacyTenant = (d.platform || d.access) === 'tenant' || d.type === 'sase' || d.type === 'saas';
       deviceType = legacyTenant ? 'sase' : 'ngfw';
@@ -105,15 +74,11 @@
       oid: (typeof d.oid === 'string' && d.oid) ? d.oid : (d.uuid || d.id || newUuid()),
       name: d.name || '',
       description: d.description || '',
-      site: d.site || '',              // Site oid, '' = unassigned
+      site: d.site || '',
       device_type: deviceType,
-      target: d.target || '',          // access identifier: host[:port] or tenant id
-      // Pinned certificate of this host — written by the API Key test, never typed.
+      target: d.target || '',
       fingerprint: d.fingerprint || '',
     };
-    // SASE infrastructure check (getPrismaAccessIP): url + body live in config. The api-key does NOT
-    // — it is sealed on the appliance (sase_device.api_key_enc), so it is never carried on the device
-    // object, never staged, and never written to running_config.
     const health = (d.health && typeof d.health === 'object')
       ? { url: d.health.url || '', body: d.health.body || '' } : { url: '', body: '' };
     if (deviceType === 'sase' || health.url) out.health = health;
@@ -122,9 +87,6 @@
 
   const blank = () => normalize({ device_type: 'ngfw' });
 
-  // ── Data load ────────────────────────────────────────────────────────────────
-  // Which devices the appliance already holds a sealed api-key for. Only the fact is returned, never
-  // the key, which is what lets the editor render a saved key as bullets after a refresh.
   async function loadKeyState() {
     try {
       const r = await fetch('/api/connector/keys-state',
@@ -136,7 +98,7 @@
         if (d[oid] && d[oid].kind === 'sase_device' && d[oid].stored) next[oid] = true;
       });
       keyStored = next;
-    } catch (_) { /* leave the previous snapshot in place */ }
+    } catch (_) {  }
   }
 
   async function load() {
@@ -145,8 +107,6 @@
       const d = await window.NMS.utils.loadSettings();
       if (!d) return;
       const site = ((d.scopes || {}).pretzel || {}).site || {};
-      // Config stores two type-specific arrays; the editor works on one merged list tagged with
-      // device_type, and splitForConfig() puts them back on commit.
       const ngfw = (Array.isArray(site.ngfw_devices) ? site.ngfw_devices : [])
         .map(x => normalize(Object.assign({}, x, { device_type: 'ngfw' })));
       const sase = (Array.isArray(site.sase_devices) ? site.sase_devices : [])
@@ -159,8 +119,6 @@
     refreshPending();
   }
 
-  // Split the merged editor list back into the two config arrays. device_type is the tag (dropped),
-  // and the SASE api-key never goes in config — it is persisted to the DB via its own endpoint.
   function splitForConfig(list) {
     const ngfw_devices = [], sase_devices = [];
     list.forEach(function (d) {
@@ -173,14 +131,11 @@
 
   const commitPayload = () => [{ scope: 'pretzel', domain: 'site', values: splitForConfig(state.devices) }];
 
-  // Heading the device is listed under. A reference to a deleted site gets a heading of its own, so
-  // it is visible rather than filed with the devices that never had one.
   function siteText(d) {
     if (!d.site) return '';
     return (window.NMS.sites && window.NMS.sites.label(d.site)) || 'Deleted site';
   }
 
-  // ── Table (sort / filter / search) ─────────────────────────────────────────────
   const table = window.NMS.table.create({
     id: 'cfg.devices',
     tableClass: 'cfg-table-device',
@@ -218,7 +173,6 @@
     ],
   });
 
-  // ── Render ─────────────────────────────────────────────────────────────────────
   function render() {
     const el = document.getElementById('contentBody');
     if (!el || activeTab() !== 'devices') return;
@@ -241,9 +195,6 @@
     wire();
   }
 
-  // ── Editor (slide-over) ─────────────────────────────────────────────────────
-  // `req` marks the label; the examples and "optional" hints that used to sit inside every input
-  // are gone. See .field-row > label.req in main.css.
   function fieldRow(label, key, val, req) {
     return `<div class="field-row"><label${req ? ' class="req"' : ''}>${esc(label)}</label>
       <input data-f="${esc(key)}" value="${esc(val)}"/></div>`;
@@ -280,9 +231,6 @@
       ${d.device_type === 'sase' ? healthSection(d, d.health || {}) : ngfwStatusSection(d)}`;
   }
 
-  // NGFW status + certificate. Reachability is plain ICMP (no config to enter) — the note here keeps
-  // parity with the SASE infrastructure check. The certificate is pinned right at device creation via
-  // a credential-less TLS handshake, so the later API Key test finds the pin already in place.
   function ngfwStatusSection(d) {
     return `
       <div class="editor-sec">STATUS &amp; CERTIFICATE</div>
@@ -304,13 +252,6 @@
       <div id="devCertResult" class="field-hint" style="min-height:18px"></div>`;
   }
 
-  // SASE has no IP to ping, so its reachability is a live infrastructure-API read (getPrismaAccessIP).
-  // Prisma Access hands the operator a whole curl command, so that is what this takes: paste it and
-  // the URL, api-key and request body are read out of it. The three are shown read-only because they
-  // are derived from the command — editing one by hand would just drift from what was pasted.
-  //
-  // The api-key never appears here in plaintext once saved: it is sealed on the appliance
-  // (sase_device.api_key_enc) and this shows bullets. Run the check itself from the device list.
   const KEY_MASK = '••••••••••••••••';
 
   function readonlyRow(label, key, val, mono) {
@@ -320,15 +261,10 @@
   }
 
   function healthSection(d, health) {
-    // Three states, in the order they happen: just pasted (not yet saved) → saved on the appliance →
-    // nothing yet. Only the middle one survives a refresh, which is the whole point of storing it.
     const keyState = draftApiKey
       ? { val: KEY_MASK, hint: 'read from the command — saved when you press Save' }
       : keyStored[d.oid]
         ? { val: KEY_MASK, hint: 'stored on the appliance (sealed)' }
-        // Nothing yet, and nothing to say about it: an empty readonly field is empty, the same as
-        // the two beside it. The instruction that used to sit here told an operator to do the thing
-        // the button below is for.
         : { val: '', hint: '' };
 
     return `
@@ -347,29 +283,14 @@
       ${readonlyRow('Request body', 'health_body', health.body || '', true)}`;
   }
 
-  // Validate the getPrismaAccessIP api-key against the tenant; on success probed seals + stores it in
-  // sase_device.api_key_enc. Same ticket/poll shape as the API Key tests.
-  // A SASE health check reaches a Palo Alto cloud API rather than a box on the customer's network,
-  // so it gets the slower cadence: a cold control plane answers in seconds.
   const runSaseTest = (payload) =>
     window.NMS.utils.runConnectorTest('/api/connector/sase-test', payload,
                                       { everyMs: 1000, tries: 30,
                                         startError: 'could not start the test',
                                         timeoutError: 'the test timed out' });
 
-  // Pull the URL, header-api-key and request body out of the command Prisma Access hands out, e.g.
-  //   curl -X POST -d @option.txt -H "header-api-key: <key>" "https://api.prod8…/getPrismaAccessIP/v2"
-  // The body is commonly `-d @file`, which the browser cannot read; that is not a failure — the file
-  // is the documented all/all/all request, so that is what gets used.
   const DEFAULT_PROBE_BODY = '{"serviceType":"all","addrType":"all","location":"all"}';
 
-  // What a usable command has to contain, said as the one thing that is wrong.
-  //
-  // The old check only refused a command with NEITHER a URL nor a key, so one carrying a URL and no
-  // key filled two fields, left the third empty, and reported success — and the health check then
-  // failed later with an authentication error nobody connected back to this paste. The endpoint is
-  // checked too: these three fields configure a getPrismaAccessIP read specifically, and a different
-  // command parsed into them produces a check that runs and tests the wrong thing.
   function prismaCommandError(cmd, p) {
     if (!cmd.trim()) return 'Paste the command first.';
     if (!p.url) return 'No https URL in that command.';
@@ -391,29 +312,18 @@
     return { url, apiKey, body };
   }
 
-  // Seal + store a SASE device's api-key on the appliance. Called on Save, so the key survives a
-  // browser refresh (and a publish) without ever being staged to localStorage or running_config.
-  // The api-key never goes in running_config — collectord seals it and engined stores it on the
-  // device row — so saving it is a daemon round trip like the tests above, not a config change.
   const saveApiKey = (oid, apiKey) =>
     window.NMS.utils.runConnectorTest('/api/connector/sase-key', { oid, api_key: apiKey },
                                       { everyMs: 500, tries: 20,
                                         startError: 'could not save the api-key',
                                         timeoutError: 'saving the api-key timed out' });
 
-  // Credential-less TLS handshake to an NGFW: returns { ok, fingerprint, cert_subject,
-  // fingerprint_trusted, message }. Same ticket/poll shape as the API Key tests — mgmtd hands the
-  // handshake to collectord, which is the daemon that will actually talk to this device.
-  // A slower cadence than the credential tests: this one opens a TLS connection to a device that
-  // may simply not answer, and 30s is the wait before calling that unreachable.
   const runTlsProbe = (payload) =>
     window.NMS.utils.runConnectorTest('/api/connector/tls-probe', payload,
                                       { everyMs: 1000, tries: 30,
                                         startError: 'could not start the probe',
                                         timeoutError: 'the probe timed out' });
 
-  // `oid` is carried out-of-band (draftOid) so it survives the device-type rebuild and stays
-  // immutable for the device's lifetime.
   function collectForm(body) {
     const g = (k) => {
       const e = body.querySelector(`[data-f="${k}"]`);
@@ -427,20 +337,12 @@
       site: g('site'),
       device_type: g('device_type'),
       target: g('target'),
-      // Carried out-of-band (like the oid) so a probe/trust survives the device-type rebuild.
       fingerprint: draftFingerprint,
-      // Present only on the SASE form; undefined on NGFW so normalize drops them. The api-key is not
-      // collected here — it is never in the DOM in plaintext (see draftApiKey).
       health: (g('health_url') !== undefined || g('health_body') !== undefined)
         ? { url: g('health_url') || '', body: g('health_body') || '' } : (prev ? prev.health : undefined),
     });
   }
 
-  // innerHTML alone leaves a raw <select>; enhanceSelects is what gives it the console's own
-  // dropdown. Both always, from one place — the editor re-renders on five different events and a
-  // plain assignment on any of them put an OS menu back in the form. This module was the only
-  // Configuration tab that never called it, which is why its two menus were drawn by the operating
-  // system while every other tab's were drawn by the console.
   function paintEditor(d) {
     const body = document.getElementById('devBody');
     if (!body) return;
@@ -454,7 +356,7 @@
     draftOid = d.oid;
     draftFingerprint = d.fingerprint || '';
     draftAccess = accessOf(d);
-    draftApiKey = '';   // a stored key stays on the appliance; the editor opens showing bullets
+    draftApiKey = '';
     document.getElementById('devTitle').textContent = idx == null ? 'Add Device' : 'Edit Device';
     paintEditor(d);
     document.getElementById('devFoot').innerHTML = `
@@ -472,7 +374,6 @@
     document.getElementById('devPanel').classList.remove('open');
   };
 
-  // Anything referencing this device becomes dangling, so say so rather than silently orphaning.
   function referenceCount(oid) {
     const keys = (window.NMS.apiKeys && window.NMS.apiKeys.list()) || [];
     return keys.filter(k => k.device === oid).length;
@@ -500,9 +401,6 @@
   function wireEditor() {
     const body = document.getElementById('devBody');
 
-    // Device type decides which access types are offered and access type decides what the identifier
-    // is called, so switching either rebuilds the form — entered values and the oid survive through
-    // collectForm.
     body.querySelector('[data-typesel]')?.addEventListener('change', () => {
       const d = collectForm(body);
       draftAccess = accessOf(d);
@@ -523,8 +421,6 @@
       wireEditor();
     });
 
-    // SASE: read the URL, api-key and body out of the pasted command. The two config values land in
-    // the read-only fields; the key is held in draftApiKey until Save ships it to the appliance.
     document.getElementById('devParseCmd')?.addEventListener('click', () => {
       const out = document.getElementById('devParseResult');
       const cmd = body.querySelector('[data-f="paste_cmd"]')?.value || '';
@@ -544,9 +440,6 @@
         '<span style="color:var(--text-success,#2a6)">✓ Read ' + esc(got) + '.</span>';
     });
 
-    // NGFW: TLS-only handshake to fetch and pin the device certificate at creation time (no
-    // credentials). On first contact the cert comes back untrusted; the operator confirms it here and
-    // the pin is carried in draftFingerprint through save.
     document.getElementById('devCertProbe')?.addEventListener('click', async () => {
       const d = collectForm(body);
       const out = document.getElementById('devCertResult');
@@ -575,8 +468,6 @@
         out.innerHTML = '<span style="color:var(--text-danger,#c33)">✕ ' + esc(res.message || 'could not reach the device') + '</span>';
         return;
       }
-      // A device that already had a pin, answering with a different certificate, is not a routine
-      // first contact — it may be interception. Say so, and make re-pinning the deliberate choice.
       const mismatch = !!d.fingerprint;
       out.innerHTML = `<div class="fp-prompt">
           <div class="fp-warn">${mismatch
@@ -590,7 +481,7 @@
       document.getElementById('devTrustFp').addEventListener('click', () => {
         draftFingerprint = res.fingerprint;
         if (editIdx != null) { state.devices[editIdx].fingerprint = res.fingerprint; stage(); }
-        paintEditor(collectForm(body));   // re-render so the pinned box shows
+        paintEditor(collectForm(body));
         wireEditor();
       });
     });
@@ -609,9 +500,6 @@
       const badTarget = targetError(d, draftAccess);
       if (badTarget) return window.NMS.utils.editorError(body, badTarget, 'target');
 
-      // A freshly pasted api-key goes to the appliance now, not into the staged draft: it is sealed
-      // there and must outlive both this page and the publish that clears the draft. Everything else
-      // about the device stages as usual and reaches the config on publish.
       if (d.device_type === 'sase' && draftApiKey) {
         const btn = document.getElementById('devSave');
         if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
@@ -633,8 +521,6 @@
     };
   }
 
-  // ── Wiring (table) ────────────────────────────────────────────────────────────
-  // Re-run after every body paint: sorting or filtering replaces the rows these buttons live in.
   function wireRows(scope) {
     scope.querySelectorAll('[data-edit]').forEach(b =>
       b.addEventListener('click', () => openEditor(+b.dataset.edit)));
@@ -649,9 +535,6 @@
     table.mount(document.getElementById('devTable'), state.devices);
   }
 
-  // SASE infrastructure check, run from the device row (like the API Credential / Endpoint tests) so
-  // it is not buried in the editor. Validates the getPrismaAccessIP api-key against the tenant and,
-  // on success, probed seals + stores it. The URL/api-key come from the saved device draft.
   async function runSaseRowTest(idx) {
     const d = state.devices[idx];
     if (!d || d.device_type !== 'sase') return;
@@ -665,14 +548,11 @@
     const tp = window.NMS.testPanel;
     const TITLE = 'SASE Infrastructure Check';
 
-    // A getPrismaAccessIP read routinely takes several seconds, so the elapsed counter is what tells
-    // the operator it is working rather than wedged.
     const run = tp.start(TITLE, ['getPrismaAccessIP read'],
                          'Reading the tenant’s infrastructure API — this usually takes a few seconds.');
 
     let res;
     try {
-      // No api_key sent: the appliance holds the sealed one and uses it.
       res = await runSaseTest({ oid: d.oid, url: d.health.url, body: d.health.body });
     } catch (e) {
       run.stop();
@@ -691,10 +571,6 @@
       </div>`);
   }
 
-  // What the tenant actually answered — the same document the periodic probe caches in
-  // sase_device.egress_result. The egress IP list is the reason for the call, so it is shown in full
-  // rather than reduced to a pass/fail tick. Rendered on a failure too: an error body is usually
-  // what says why.
   function egressBlock(res) {
     const doc = (res.egress != null) ? JSON.stringify(res.egress, null, 2) : (res.egress_raw || '');
     if (!doc) return '';
@@ -705,7 +581,6 @@
       </div>`;
   }
 
-  // ── Staging provider ────────────────────────────────────────────────────────
   window.NMS.staging.register({
     key: DRAFT_KEY,
     dirty: () => JSON.stringify(state.devices) !== JSON.stringify(deployed),
@@ -728,8 +603,6 @@
     },
   });
 
-  // ── Cross-module surface ────────────────────────────────────────────────────
-  // API keys, endpoints and connectors all resolve a device from here.
   window.NMS.devices = {
     list: () => state.devices.map(d => ({
       oid: d.oid, name: d.name, site: d.site, device_type: d.device_type,
@@ -741,8 +614,6 @@
       return d ? (d.name || d.target) : null;
     },
     typeLabel,
-    // Trust-on-first-use: the certificate belongs to the host, so the pin is stored here and
-    // shared by every API key and endpoint that talks to this device.
     pinFingerprint(oid, fingerprint) {
       const d = state.devices.find(x => x.oid === oid);
       if (!d || !fingerprint) return;
@@ -751,7 +622,6 @@
     },
   };
 
-  // ── Init ────────────────────────────────────────────────────────────────────
   const devicesRefresh = async () => { await load(); render(); };
 
   function activate() {
@@ -759,10 +629,8 @@
     window.NMS.onRefresh(devicesRefresh);
   }
 
-  // Data loads on every Configuration tab — the registry needs this domain's dirty state even
-  // when another tab is showing — but rendering stays devices-only.
   document.addEventListener('DOMContentLoaded', async () => {
-    if (activeTab() === 'devices') render();   // skeleton before the data lands
+    if (activeTab() === 'devices') render();
     await load();
     if (activeTab() === 'devices') activate();
     document.dispatchEvent(new Event('nms:devices-ready'));
@@ -772,6 +640,5 @@
     if (e.detail.tab === 'devices') activate();
   });
 
-  // Site names come from the Sites tab, which loads independently.
   document.addEventListener('nms:sites-ready', () => { if (activeTab() === 'devices') render(); });
 })();

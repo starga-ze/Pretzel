@@ -19,8 +19,6 @@ import shutil
 
 from script.utils import ROOT_DIR
 
-# Must match MGMTD_WWW_INSTALL_DIR in script/start.py and shareDir() in mgmtd/core/MgmtdCore.cpp
-# (PRETZEL_SHARE_DIR overrides the latter at runtime).
 SHARE_INSTALL_DIR = os.environ.get("PRETZEL_SHARE_DIR", "/opt/pretzel/share")
 MGMTD_WWW_INSTALL_DIR = os.path.join(SHARE_INSTALL_DIR, "mgmtd", "www")
 MGMTD_WWW_SRC_DIR = os.path.join(ROOT_DIR, "mgmtd", "www")
@@ -55,8 +53,6 @@ def run():
         print(f"[*] Frontend already up to date ({MGMTD_WWW_INSTALL_DIR})")
         return
 
-    # Mirror start.py: wipe and re-copy, so a file deleted from the repo also disappears
-    # from the served tree rather than lingering.
     if os.path.isdir(MGMTD_WWW_INSTALL_DIR):
         shutil.rmtree(MGMTD_WWW_INSTALL_DIR)
     shutil.copytree(MGMTD_WWW_SRC_DIR, MGMTD_WWW_INSTALL_DIR)
@@ -70,8 +66,6 @@ def run():
         if len(changed) > 20:
             print(f"      ... and {len(changed) - 20} more")
 
-    # StaticFileCache caches file contents at startup unless reload mode is on, so without
-    # this a redeploy would appear to do nothing until mgmtd is restarted.
     if os.environ.get("PRETZEL_MGMTD_STATIC_RELOAD", "0") in ("", "0"):
         print("[*] Note: mgmtd caches static files. If the browser still serves the old page,")
         print("    either restart mgmtd (systemctl restart pz-mgmtd) or run it with")

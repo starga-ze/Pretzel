@@ -12,13 +12,13 @@ void CollectordTxRouter::handleIpcMessage(std::unique_ptr<pz::ipc::IpcMessage> m
 {
     if (!msg)
     {
-        LOG_ERROR("message is nullptr");
+        LOG_WARN("IPC send dropped: message is null");
         return;
     }
 
     if (!m_ipcClientHandler)
     {
-        LOG_ERROR("IpcClientHandler is not initialized");
+        LOG_ERROR("IPC send dropped: IPC client handler is not wired");
         return;
     }
 

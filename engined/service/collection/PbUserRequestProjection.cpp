@@ -3,6 +3,7 @@
 #include "config/Config.h"
 #include "db/Database.h"
 #include "util/Logger.h"
+#include "util/LogThrottle.h"
 
 #include <nlohmann/json.hpp>
 
@@ -15,9 +16,6 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// The endpoint subtype this projection answers to, spelled the way the console and collectord
-// spell it. An endpoint of any other product is not ours and is not parsed.
 constexpr const char* kSubtype = "pab";
 
 const json& connectorSection()
@@ -33,8 +31,6 @@ json findByOid(const json& arr, const std::string& oid)
     return json::object();
 }
 
-// Which site a connector collects for. The connector names a device, and the device names the site;
-// pb_user_request carries it so the console can scope the queue the way it scopes everything else.
 std::string siteOfDevice(const std::string& deviceOid)
 {
     const auto& site = pz::config::Config::section(pz::config::scope::kPretzel, "site");
@@ -45,8 +41,6 @@ std::string siteOfDevice(const std::string& deviceOid)
     return {};
 }
 
-// A JSON value as a SQL text parameter: strings as themselves, anything else as its JSON form, and
-// a missing field as empty so NULLIF can turn it back into NULL.
 std::string textOf(const json& o, const char* key)
 {
     if (!o.is_object() || !o.contains(key) || o[key].is_null())
@@ -65,12 +59,16 @@ void projectSample(const std::string& connectorOid, const std::string& endpointO
     const auto& conn = connectorSection();
     const json endpoint = findByOid(conn.value("endpoints", json::array()), endpointOid);
     if (endpoint.value("subtype", std::string()) != kSubtype)
-        return;   // Not a Prisma Browser endpoint — the overwhelmingly common case, and free.
+        return;
 
     const json doc = json::parse(body, nullptr, false);
     if (doc.is_discarded() || !doc.is_object() || !doc.contains("data") || !doc["data"].is_array())
     {
-        LOG_WARN("pb user-request sample is not the expected list document (connector={})", connectorOid);
+        static pz::util::LogThrottle s_shapeThrottle{std::chrono::seconds(60)};
+        if (s_shapeThrottle.allow())
+            LOG_WARN("Prisma Browser user-request sample not projected: body is not the expected list document "
+                     "(connector={}, suppressed={})",
+                     connectorOid, s_shapeThrottle.suppressed());
         return;
     }
 
@@ -87,10 +85,6 @@ void projectSample(const std::string& connectorOid, const std::string& endpointO
         if (id.empty())
             continue;
 
-        // Upsert, not insert: a request seen in ten consecutive polls is one row that changes. The
-        // list document is replaced wholesale because it IS the newest truth about this request;
-        // detail_json is deliberately left alone, so a detail read that has already landed is not
-        // thrown away by the next poll of the list.
         const bool wrote = pz::db::Database::instance().exec(
             "INSERT INTO pb_user_request "
             "(id, site_oid, connector_oid, endpoint_oid, type, status, created_at, response_time, list_json) "
@@ -106,13 +100,17 @@ void projectSample(const std::string& connectorOid, const std::string& endpointO
 
         if (!wrote)
         {
-            LOG_WARN("pb_user_request write failed (id={})", id);
+            static pz::util::LogThrottle s_writeThrottle{std::chrono::seconds(60)};
+            if (s_writeThrottle.allow())
+                LOG_ERROR(
+                    "Prisma Browser user-request row not stored: pb_user_request write failed (id={}, suppressed={})",
+                    id, s_writeThrottle.suppressed());
             continue;
         }
         ++stored;
     }
 
-    LOG_INFO("pb user-requests projected (connector={}, rows={})", connectorOid, stored);
+    LOG_DEBUG("Prisma Browser user-requests projected (connector={}, rows={})", connectorOid, stored);
 }
 
 }

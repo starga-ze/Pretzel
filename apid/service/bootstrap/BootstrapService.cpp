@@ -49,14 +49,14 @@ void BootstrapService::start()
     m_lastClientHelloSentAt = {};
     m_bootSlowWarned = false;
 
-    LOG_INFO("bootstrap started");
+    LOG_DEBUG("Bootstrap started: sending ClientHello to ipcd");
 }
 
 std::unique_ptr<ApidEvent> BootstrapService::schedule(std::chrono::steady_clock::time_point now)
 {
     if (!m_eventFactory)
     {
-        LOG_ERROR("event factory is not initialized");
+        LOG_ERROR("Bootstrap stalled: event factory is not wired");
         return nullptr;
     }
 
@@ -67,7 +67,7 @@ std::unique_ptr<ApidEvent> BootstrapService::schedule(std::chrono::steady_clock:
         m_state = State::WaitServerHello;
         m_lastClientHelloSentAt = now;
 
-        LOG_DEBUG("scheduling ClientHello");
+        LOG_DEBUG("Bootstrap ClientHello scheduled");
 
         return m_eventFactory->create(ApidEventDomain::Bootstrap,
                                       static_cast<std::uint32_t>(BootstrapEventType::SendClientHello));
@@ -81,7 +81,7 @@ std::unique_ptr<ApidEvent> BootstrapService::schedule(std::chrono::steady_clock:
         {
             m_lastClientHelloSentAt = now;
 
-            LOG_DEBUG("retrying ClientHello");
+            LOG_DEBUG("Bootstrap ClientHello re-sent: no ServerHello yet");
 
             return m_eventFactory->create(ApidEventDomain::Bootstrap,
                                           static_cast<std::uint32_t>(BootstrapEventType::SendClientHello));
@@ -93,7 +93,7 @@ std::unique_ptr<ApidEvent> BootstrapService::schedule(std::chrono::steady_clock:
     case State::Ready:
     {
         m_state = State::Running;
-        LOG_INFO("bootstrap complete (state=Running)");
+        LOG_DEBUG("Bootstrap state Ready -> Running");
         return nullptr;
     }
 
@@ -114,7 +114,7 @@ void BootstrapService::handleEvent(ApidServiceManager& serviceManager, const Boo
 {
     if (!m_actionFactory)
     {
-        LOG_ERROR("action factory is not initialized");
+        LOG_ERROR("Bootstrap event dropped: action factory is not wired");
         return;
     }
 
@@ -134,7 +134,7 @@ void BootstrapService::handleEvent(ApidServiceManager& serviceManager, const Boo
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("received empty ServerHello");
+            LOG_WARN("Bootstrap ServerHello dropped: event carries no message");
             return;
         }
 
@@ -147,7 +147,7 @@ void BootstrapService::handleEvent(ApidServiceManager& serviceManager, const Boo
         const auto* msg = event.message();
         if (!msg)
         {
-            LOG_WARN("received empty RuntimeStart");
+            LOG_WARN("Bootstrap RuntimeStart dropped: event carries no message");
             return;
         }
 
@@ -156,7 +156,7 @@ void BootstrapService::handleEvent(ApidServiceManager& serviceManager, const Boo
     }
 
     default:
-        LOG_WARN("unhandled event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Bootstrap event dropped: unhandled type (type={})", static_cast<std::uint32_t>(event.type()));
         break;
     }
 }
@@ -171,17 +171,18 @@ void BootstrapService::handleAction(ApidServiceManager& serviceManager, const Bo
     {
         if (m_state != State::WaitServerHello)
         {
-            LOG_DEBUG("skip SendClientHello (state={})", static_cast<int>(m_state));
+            LOG_DEBUG("Bootstrap ClientHello skipped: not waiting for ServerHello (state={})",
+                      static_cast<int>(m_state));
             return;
         }
 
-        LOG_INFO("sent ClientHello, awaiting ServerHello");
+        LOG_DEBUG("Bootstrap ClientHello sent; awaiting ServerHello");
         msg = buildClientHelloMessage();
         break;
     }
 
     default:
-        LOG_WARN("unhandled action (type={})", static_cast<std::uint32_t>(action.type()));
+        LOG_WARN("Bootstrap action dropped: unhandled type (type={})", static_cast<std::uint32_t>(action.type()));
         return;
     }
 
@@ -194,7 +195,8 @@ void BootstrapService::onServerHello(ApidServiceManager& serviceManager, const p
 
     if (m_state != State::WaitServerHello)
     {
-        LOG_WARN("ServerHello in unexpected state (state={})", static_cast<int>(m_state));
+        LOG_DEBUG("Bootstrap ServerHello ignored: handshake already past that step (state={})",
+                  static_cast<int>(m_state));
         return;
     }
 
@@ -202,14 +204,14 @@ void BootstrapService::onServerHello(ApidServiceManager& serviceManager, const p
 
     m_state = State::Ready;
 
-    LOG_INFO("sent RuntimeReady; handshake complete (state=Ready)");
+    LOG_INFO("Bootstrap complete: registered with ipcd and reported RuntimeReady");
 }
 
 void BootstrapService::onRuntimeStart(const pz::ipc::IpcMessage& msg)
 {
     (void)msg;
 
-    LOG_TRACE("RuntimeStart ignored (apid is not gated on fleet convergence)");
+    LOG_TRACE("Bootstrap RuntimeStart ignored: apid does not wait for fleet convergence");
 }
 
 void BootstrapService::warnIfBootSlow(std::chrono::steady_clock::time_point now, const char* stateName)
@@ -217,7 +219,7 @@ void BootstrapService::warnIfBootSlow(std::chrono::steady_clock::time_point now,
     if (now - m_startedAt >= bootWarnInterval() && !m_bootSlowWarned)
     {
         m_bootSlowWarned = true;
-        LOG_WARN("still waiting on bootstrap, will keep retrying (state={}, waited_s={})", stateName,
+        LOG_WARN("Bootstrap still incomplete; retrying ClientHello — is ipcd up? (state={}, waited_s={})", stateName,
                  std::chrono::duration_cast<std::chrono::seconds>(now - m_startedAt).count());
     }
 }

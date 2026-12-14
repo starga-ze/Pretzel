@@ -13,7 +13,6 @@ const char* alphabetOf(Base64Alphabet a)
     return a == Base64Alphabet::UrlSafe ? kUrlSafe : kStandard;
 }
 
-// -1 for anything that is not a base64 digit. Both alphabets are accepted; see the header.
 int valueOf(char c)
 {
     if (c >= 'A' && c <= 'Z')
@@ -53,8 +52,6 @@ std::string base64Encode(const void* data, std::size_t len, Base64Alphabet alpha
         out.push_back(tbl[n & 63]);
     }
 
-    // The tail: one or two bytes left over become two or three characters, plus padding to a
-    // multiple of four when the caller wants it.
     if (i < len)
     {
         std::uint32_t n = static_cast<std::uint32_t>(d[i]) << 16;
@@ -97,7 +94,6 @@ bool base64Decode(const std::string& in, std::vector<std::uint8_t>& out, Base64S
     int bits = 0;
     for (const char c : in)
     {
-        // Padding ends the value; anything after it is not data.
         if (c == '=')
             break;
 

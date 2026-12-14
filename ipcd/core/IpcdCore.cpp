@@ -1,5 +1,6 @@
 #include "IpcdCore.h"
 #include "util/Logger.h"
+#include <unistd.h>
 
 namespace pz::ipcd
 {
@@ -10,12 +11,12 @@ IpcdCore::IpcdCore() : Core("ipcd")
 
 bool IpcdCore::onInit()
 {
-    LOG_INFO("ipcd: starting up");
+    LOG_INFO("ipcd starting: IPC relay for all pretzel daemons (pid={})", ::getpid());
 
     m_ipcServer = std::make_unique<IpcServer>(ipcConfig(), pz::ipc::IpcDaemon::Ipcd);
     if (!m_ipcServer->init())
     {
-        LOG_ERROR("failed to initialize IPC server");
+        LOG_ERROR("ipcd startup aborted: IPC server failed to initialise; no daemon can connect");
         return false;
     }
 
@@ -29,7 +30,7 @@ bool IpcdCore::onInit()
 
     if (!m_serviceManager)
     {
-        LOG_ERROR("failed to initialize service manager");
+        LOG_ERROR("ipcd startup aborted: service manager failed to initialise");
         return false;
     }
 
@@ -37,14 +38,14 @@ bool IpcdCore::onInit()
 
     if (!m_rxRouter)
     {
-        LOG_ERROR("failed to initialize RX router");
+        LOG_ERROR("ipcd startup aborted: rx router failed to initialise");
         return false;
     }
 
     m_process = std::make_unique<IpcdProcess>(m_ipcServer.get(), m_serviceManager.get());
     if (!m_process)
     {
-        LOG_ERROR("failed to initialize process");
+        LOG_ERROR("ipcd startup aborted: process loop failed to initialise");
         return false;
     }
 
@@ -57,7 +58,7 @@ void IpcdCore::onLoop()
 {
     if (!m_process->start())
     {
-        LOG_ERROR("process failed to start");
+        LOG_ERROR("ipcd main loop not entered: process failed to start; daemon will exit");
         return;
     }
 
@@ -70,7 +71,7 @@ void IpcdCore::onLoop()
 
 void IpcdCore::onShutdown()
 {
-    LOG_INFO("ipcd: shutting down");
+    LOG_INFO("ipcd stopping: closing IPC server; connected daemons lose their link");
 
     pz::util::Logger::Shutdown();
 }

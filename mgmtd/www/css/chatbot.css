@@ -1,28 +1,9 @@
-/* ============================================================
-   chatbot.css — AI › Assistant
-   ------------------------------------------------------------
-   Every other page in this console is a READING of the estate: strips, tiles, tables, a drawer.
-   This one is a conversation, and a conversation only works if the thread is the page — so the
-   usual content padding is dropped here and the three columns (history rail · thread · inspector)
-   own the full band under the topbar. Nothing scrolls but the thread and the two panels.
-
-   The second thing this page has to show is not part of a normal chat UI at all: every turn passes
-   through the AI gateway and its AI Runtime Security scan, and the operator has to be able to see
-   what that scan did WITHOUT the chat turning into a security console. So the verdict is a single
-   pill under each message — colourless when nothing was found, which is the common case — and the
-   whole finding only opens when clicked, in the inspector on the right. A chat that shouted about
-   every clean scan would train people to stop reading the one that mattered.
-   ============================================================ */
-
-/* The shell's content band is a chat surface here: no page padding, no page scroll. */
 body.page-chatbot .content-body {
   padding: 0;
   overflow: hidden;
   background: var(--bg);
   display: flex;
   min-height: 0;
-  /* The rail and the inspector go absolute on a narrow viewport; this is what they position
-     against. */
   position: relative;
 }
 
@@ -33,9 +14,6 @@ body.page-chatbot .content-body {
   min-height: 0;
 }
 
-/* ── History rail ───────────────────────────────────────────────────────────── */
-/* Conversations are kept in this browser only (localStorage) — the frontend has no server-side
-   thread store yet, and pretending otherwise by hiding them would lose work on a reload. */
 .chat-rail {
   width: 216px;
   flex: 0 0 auto;
@@ -50,21 +28,11 @@ body.page-chatbot .content-body {
 
 .chat-rail-h { padding: 11px 11px 8px; display: flex; flex-direction: column; gap: 9px; }
 
-/* ── Mode ──────────────────────────────────────────────────────────────────────────────────────
-   Chat and Agent are different services, not a filter over one list, so the control that switches
-   them is a segmented track rather than a dropdown: both options stay visible and the current one
-   is a position, which is the fastest thing to read in a rail this narrow. */
-/* One surface, not two. The earlier version drew a bordered track and then an inset-bordered
-   slide inside it — two rectangles a pixel apart, which is the nesting that made it look heavy in
-   a rail this narrow. Now the track is a plain tint with no border, and the moving piece is the
-   only thing with an edge. */
 .chat-mode {
   position: relative; display: grid; grid-template-columns: 1fr 1fr;
   padding: 2px; border-radius: 8px;
   background: var(--surface-2, var(--surface));
 }
-/* Transformed rather than re-laid-out: the travel runs on the compositor and cannot jitter the
-   labels it passes under. */
 .chat-mode-slide {
   position: absolute; top: 2px; left: 2px; bottom: 2px; width: calc(50% - 2px);
   border-radius: 6px; background: var(--surface);
@@ -75,8 +43,6 @@ body.page-chatbot .content-body {
   position: relative; z-index: 1;
   display: flex; align-items: center; justify-content: center; gap: 6px;
   padding: 6px 0; border: none; background: none; cursor: pointer;
-  /* A <button> takes the browser's own font family unless told otherwise, so these two tabs were
-     set in the system UI font while every word around them used the console's. */
   font-family: inherit;
   font-size: 11.5px; font-weight: 500; color: var(--text-muted);
   transition: color var(--tr);
@@ -85,12 +51,6 @@ body.page-chatbot .content-body {
 .chat-mode-b:hover { color: var(--text-secondary); }
 .chat-mode-b.on { color: var(--text); font-weight: 600; }
 
-/* ── New ───────────────────────────────────────────────────────────────────────────────────────
-   A split button: the wide half starts a session on the model last used, the caret says which
-   model to start it on instead. The common case stays one click and the choice is one more. */
-/* Quiet, and one pair. The rail's job is the session list; Home and New are how you move around
-   it, not what the eye should land on first — so they share one rule rather than one of them
-   carrying an accent fill that made it the loudest thing in the column. */
 .chat-rail-nav { display: flex; flex-direction: column; gap: 1px; }
 .chat-new-wrap { position: relative; display: flex; }
 
@@ -116,7 +76,6 @@ body.page-chatbot .content-body {
 .chat-new-menu-l { font-size: 12px; font-weight: 600; }
 .chat-new-menu-p { font-size: 10.5px; color: var(--text-muted); margin-left: auto; }
 
-/* One line, muted. It is a note about why the column is bare, not content to read. */
 .chat-rail-empty {
   padding: 14px 10px; font-size: 11px; color: var(--text-muted); line-height: 1.5;
 }
@@ -144,8 +103,6 @@ body.page-chatbot .content-body {
   font-size: 9px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase;
   color: var(--text-muted); padding: 10px 6px 5px;
 }
-/* Behind a click, like the row actions: a permanently visible "delete everything" is a
-   permanently available mistake. Revealed on hover of the list it acts on. */
 .chat-sec-x {
   margin-left: auto; border: none; background: none; cursor: pointer;
   padding: 1px; border-radius: 5px; line-height: 0; color: var(--text-muted);
@@ -155,9 +112,6 @@ body.page-chatbot .content-body {
 .chat-sec-x[aria-expanded="true"] { opacity: 1; }
 .chat-sec-x:hover { color: var(--text); background: var(--surface-2); }
 .chat-sec-x svg { width: 14px; height: 14px; stroke-width: 2; }
-/* Two lines now: what the session is, and — smaller — when it started and what answers it. Both
-   are what an operator actually scans a rail for ("the one from this morning", "the one on the big
-   model"), and neither survives in a title that is usually just the first thing they typed. */
 .chat-convo {
   display: flex; align-items: center; gap: 6px;
   padding: 5px 8px; border-radius: 7px; cursor: pointer;
@@ -171,14 +125,10 @@ body.page-chatbot .content-body {
   font-size: 12px; font-weight: 500;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-/* Muted and one step down, so it reads as an annotation on the title rather than a second title.
-   It stays legible on the active row, where the background changes but the hierarchy must not. */
 .chat-convo-s {
   font-size: 10px; color: var(--text-muted); min-width: 0; line-height: 1.35;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-/* A blocked turn anywhere in the thread leaves a mark on the list entry — the reason to come back
-   to an old conversation is usually that something happened in it. */
 .chat-convo-flag { width: 6px; height: 6px; border-radius: 50%; background: var(--red); flex: 0 0 auto; }
 .chat-convo-x {
   flex: 0 0 auto; border: none; background: none; cursor: pointer; padding: 2px;
@@ -190,7 +140,6 @@ body.page-chatbot .content-body {
 .chat-convo-x { border-radius: 5px; }
 .chat-convo-x svg { width: 14px; height: 14px; stroke-width: 2; }
 
-/* Row actions. Mounted on <body>, so the rail's scroll container cannot crop it. */
 .chat-rmenu {
   position: absolute; top: 0; left: 0; z-index: 320; min-width: 132px; padding: 4px;
   background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
@@ -209,7 +158,6 @@ body.page-chatbot .content-body {
 .chat-rmenu-i.is-danger { color: var(--red); }
 .chat-rmenu-i.is-danger:hover { background: var(--tint-red); }
 
-/* ── Main column ────────────────────────────────────────────────────────────── */
 .chat-main {
   flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0;
 }
@@ -235,13 +183,6 @@ body.page-chatbot .content-body {
 .chat-pill.is-err    { color: var(--ink-red); border-color: color-mix(in srgb, var(--red) 40%, var(--border)); background: var(--tint-red); }
 .chat-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 
-/* ── Model picker ────────────────────────────────────────────────────────────
-   Its own control rather than the shared enhanceSelect dropdown. Three things that control cannot
-   say and this one has to: the catalog spans providers and switching model switches upstream
-   ACCOUNT, the routing id (@<integration>/<model>) is what a gateway refusal names so it has to be
-   readable, and ten entries is a list you scan rather than one you pick blind from.
-
-   Every colour is a token, so this reads correctly in both themes without a second palette. */
 .mp { position: relative; flex: 0 0 auto; }
 
 .mp-trigger {
@@ -272,8 +213,6 @@ body.page-chatbot .content-body {
 .mp-caret svg { width: 13px; height: 13px; stroke-width: 2.2; }
 .mp.is-open .mp-caret { transform: rotate(180deg); }
 
-/* The catalog could not be read and the list is the one-entry fallback. Loud enough to notice,
-   quiet enough not to look like a security finding — the page has real ones of those. */
 .mp-warn {
   flex: 0 0 auto; width: 14px; height: 14px; border-radius: 50%;
   display: inline-grid; place-items: center;
@@ -282,8 +221,6 @@ body.page-chatbot .content-body {
   border: 1px solid color-mix(in srgb, var(--orange) 45%, transparent);
 }
 
-/* Above the rail (30) and the inspector (31): the picker is opened from the strip that sits over
-   both, and a panel clipped by either would be unusable on a narrow viewport. */
 .mp-panel {
   position: absolute; top: calc(100% + 6px); left: 0; z-index: 40;
   width: 316px; max-width: min(316px, calc(100vw - 32px));
@@ -337,8 +274,6 @@ body.page-chatbot .content-body {
   font-size: 12px; font-weight: 600; color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-/* Monospace and dimmed: this is the string the gateway routes on, so it is here to be READ
-   character by character when a refusal names it — not to compete with the label. */
 .mp-opt-id {
   font-family: var(--font-mono); font-size: 9.5px; color: var(--text-muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -348,9 +283,6 @@ body.page-chatbot .content-body {
 
 .mp-empty { padding: 18px 12px; text-align: center; font-size: 11.5px; color: var(--text-muted); }
 
-/* The footer is swapped independently of the rows, so it lives in a slot. `display: contents`
-   keeps .mp-foot a direct flex child of the panel — a wrapper that participated in the layout
-   would push the list's height calculation off by its own box. */
 .mp-foot-slot { display: contents; }
 
 .mp-foot {
@@ -360,8 +292,6 @@ body.page-chatbot .content-body {
 }
 .mp-foot > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mp-foot.is-err { color: var(--ink-amber); background: var(--tint-orange); }
-/* The failure text can be a sentence from the daemon, so it wraps rather than being cut to a
-   width that would hide which half of the path failed. */
 .mp-foot.is-err > span { white-space: normal; overflow: visible; line-height: 1.4; }
 .mp-retry {
   flex: 0 0 auto; font-family: inherit; font-size: 10px; font-weight: 700; color: var(--text);
@@ -370,8 +300,6 @@ body.page-chatbot .content-body {
 }
 .mp-retry:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
 
-/* Loading. Three bars rather than a spinner: the panel is about to be a list, and a shape that
-   already looks like one does not make the content jump when it arrives. */
 .mp-skel {
   height: 30px; margin: 6px 10px; border-radius: 6px;
   background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-hover) 37%, var(--surface-2) 63%);
@@ -384,9 +312,6 @@ body.page-chatbot .content-body {
   .mp-skel  { animation: none; }
 }
 
-/* Provider identity. One dot, used in the trigger and in the group header, so the eye can find
-   "the Anthropic ones" without reading. An unlisted provider still gets a dot — a blank slot
-   would read as a rendering fault rather than as a provider nobody has coloured yet. */
 .mp-dot {
   width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto;
   background: var(--text-muted);
@@ -398,12 +323,6 @@ body.page-chatbot .content-body {
 .mp-dot[data-p="azure-openai"] { background: var(--blue); }
 .mp-dot[data-p="bedrock"]   { background: var(--orange); }
 
-/* ── Session header ────────────────────────────────────────────────────────────────────────────
-   What this thread is, once, at the top. Quiet enough to be scrolled past and specific enough to
-   answer "which one is this" without opening the rail. */
-/* Fixed height and one type scale in both states: the band holds a title and one line under it
-   whether that line is the model picker or what the session is, so opening a session never moves
-   the thread underneath it. */
 .chat-head {
   flex: 0 0 auto; width: 100%; min-height: 58px; box-sizing: border-box;
   padding: 9px 22px; border-bottom: 1px solid var(--border);
@@ -411,21 +330,14 @@ body.page-chatbot .content-body {
   text-align: left;
 }
 .chat-head.is-empty { display: none; }
-/* The text takes the room; the picker sits at the far end, where a control that acts on what is
-   about to be typed belongs — out of the reading path of the title beside it. */
 .chat-head-txt { flex: 1 1 auto; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .chat-head-mp { flex: 0 0 auto; margin-left: auto; }
-/* Anchored to its right edge, so it opens inward. At the left edge of a control that already sits
-   at the right end of the band, a 316px panel hangs off the viewport — and the horizontal overflow
-   that creates is what pulled the header sideways when the picker was opened. */
 .chat-head-mp .mp-panel { left: auto; right: 0; }
 .chat-head-mp[hidden] { display: none; }
 .chat-head-t {
   font-size: 13.5px; font-weight: 600; color: var(--text);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
 }
-/* The mode badge. The glyph is the same one the rail's switch uses, so the two agree without the
-   header having to spell out four words to distinguish one. */
 .chat-head-id { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .chat-head-ic {
   flex: none; width: 24px; height: 24px; border-radius: 7px;
@@ -442,9 +354,6 @@ body.page-chatbot .content-body {
 .chat-head-w { font-weight: 400; }
 .chat-head-w::before { content: "·"; margin-right: 8px; }
 
-/* ── New-session dialog ────────────────────────────────────────────────────────────────────────
-   Centred and modal: creating a session is a short, deliberate act with four answers, and a
-   popover would have put the two text fields at the edge of a narrow rail. */
 .chat-modal { position: fixed; inset: 0; z-index: 300; display: grid; place-items: center; }
 .chat-modal[hidden] { display: none; }
 .chat-modal-scrim { position: absolute; inset: 0; background: rgba(15,23,42,.38); }
@@ -466,9 +375,6 @@ body.page-chatbot .content-body {
 .chat-modal-x:hover { color: var(--text); }
 .chat-modal-b { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 13px; }
 .chat-modal-card.is-narrow { width: min(400px, calc(100vw - 32px)); }
-/* The console's own, not the browser's. confirm() cannot be styled, prints the hostname above
-   whatever it was asked, and on a destructive action looks exactly like the box a page uses to
-   ask for notification permission — which is the box people have learned to dismiss unread. */
 .chat-cf-b { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--text-secondary); }
 .chat-cf-go {
   background: var(--red); border-color: transparent; color: #fff; font-weight: 600;
@@ -491,13 +397,11 @@ body.page-chatbot .content-body {
   font-family: inherit; resize: vertical;
 }
 .chat-f input:focus, .chat-f textarea:focus { outline: none; border-color: var(--accent); }
-/* The mode is stated, not offered: a session cannot be moved between the two. */
 .chat-f-fixed {
   padding: 8px 10px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
   background: var(--surface-2, var(--surface)); border: 1px solid var(--border); color: var(--text);
 }
 
-/* ── Thread ─────────────────────────────────────────────────────────────────── */
 .chat-thread {
   flex: 1 1 auto; overflow-y: auto; min-height: 0;
   padding: 20px 0 8px;
@@ -506,12 +410,9 @@ body.page-chatbot .content-body {
 .chat-thread::-webkit-scrollbar { width: 6px; }
 .chat-thread::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 
-/* One measure for the whole conversation, composer included, so nothing shifts sideways as the
-   thread fills up. */
 .chat-col { max-width: 760px; margin: 0 auto; padding: 0 22px; }
 
 .chat-turn { display: flex; flex-direction: column; gap: 5px; margin-bottom: 18px; }
-/* An unbounded answer needs the air a border used to provide, or the next turn crowds it. */
 .chat-turn.is-bot { margin-bottom: 26px; }
 .chat-turn.is-user { align-items: flex-end; }
 
@@ -523,13 +424,6 @@ body.page-chatbot .content-body {
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
-/* Asymmetric on purpose, which is where this settled across the tools people use daily. What the
-   person said is a discrete object — short, quotable, worth bounding — so it keeps a bubble and
-   sits right. What the model said is the page: usually long, often structured, and the thing the
-   reader is actually here to read. A container around it adds a second frame inside the one the
-   window already draws, costs horizontal room to padding and borders, and makes a long answer
-   read as a quoted block rather than as prose.
-   The two are still never confusable: one is bounded and right, the other is bare and left. */
 .chat-turn.is-user .chat-bubble {
   background: var(--sb-active-bg);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
@@ -539,7 +433,7 @@ body.page-chatbot .content-body {
 }
 .chat-turn.is-bot .chat-bubble {
   background: none; border: none; padding: 0;
-  font-size: 14px;          /* a touch larger with nothing around it to set it off */
+  font-size: 14px;
   line-height: 1.7;
 }
 .chat-bubble code {
@@ -554,14 +448,11 @@ body.page-chatbot .content-body {
 }
 .chat-bubble pre code { background: none; border: none; padding: 0; font-size: inherit; }
 .chat-bubble b { font-weight: 700; }
-/* A redaction in the transcript: this text never left the appliance in this form. */
 .chat-bubble .chat-redact {
   background: var(--tint-orange); color: var(--ink-orange);
   border-radius: 4px; padding: 0 3px; font-weight: 600;
 }
 
-/* The block card replaces the answer — there is no answer, and a bubble saying so in ordinary type
-   would read as the model's opinion rather than as an enforcement result. */
 .chat-block {
   display: flex; gap: 11px; align-items: flex-start;
   background: var(--tint-red); border: 1px solid color-mix(in srgb, var(--red) 38%, transparent);
@@ -580,8 +471,6 @@ body.page-chatbot .content-body {
 }
 .chat-block-a:hover { background: color-mix(in srgb, var(--red) 12%, transparent); }
 
-/* The turn never reached a model. Muted rather than alarming, and visibly not the block card: an
-   outage is not an enforcement decision, and the two must not be confused when reading a thread back. */
 .chat-fail {
   display: flex; gap: 11px; align-items: flex-start;
   background: var(--surface); border: 1px dashed var(--border);
@@ -592,8 +481,6 @@ body.page-chatbot .content-body {
 .chat-fail-b { min-width: 0; }
 .chat-fail-t { font-size: 12.5px; font-weight: 700; color: var(--text); }
 .chat-fail-d { font-size: 12px; color: var(--text-muted); margin-top: 3px; line-height: 1.55; overflow-wrap: anywhere; }
-/* Separates 'the model failed' from 'the guardrail failed' — the first question an operator
-   asks about a turn with no answer. */
 .chat-fail-n {
   margin-top: 6px; font-size: 10.5px; font-weight: 600; color: var(--ink-green);
   background: var(--tint-green); border-radius: 5px; padding: 3px 7px; display: inline-block;
@@ -603,8 +490,6 @@ body.page-chatbot .content-body {
   background: var(--surface-2); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px;
 }
 
-/* Verdict pill under a message. Clean scans are deliberately quiet — muted, no colour — so the
-   eye is only pulled by the ones that found something. */
 .chat-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 0 3px; }
 .chat-turn.is-user .chat-meta { justify-content: flex-end; }
 .chat-verdict {
@@ -624,31 +509,20 @@ body.page-chatbot .content-body {
   color: var(--ink-red); background: var(--tint-red);
   border-color: color-mix(in srgb, var(--red) 38%, transparent);
 }
-/* Detected and forwarded anyway. Amber, not red, and never the block styling — the two states must
-   not be confusable at a glance, because one of them means enforcement is off. */
 .chat-verdict.is-flagged {
   color: var(--ink-amber); background: var(--tint-orange);
   border-color: color-mix(in srgb, var(--orange) 45%, transparent);
 }
-/* No guardrail on this call's path. Dashed, because the absence is the finding. */
 .chat-verdict.is-uninspected {
   color: var(--text-secondary); border-style: dashed; border-color: var(--text-muted);
 }
 .chat-verdict.active { border-color: var(--accent); color: var(--accent); }
 .chat-time { font-size: 10px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
-/* Waiting. Not one state but four, because they are genuinely different waits and they fail in
-   different places: the hop to the gateway, the request-side guardrail, the model, and the
-   response-side guardrail. Three elements and no fourth — the icon identifies the leg, the label
-   confirms it, the counter says how long, which is what separates "slow" from "stuck". A dot
-   animation and a stepper both sat here and both were noise beside an icon that already changes. */
 .chat-wait {
   display: inline-flex; align-items: center; gap: 8px;
   font-size: 11.5px; color: var(--text-muted);
 }
-/* The icon carries the state, so it is the one thing here that moves. Breathing rather than
-   spinning: a spinner claims progress it cannot measure, and three of these four legs are timed
-   guesses until the server reports its own. */
 .chat-wait-ic {
   line-height: 0; color: var(--accent);
   animation: chatWaitPulse 1.6s ease-in-out infinite;
@@ -656,7 +530,6 @@ body.page-chatbot .content-body {
 .chat-wait-ic svg { width: 13px; height: 13px; stroke-width: 2.1; }
 @keyframes chatWaitPulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
 .chat-wait-l { color: var(--text-secondary); font-weight: 600; }
-/* Tabular, or the counter shoves the label sideways every time it crosses a digit width. */
 .chat-wait-t { font-variant-numeric: tabular-nums; color: var(--text-muted); }
 
 .chat-caret {
@@ -664,10 +537,6 @@ body.page-chatbot .content-body {
   background: var(--accent); border-radius: 1px; vertical-align: -2px;
   animation: chatCaret 1s steps(1) infinite;
 }
-/* While an answer is arriving the bubble holds plain text, so the caret is drawn rather than
-   appended — a pseudo-element costs nothing per frame, and the frame budget is the whole point of
-   painting text instead of re-parsing markdown sixty times a second. */
-/* Only the raw fallback needs pre-wrap; a rendered answer brings its own block layout. */
 .chat-bubble.is-streaming.is-raw { white-space: pre-wrap; }
 .chat-bubble.is-streaming::after {
   content: ""; display: inline-block; width: 6px; height: 14px; margin-left: 2px;
@@ -676,7 +545,6 @@ body.page-chatbot .content-body {
 }
 @keyframes chatCaret { 0%, 50% { opacity: 1; } 51%, 100% { opacity: 0; } }
 
-/* ── Empty state ────────────────────────────────────────────────────────────── */
 .chat-empty { padding: 46px 0 14px; text-align: center; }
 .chat-empty-ic {
   width: 46px; height: 46px; margin: 0 auto 14px; border-radius: 14px;
@@ -707,15 +575,10 @@ body.page-chatbot .content-body {
 }
 .chat-sug-tag.is-risk { background: var(--tint-red); color: var(--ink-red); }
 
-/* Empty state: no conversation yet. The top bar stays pinned, and only the [greeting + composer]
-   group centers in the space below it — the two auto margins (above the thread, below the
-   composer) split the free space equally, which centers the pair without moving the bar. The
-   first turn removes .is-empty and the composer drops back to the bottom. */
 .chat-main.is-empty .chat-thread { flex: 0 0 auto; overflow: visible; padding-bottom: 0; margin-top: auto; }
 .chat-main.is-empty .chat-composer { margin-bottom: auto; }
 .chat-main.is-empty .chat-empty { padding-top: 0; }
 
-/* ── Composer ───────────────────────────────────────────────────────────────── */
 .chat-composer { flex: 0 0 auto; padding: 8px 0 14px; background: var(--bg); }
 .chat-box {
   display: flex; align-items: flex-end; gap: 9px;
@@ -742,13 +605,9 @@ body.page-chatbot .content-body {
 .chat-send:hover { opacity: .88; }
 .chat-send:disabled { opacity: .32; cursor: not-allowed; }
 .chat-send svg { width: 16px; height: 16px; stroke-width: 2.2; }
-/* Stop, in the send button's own slot. Orange rather than red: this is an interruption the
-   operator chose, not a failure being reported to them. */
 .chat-send.is-stop { background: var(--orange); }
 .chat-send.is-stop svg { width: 14px; height: 14px; }
 
-/* A stopped turn. Deliberately not shaped like the failure card — a thread read back later has to
-   show a deliberate interruption as one, not as an outage. */
 .chat-stopped {
   display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 7px 11px; border-radius: 9px; font-size: 11.5px;
@@ -771,9 +630,6 @@ body.page-chatbot .content-body {
   padding: 1px 4px;
 }
 
-/* ── Inspector ──────────────────────────────────────────────────────────────── */
-/* Anchored, not floating: the finding is read against the message that produced it, and a drawer
-   over the thread would hide exactly that. */
 .chat-inspect {
   width: 336px; flex: 0 0 auto;
   display: flex; flex-direction: column; min-height: 0;
@@ -830,8 +686,6 @@ body.page-chatbot .content-body {
 .chat-kv-v { flex: 1 1 auto; min-width: 0; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
 .chat-kv-v.mono { font-family: var(--font-mono); font-weight: 400; font-size: 11px; }
 
-/* Every category the profile checks is listed, cleared ones included: an operator has to be able to
-   see that PII WAS looked for and found nothing, which a list of hits alone can never say. */
 .chat-cats { display: flex; flex-direction: column; gap: 1px; }
 .chat-cat {
   display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 7px;
@@ -861,7 +715,6 @@ body.page-chatbot .content-body {
   padding: 3px 6px; overflow-wrap: anywhere;
 }
 
-/* What actually left the appliance, when it is not what was typed. The point of the whole panel. */
 .chat-ins-out {
   font-family: var(--font-mono); font-size: 11px; line-height: 1.6; color: var(--text);
   background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px;
@@ -881,15 +734,6 @@ body.page-chatbot .content-body {
   padding: 40px 16px; line-height: 1.6;
 }
 
-/* ── Narrow screens ─────────────────────────────────────────────────────────── */
-/* The rail stays in the flow at every width. It used to go absolute here, and it has no toggle —
-   `state.railOpen` is stored and rendered but nothing ever flips it — so an absolutely positioned
-   rail is a panel parked over the left of the thread with no way to move it. Splitting the window
-   in half was enough to trigger it: the measure stays centred in the full band, the rail covers
-   its first ~140px, and the answer runs on underneath. So it narrows instead, and the thread's
-   own gutter narrows with it so the measure survives the loss.
-   The inspector is a different case and keeps its overlay: it is opened and closed by the reader,
-   so covering the band is a state they chose and can leave. */
 @media (max-width: 1180px) {
   .chat-inspect { width: 300px; }
 }
@@ -898,7 +742,6 @@ body.page-chatbot .content-body {
   .chat-col { padding: 0 16px; }
 }
 @media (max-width: 980px) {
-  /* Whole band rather than squeezing the thread into a column of two words per line. */
   .chat-inspect { position: absolute; right: 0; top: 0; height: 100%; width: min(360px, 100%); z-index: 31; box-shadow: var(--shadow); }
 }
 @media (max-width: 860px) {
@@ -906,17 +749,10 @@ body.page-chatbot .content-body {
   .chat-col { padding: 0 12px; }
   .chat-turn.is-user .chat-bubble { max-width: 92%; }
 }
-/* Below this the rail costs more than it carries — what is left of the thread would be unreadable
-   — so it folds away and the thread takes the band. */
 @media (max-width: 700px) {
   .chat-rail { width: 0; border-right-color: transparent; overflow: hidden; }
 }
 
-/* ── Markdown in answers ────────────────────────────────────────────────────── */
-/* A model formats whether or not it was asked to, so the bubble has to render markdown rather
-   than show its syntax. Spacing is tuned for a chat bubble, not a document: the first and last
-   block lose their outer margin so a one-paragraph answer is not a box with padding inside
-   padding. */
 .chat-bubble > :first-child { margin-top: 0; }
 .chat-bubble > :last-child  { margin-bottom: 0; }
 .chat-bubble p { margin: 0 0 9px; }
@@ -948,14 +784,12 @@ h5.chat-md-h, h6.chat-md-h { font-size: 12.5px; color: var(--text-muted); }
   margin: 0 0 9px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  overflow: hidden;            /* keeps the header's corners inside the rounded border */
+  overflow: hidden;
   font-size: 12px;
   line-height: 1.6;
   background: rgba(127, 127, 127, .06);
 }
 
-/* Header. Darker than the code it labels, not lighter — a band that is brighter than the body
-   pulls the eye to the language name instead of to the code, which is backwards. */
 .chat-code-h {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 4px 6px 4px 12px;
@@ -980,12 +814,10 @@ h5.chat-md-h, h6.chat-md-h { font-size: 12.5px; color: var(--text-muted); }
 .chat-code-c.is-fail { color: var(--red); }
 
 .chat-code pre { margin: 0; }
-/* The code scrolls, the header does not: padding lives on the <code> so a long line slides under
-   a language label that stays put, instead of dragging it off to the left. */
 .chat-code code {
   display: block;
   padding: 10px 12px;
-  overflow-x: auto;            /* a long line scrolls the block, never the page */
+  overflow-x: auto;
   background: none;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   tab-size: 2;
@@ -993,8 +825,6 @@ h5.chat-md-h, h6.chat-md-h { font-size: 12.5px; color: var(--text-muted); }
   text-indent: 0;
 }
 
-/* Wide tables scroll inside their own box. Without the wrapper a six-column table from the model
-   widens the whole thread and every other message goes with it. */
 .chat-tablewrap { margin: 0 0 9px; overflow-x: auto; }
 .chat-table { border-collapse: collapse; font-size: 12.5px; min-width: 100%; }
 .chat-table th, .chat-table td {
@@ -1008,10 +838,6 @@ h5.chat-md-h, h6.chat-md-h { font-size: 12.5px; color: var(--text-muted); }
 
 .chat-bubble a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 
-/* ── Copy ───────────────────────────────────────────────────────────────────── */
-/* Sits in the meta row, at the far end of it. */
-/* The label beside the copy glyph. It had no rule at all, so it inherited the answer's type and
-   read as a stray word of prose next to an icon. */
 .chat-copy-t { font-size: 10px; font-weight: 600; letter-spacing: .01em; }
 
 .chat-copy {
@@ -1019,14 +845,9 @@ h5.chat-md-h, h6.chat-md-h { font-size: 12.5px; color: var(--text-muted); }
   font: inherit; font-size: 10.5px;
   color: var(--text-muted); background: none; border: none;
   padding: 2px 5px; border-radius: 6px; cursor: pointer;
-  /* Always visible. A control that appears only on hover is one a reader has to already know is
-     there, and on a touch screen it never appears at all. */
   transition: color var(--tr), background var(--tr);
 }
 .chat-copy:hover { color: var(--text); background: var(--surface-hover, rgba(127,127,127,.12)); }
 .chat-copy svg { width: 12px; height: 12px; stroke-width: 2; }
 .chat-copy.is-done { color: var(--green, #3fb950); }
 .chat-copy.is-fail { color: var(--red); }
-
-/* Directly after the timestamp — the meta row's own gap is the whole separation it needs. */
-

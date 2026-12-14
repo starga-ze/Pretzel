@@ -1,5 +1,3 @@
-// topologyd: which side of a firewall a port is on, and how traffic from the inside leaves it.
-
 #include "service/topology/NgfwModel.h"
 #include "service/topology/NgfwOps.h"
 #include "service/topology/NgfwPaths.h"
@@ -62,8 +60,6 @@ json ways(const json& ports, const json& routes, const json& natRules, const jso
 
 }
 
-// ── Which side a port is on ─────────────────────────────────────────────────────────────────────
-
 TEST(PortSide, APortalOnTheInsideAddressDoesNotMakeItAnEdge)
 {
     PortUse use;
@@ -71,7 +67,7 @@ TEST(PortSide, APortalOnTheInsideAddressDoesNotMakeItAnEdge)
     use.anotherWayOut = true;
     EXPECT_EQ(interfaceRole("ethernet1/1", {"192.168.1.1/23"}, use), IfRole::Lan);
 
-    use.anotherWayOut = false;   // nothing else leads out: the firewall stands behind someone else's NAT
+    use.anotherWayOut = false;
     EXPECT_EQ(interfaceRole("ethernet1/1", {"192.168.1.1/23"}, use), IfRole::Edge);
 }
 
@@ -103,8 +99,6 @@ TEST(Gateways, TheTunnelUsersAreOnIsInTheConfiguration)
     EXPECT_EQ(gws[0].tunnelInterface, "tunnel.14");
     EXPECT_EQ(gws[1].tunnelInterface, "");
 }
-
-// ── What is published ───────────────────────────────────────────────────────────────────────────
 
 namespace
 {
@@ -142,7 +136,6 @@ TEST(Published, AnInsidePortalIsReachedByTheAddressItsNatRuleGivesIt)
     EXPECT_TRUE(publishedAs(list, "", {"Untrust"}).is_null());
     EXPECT_EQ(unresolvedTargets(list), 1);
 
-    // Without the objects only what is written as an address can be matched.
     const json bare = readNatRules(fromConfigXml(ok(rules)));
     EXPECT_EQ(publishedAs(bare, "192.168.1.1", {"Untrust"})["rule"], "ssh");
     EXPECT_EQ(unresolvedTargets(bare), 2);
@@ -154,8 +147,6 @@ TEST(Published, AddressObjectsAreReadFromTheFirewallAndTheSharedList)
     EXPECT_EQ(resourcePath(xpath("/config/devices/entry[@name='localhost.localdomain']/vsys/entry/address")), "/Objects/Addresses");
     EXPECT_EQ(resourcePath(xpath("/config/shared/address")), "/Objects/Addresses");
 }
-
-// ── Where GlobalProtect users get to ─────────────────────────────────────────────────────────────
 
 TEST(Reach, EverythingInTheTunnelIsTheInternetAndTheNetworksInside)
 {
@@ -173,7 +164,7 @@ TEST(Reach, EverythingInTheTunnelIsTheInternetAndTheNetworksInside)
 
     const json all = reachOf(in, "tunnel.2", true, {});
     EXPECT_EQ(all["internet"], true);
-    ASSERT_EQ(all["inside"].size(), 2u);   // not the other router's port, nor a tunnel with nothing behind it
+    ASSERT_EQ(all["inside"].size(), 2u);
     EXPECT_EQ(all["inside"][0]["to"], "ethernet1/1");
     EXPECT_EQ(all["inside"][0]["networks"], (json{"10.0.0.0/8", "192.168.0.0/23"}));
     EXPECT_EQ(all["inside"][0]["nat"]["rule"], "hide");
@@ -181,7 +172,6 @@ TEST(Reach, EverythingInTheTunnelIsTheInternetAndTheNetworksInside)
     EXPECT_EQ(all["inside"][1]["tunnel"], "tunnel.1");
     EXPECT_EQ(all["inside"][1]["to"], "ethernet1/2");
 
-    // Only what the app is told to send: by the longest route, or the routes inside it.
     const json some = reachOf(in, "tunnel.2", false, {"10.1.0.0/16", "172.16.0.0/16", "192.168.77.0/24", "name"});
     EXPECT_EQ(some["internet"], false);
     ASSERT_EQ(some["inside"].size(), 2u);
@@ -209,8 +199,6 @@ TEST(Gateways, OneGroupWithoutSplitTunnellingMakesItEverything)
     EXPECT_TRUE(gateway("<entry name=\"c\"><split-tunneling><access-route><member>0.0.0.0/0</member></access-route></split-tunneling></entry>").everything);
 }
 
-// ── The routing table ───────────────────────────────────────────────────────────────────────────
-
 TEST(Routes, DefaultsKeepTheirRouterAndWhetherTheyAreInUse)
 {
     EXPECT_EQ(opOf({{"path", "/api/"}, {"params", {{{"name", "cmd"}, {"value", "<show><routing><route></route></routing></show>"}}}}}), Op::Routes);
@@ -230,6 +218,16 @@ TEST(Routes, DefaultsKeepTheirRouterAndWhetherTheyAreInUse)
                                       {"interface", "ethernet1/2"}, {"metric", 10}}));
     EXPECT_EQ(r["networks"], (json{{"ethernet1/1", {{"total", 1}, {"list", {"10.20.0.0/16"}}}},
                                    {"tunnel.1", {{"total", 1}, {"list", {"10.40.0.0/16"}}}}}));
+
+    const json& e11 = r["routes"]["ethernet1/1"];
+    EXPECT_EQ(e11["total"], 3);
+    EXPECT_EQ(e11["list"][0], (json{{"destination", "192.168.0.0/23"}, {"protocol", "connected"}, {"active", true},
+                                    {"router", "default"}, {"nexthop", "192.168.1.1"}, {"metric", 10}}));
+    EXPECT_EQ(e11["list"][2]["destination"], "10.30.0.0/16");
+    EXPECT_EQ(e11["list"][2]["active"], false);
+    EXPECT_EQ(r["routes"]["ethernet1/2"]["total"], 1);
+    EXPECT_FALSE(r["routes"]["tunnel.1"]["list"][0].contains("nexthop"));
+    EXPECT_FALSE(r["routes"].contains("default/i3"));
 }
 
 TEST(Routes, TheAdvancedEngineAnswersInJson)
@@ -254,6 +252,9 @@ TEST(Routes, TheAdvancedEngineAnswersInJson)
         EXPECT_EQ(r["defaults"][1]["active"], false);
         EXPECT_EQ(r["networks"], (json{{"ethernet1/1", {{"total", 1}, {"list", {"10.20.0.0/16"}}}}}));
         EXPECT_EQ(r["advanced"], true);
+        EXPECT_EQ(r["routes"]["ethernet1/1"]["total"], 2);
+        EXPECT_EQ(r["routes"]["ethernet1/3"]["list"][0], (json{{"destination", "0.0.0.0/0"}, {"protocol", "static"}, {"active", false},
+                                                              {"router", "Default"}, {"nexthop", "198.51.100.1"}, {"metric", 20}}));
     }
 }
 
@@ -273,7 +274,7 @@ TEST(Routes, TheAdvancedEngineNamesTheNextRouterAsTheInterface)
     EXPECT_EQ(out[0]["tunnel"], "tunnel.1122");
     EXPECT_EQ(out[0]["to"], "ethernet1/2");
     EXPECT_EQ(out[0]["via"], (json{"Default", "VR"}));
-    EXPECT_EQ(out[1]["tunnel"], "tunnel.1123");   // a tunnel all the same, though nothing says over which port
+    EXPECT_EQ(out[1]["tunnel"], "tunnel.1123");
     EXPECT_EQ(out[1]["to"], "");
 }
 
@@ -309,7 +310,7 @@ TEST(Paths, TheDefaultRouteInUseComesFirstAndTheNextRouterIsFollowed)
     EXPECT_EQ(out[0]["state"], "active");
     EXPECT_EQ(out[0]["nexthop"], "203.0.113.1");
     EXPECT_EQ(out[1]["to"], "ethernet1/3");
-    EXPECT_EQ(out[1]["state"], "standby");   // in use in its own router, not from this one
+    EXPECT_EQ(out[1]["state"], "standby");
     EXPECT_EQ(out[1]["via"], (json{"default", "backup"}));
     EXPECT_FALSE(out[0].contains("nat"));
 }
@@ -348,8 +349,6 @@ TEST(Paths, GlobalProtectUsersLeaveByTheRouterOfTheirTunnel)
     EXPECT_EQ(out[0]["from"], "tunnel.2");
     EXPECT_EQ(out[0]["to"], "ethernet1/3");
 }
-
-// ── NAT ─────────────────────────────────────────────────────────────────────────────────────────
 
 TEST(Nat, RulesAreReadWithWhatTheyTranslate)
 {
@@ -391,7 +390,7 @@ TEST(Nat, TheFirstRuleThatTakesTheWholeNetworkWins)
 
     const json named = hit(hide("named", "Trust", "Untrust", "LAN-OBJECT"));
     EXPECT_EQ(named["rule"], "named");
-    EXPECT_EQ(named["some"], true);   // only the firewall knows what the name stands for
+    EXPECT_EQ(named["some"], true);
     EXPECT_EQ(named["addresses"], (json{"203.0.113.2"}));
 
     const json none = hit("<entry name=\"no-nat\"><from><member>Trust</member></from><to><member>any</member></to></entry>" +
@@ -402,13 +401,11 @@ TEST(Nat, TheFirstRuleThatTakesTheWholeNetworkWins)
 TEST(Nat, WithoutARoutingTableTheNatRuleSaysWhereTrafficGoes)
 {
     const json out = ways(kPorts, kNoRoutes, nat(hide("out", "Trust", "Untrust", "any")));
-    ASSERT_EQ(out.size(), 1u);   // not ethernet1/3: it is in another router
+    ASSERT_EQ(out.size(), 1u);
     EXPECT_EQ(out[0]["to"], "ethernet1/2");
     EXPECT_EQ(out[0]["by"], "nat");
     EXPECT_TRUE(ways(kPorts, kNoRoutes, kNone).empty());
 }
-
-// ── Policy-based forwarding ─────────────────────────────────────────────────────────────────────
 
 TEST(Pbf, ARuleForAllTrafficOverrulesTheRoute)
 {
@@ -460,9 +457,15 @@ TEST(Security, RulesAreReadInOrderWithTheirZonesAndAction)
         "<entry name=\"to-web\"><from><member>Untrust</member></from><to><member>Trust</member></to>"
         "<source><member>any</member></source><destination><member>web</member></destination>"
         "<application><member>web-browsing</member><member>ssl</member></application><service><member>any</member></service>"
-        "<action>deny</action><disabled>yes</disabled></entry>"
+        "<action>deny</action><disabled>yes</disabled><rule-type>interzone</rule-type>"
+        "<negate-source>yes</negate-source></entry>"
         "</rules>")), objects);
     ASSERT_EQ(rules.size(), 2u);
+    EXPECT_EQ(rules[0]["rule_type"], "universal");
+    EXPECT_FALSE(rules[0]["negate_source"].get<bool>());
+    EXPECT_EQ(rules[1]["rule_type"], "interzone");
+    EXPECT_TRUE(rules[1]["negate_source"].get<bool>());
+    EXPECT_FALSE(rules[1]["negate_destination"].get<bool>());
     EXPECT_EQ(rules[0]["name"], "lan-out");
     EXPECT_EQ(rules[0]["from"], json::array({"Trust"}));
     EXPECT_EQ(rules[0]["to"], json::array({"Untrust"}));

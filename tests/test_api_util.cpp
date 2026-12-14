@@ -1,13 +1,3 @@
-// collectord's ApiUtil — the shared helpers every device exchange is assembled from.
-//
-// This is the daemon that reaches outside the appliance, and these functions decide what goes on
-// the wire: which host is dialled, which credential is attached, which certificate is pinned, and
-// what a vendor's answer is understood to mean. They are pure, take no service manager and open no
-// socket, so there is nothing standing between them and an assertion.
-//
-// The IPC senders in the same unit (sendTestResponse, sendApiCredentialState, ...) need the whole
-// daemon behind them and are not touched here; --gc-sections drops them at link time.
-
 #include "service/api/ApiUtil.h"
 
 #include "algorithm/Base64.h"
@@ -58,8 +48,6 @@ TestTarget ngfwTarget()
 
 }
 
-// ── splitHostPath ───────────────────────────────────────────────────────────────────────────────
-
 TEST(ApiUtilSplitHostPath, FallsBackToBothDefaultsOnlyForAnEmptyInput)
 {
     const auto hp = splitHostPath("", kSaseAuthHost, kSaseTokenPath);
@@ -78,8 +66,6 @@ TEST(ApiUtilSplitHostPath, SplitsAFullUrl)
 
 TEST(ApiUtilSplitHostPath, AcceptsABareHostAndPathWithNoScheme)
 {
-    // The field this comes from has always taken either form, so dropping the scheme must not
-    // change where the request goes.
     const auto withScheme = splitHostPath("https://auth.example.com/x", kSaseAuthHost, kSaseTokenPath);
     const auto without = splitHostPath("auth.example.com/x", kSaseAuthHost, kSaseTokenPath);
 
@@ -90,8 +76,6 @@ TEST(ApiUtilSplitHostPath, AcceptsABareHostAndPathWithNoScheme)
 
 TEST(ApiUtilSplitHostPath, AHostWithNoPathGetsRootRatherThanTheDefaultPath)
 {
-    // Pinning a real asymmetry: defaultPath applies to an empty input only. Once the operator has
-    // typed a host, the path they did not type is "/", not the caller's default.
     const auto hp = splitHostPath("auth.example.com", kSaseAuthHost, kSaseTokenPath);
     EXPECT_EQ("auth.example.com", hp.host);
     EXPECT_EQ("/", hp.path);
@@ -114,14 +98,10 @@ TEST(ApiUtilSplitHostPath, KeepsTheQueryStringWithThePath)
 
 TEST(ApiUtilSplitHostPath, LeavesANonNumericPortAttachedToTheHostAndKeepsTheDefault)
 {
-    // Pinning current behaviour: "host:abc" is not silently reinterpreted, it stays as typed so the
-    // resolve fails loudly instead of quietly dialling the wrong place.
     const auto hp = splitHostPath("https://auth.example.com:abc/token", kSaseAuthHost, kSaseTokenPath);
     EXPECT_EQ("auth.example.com:abc", hp.host);
     EXPECT_EQ(443, hp.port);
 }
-
-// ── buildOAuthTokenRequest ──────────────────────────────────────────────────────────────────────
 
 TEST(ApiUtilOAuthRequest, TargetsTheHostAndPathItWasGiven)
 {
@@ -138,8 +118,6 @@ TEST(ApiUtilOAuthRequest, VerifiesTheCaChainRatherThanPinningACertificate)
 {
     const auto req = buildOAuthTokenRequest(splitHostPath("", kSaseAuthHost, kSaseTokenPath), "cid", "cs", "tsg");
 
-    // A public cloud endpoint, not a customer box: pinning here would break on every certificate
-    // rotation Palo Alto performs, and an empty pin means "first contact, send nothing".
     EXPECT_TRUE(req.verifyCa);
     EXPECT_TRUE(req.expectedFingerprint.empty());
 }
@@ -167,8 +145,6 @@ TEST(ApiUtilOAuthRequest, PercentEncodesATenantIdThatWouldOtherwiseBreakTheForm)
     EXPECT_EQ("grant_type=client_credentials&scope=tsg_id:a%26b%3Dc", req.body);
 }
 
-// ── stepJson ────────────────────────────────────────────────────────────────────────────────────
-
 TEST(ApiUtilStepJson, IsAnOkFlagAndADetailString)
 {
     const auto ok = stepJson(true, "TLS established, certificate pinned");
@@ -179,8 +155,6 @@ TEST(ApiUtilStepJson, IsAnOkFlagAndADetailString)
     EXPECT_FALSE(bad["ok"].get<bool>());
     EXPECT_EQ("", bad["detail"].get<std::string>());
 }
-
-// ── parseTestTarget ─────────────────────────────────────────────────────────────────────────────
 
 TEST(ApiUtilParseTarget, DefaultsToPort443AndNgfw)
 {
@@ -199,8 +173,6 @@ TEST(ApiUtilParseTarget, SplitsAnExplicitPortOffTheTarget)
 
 TEST(ApiUtilParseTarget, LeavesABracketedIpv6LiteralAlone)
 {
-    // "[fe80::1]" is a host, not a host and a port. Splitting on the last colon would leave a
-    // truncated address and a nonsense port.
     const auto t = parseTestTarget(json{{"target", "[fe80::1]"}});
     EXPECT_EQ("[fe80::1]", t.host);
     EXPECT_EQ(443, t.port);
@@ -208,7 +180,6 @@ TEST(ApiUtilParseTarget, LeavesABracketedIpv6LiteralAlone)
 
 TEST(ApiUtilParseTarget, LeavesAnUnbracketedIpv6LiteralAloneToo)
 {
-    // More than one colon means this cannot be host:port, so it is taken whole.
     const auto t = parseTestTarget(json{{"target", "fe80::1"}});
     EXPECT_EQ("fe80::1", t.host);
     EXPECT_EQ(443, t.port);
@@ -231,8 +202,6 @@ TEST(ApiUtilParseTarget, FallsBackToATopLevelUsernameWhenSecretsOmitsOne)
 
 TEST(ApiUtilParseTarget, SurvivesASecretsFieldThatIsNotAnObject)
 {
-    // nlohmann's value() throws on a non-object. A malformed payload has to fail the test, not
-    // take the daemon down with it.
     for (const json secrets : {json("a string"), json(42), json::array({1, 2}), json(nullptr)})
     {
         json body{{"target", "10.0.0.1"}, {"username", "fallback"}};
@@ -249,7 +218,6 @@ TEST(ApiUtilParseTarget, TakesTheKeygenEndpointFromEitherFieldName)
     EXPECT_EQ("/api/?type=keygen", parseTestTarget(json{{"keygen_endpoint", "/api/?type=keygen"}}).keygenEndpoint);
     EXPECT_EQ("/api/", parseTestTarget(json{{"endpoint", "/api/"}}).keygenEndpoint);
 
-    // keygen_endpoint wins when both are present — the endpoint field is the generic one.
     const auto both = parseTestTarget(json{{"keygen_endpoint", "/keygen"}, {"endpoint", "/other"}});
     EXPECT_EQ("/keygen", both.keygenEndpoint);
 }
@@ -274,8 +242,6 @@ TEST(ApiUtilParseTarget, AnEmptyPayloadYieldsAnEmptyTargetRatherThanThrowing)
     EXPECT_EQ("ngfw", t.deviceType);
 }
 
-// ── baseRequest ─────────────────────────────────────────────────────────────────────────────────
-
 TEST(ApiUtilBaseRequest, CarriesTheTargetAndItsPin)
 {
     const auto req = baseRequest(ngfwTarget());
@@ -294,8 +260,6 @@ TEST(ApiUtilBaseRequest, AnUnpinnedTargetProducesAnEmptyPinSoTheFirstContactSend
 
     EXPECT_TRUE(baseRequest(t).expectedFingerprint.empty());
 }
-
-// ── extractXmlTag / xmlErrorMessage ─────────────────────────────────────────────────────────────
 
 TEST(ApiUtilXml, ExtractsTheContentBetweenTheTags)
 {
@@ -317,8 +281,6 @@ TEST(ApiUtilXml, TakesTheFirstOccurrence)
 
 TEST(ApiUtilXml, DoesNotMatchATagThatMerelyStartsTheSameWay)
 {
-    // "<keyring>" must not satisfy a search for "<key>", or a keygen response carrying an unrelated
-    // element would be read as an issued key.
     EXPECT_EQ("", extractXmlTag("<keyring>not-a-key</keyring>", "key"));
 }
 
@@ -342,8 +304,6 @@ TEST(ApiUtilXml, ErrorMessageKeepsTheWordsAndDropsTheLineElements)
                               "<line>second</line></msg></response>"));
 }
 
-// ── buildKeygenRequest ──────────────────────────────────────────────────────────────────────────
-
 TEST(ApiUtilKeygenRequest, UsesThePanOsDefaultPathWhenNoneIsConfigured)
 {
     auto t = ngfwTarget();
@@ -365,8 +325,6 @@ TEST(ApiUtilKeygenRequest, AppendsWithAnAmpersandWhenTheEndpointAlreadyHasAQuery
     auto t = ngfwTarget();
     t.keygenEndpoint = "/api/?type=keygen&vsys=vsys1";
 
-    // A second '?' would make everything after it part of the previous parameter's value, and the
-    // device would answer "missing user".
     EXPECT_EQ("/api/?type=keygen&vsys=vsys1&user=admin&password=pa55w0rd", buildKeygenRequest(t).target);
 }
 
@@ -386,8 +344,6 @@ TEST(ApiUtilKeygenRequest, KeepsThePinFromTheBaseRequest)
 {
     EXPECT_EQ("AA:BB:CC:DD", buildKeygenRequest(ngfwTarget()).expectedFingerprint);
 }
-
-// ── readKeygenKey ───────────────────────────────────────────────────────────────────────────────
 
 TEST(ApiUtilReadKeygenKey, ReturnsTheIssuedKeyAndRecordsBothSteps)
 {
@@ -417,7 +373,7 @@ TEST(ApiUtilReadKeygenKey, StopsAtTheTlsStepOnAFirstContactThatWasNotYetTrusted)
 {
     pz::http::ClientResponse res;
     res.tlsOk = true;
-    res.fingerprint = "AA:BB:CC";   // handshake happened, nothing was written
+    res.fingerprint = "AA:BB:CC";
 
     json out;
     EXPECT_EQ("", readKeygenKey(res, false, out));
@@ -440,8 +396,6 @@ TEST(ApiUtilReadKeygenKey, SurfacesTheDevicesOwnRejectionMessage)
 
 TEST(ApiUtilReadKeygenKey, TreatsA200WithNoKeyAsAFailure)
 {
-    // PAN-OS answers some rejections with 200 and an error document, so the status alone is not
-    // enough to say a key was issued.
     json out;
     EXPECT_EQ("", readKeygenKey(keygenResponse(200, "<response status=\"error\"><msg>User not allowed</msg>"
                                                     "</response>"),

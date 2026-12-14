@@ -15,19 +15,19 @@ void IpcdRxRouter::handleIpcMessage(std::unique_ptr<pz::ipc::IpcMessage> msg)
 {
     if (!m_serviceManager || !m_txRouter)
     {
-        LOG_ERROR("dependencies not ready (serviceManager={}, txRouter={})", static_cast<bool>(m_serviceManager),
-                  static_cast<bool>(m_txRouter));
+        LOG_ERROR("IPC message dropped: router dependencies not wired (service_manager={}, tx_router={})",
+                  static_cast<bool>(m_serviceManager), static_cast<bool>(m_txRouter));
         return;
     }
 
     if (!msg)
     {
-        LOG_WARN("received null IPC message — skipping");
+        LOG_WARN("IPC message dropped: null message");
         return;
     }
 
-    LOG_TRACE("recv (cmd={}, src={})", pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()),
-              pz::ipc::IpcProtocol::daemonToStr(msg->getSrc()));
+    LOG_TRACE("IPC rx (cmd={}, src={}, dst={})", pz::ipc::IpcProtocol::cmdToStr(msg->getCmd()),
+              pz::ipc::IpcProtocol::daemonToStr(msg->getSrc()), pz::ipc::IpcProtocol::daemonToStr(msg->getDst()));
 
     const pz::ipc::IpcCmd cmd = msg->getCmd();
 
@@ -42,14 +42,8 @@ void IpcdRxRouter::handleIpcMessage(std::unique_ptr<pz::ipc::IpcMessage> msg)
         break;
     }
 
-    // Everything else is somebody else's mail, and forwarding it is this daemon's whole job. The
-    // deliberate exception to the rule the other seven daemons keep: an inbound message does NOT
-    // become an event here, because a relay that put every message through its own service loop
-    // would add a queue round trip to every IPC in the appliance. Nothing is read out of the
-    // message to decide this — only that no case above claimed it — so no domain logic can settle
-    // in the branch.
     default:
-        LOG_TRACE("bypass routing (cmd={})", pz::ipc::IpcProtocol::cmdToStr(cmd));
+        LOG_TRACE("IPC relay (cmd={})", pz::ipc::IpcProtocol::cmdToStr(cmd));
         m_txRouter->handleIpcMessage(std::move(msg));
         break;
     }

@@ -13,7 +13,7 @@ void ReloadService::handleEvent(ApidServiceManager&, const ReloadEvent& event)
         return;
     }
 
-    LOG_INFO("config reload received — scheduling daemon restart");
+    LOG_INFO("Config apply received; restarting apid to load the new config");
     pz::core::Core::scheduleReload();
 }
 

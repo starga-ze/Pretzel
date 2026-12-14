@@ -17,7 +17,6 @@ COMMAND_MAP = {
     "package": "script/package.py",
 }
 
-# front writes into /opt/pretzel/share, which is root-owned.
 NEED_ROOT = {"install", "start", "stop", "reset", "front"}
 
 

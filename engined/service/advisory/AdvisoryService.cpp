@@ -2,6 +2,7 @@
 
 #include "db/Database.h"
 #include "util/Logger.h"
+#include "util/LogThrottle.h"
 
 #include <nlohmann/json.hpp>
 
@@ -16,11 +17,6 @@ using json = nlohmann::json;
 
 namespace
 {
-
-// Postgres array literal. The elements are vendor product names — free text on their side, which
-// has already contained commas and spaces — so every one is quoted and its quotes and backslashes
-// escaped. Built here rather than passed as a JSON array and cast, because `text[]` is what the
-// GIN index on products is built over and what the containment filter reads.
 std::string textArray(const json& values)
 {
     std::string out = "{";
@@ -45,9 +41,6 @@ std::string textArray(const json& values)
     return out;
 }
 
-// A JSON number that has to travel to libpq as text. Absent or non-numeric becomes '', which the
-// NULLIF in each statement turns into a real NULL rather than a bogus zero — an advisory with no
-// CVSS score is not an advisory scoring 0.0.
 std::string numField(const json& root, const char* key)
 {
     if (!root.contains(key) || !root[key].is_number())
@@ -73,7 +66,7 @@ void AdvisoryService::handleEvent(EnginedServiceManager& serviceManager, const A
         break;
 
     default:
-        LOG_WARN("unhandled event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Advisory event dropped: unhandled type (type={})", static_cast<std::uint32_t>(event.type()));
         break;
     }
 }
@@ -83,7 +76,7 @@ void AdvisoryService::onUpdate(const AdvisoryEvent& event)
     const pz::ipc::IpcMessage* msg = event.message();
     if (!msg || msg->getPayload().empty())
     {
-        LOG_WARN("empty AdvisoryUpdate — dropping");
+        LOG_WARN("Advisory update dropped: message carries no payload");
         return;
     }
 
@@ -100,7 +93,7 @@ void AdvisoryService::storeBatch(const std::string& payloadJson)
     }
     catch (const std::exception& e)
     {
-        LOG_WARN("failed to parse AdvisoryUpdate payload (error={})", e.what());
+        LOG_WARN("Advisory update dropped: payload is not valid JSON (error={})", e.what());
         return;
     }
 
@@ -120,24 +113,20 @@ void AdvisoryService::storeBatch(const std::string& payloadJson)
             continue;
         }
 
-        // The CHECK constraint would reject anything else and take the whole statement with it, so
-        // an unexpected severity word is folded here rather than allowed to fail the write. It is
-        // logged, because a new band in the feed is a thing to go and look at.
         std::string severity = strField(a, "severity");
         if (severity != "critical" && severity != "high" && severity != "medium" && severity != "low"
             && severity != "none")
         {
-            if (!severity.empty())
-                LOG_WARN("advisory carries an unknown severity, storing as none (id={}, severity={})", id, severity);
+            static pz::util::LogThrottle s_severityThrottle{std::chrono::seconds(60)};
+            if (!severity.empty() && s_severityThrottle.allow())
+                LOG_WARN("Advisory has an unrecognised severity; stored as 'none' — the feed may have added a new band "
+                         "(id={}, severity={}, suppressed={})",
+                         id, severity, s_severityThrottle.suppressed());
             severity = "none";
         }
 
         const std::string record = a.contains("record") ? a["record"].dump() : json::object().dump();
 
-        // Returns 't' for a row that did not exist, 'f' for one whose content moved, and nothing at
-        // all when the hash matches — so an unchanged advisory costs no write and the three
-        // outcomes are counted without a second query. The WHERE on DO UPDATE is what makes the
-        // no-op case free: without it every poll would rewrite all 588 rows and bump updated_at.
         const auto result = db.queryScalar(
             "INSERT INTO security_advisory "
             "(id, title, severity, base_score, threat_score, published_at, source_updated, "
@@ -166,12 +155,9 @@ void AdvisoryService::storeBatch(const std::string& payloadJson)
             ++revised;
     }
 
-    LOG_INFO("advisory batch stored (added={}, revised={}, unchanged={}, rejected={})", added, revised, unchanged,
-             rejected);
+    LOG_DEBUG("Advisory batch stored (added={}, revised={}, unchanged={}, rejected={})", added, revised, unchanged,
+              rejected);
 
-    // The run's own outcome, written once the collector says this was the last batch. A failed run
-    // still lands here — the previous advisories stay standing and the console says when the last
-    // good sync was, which is the honest answer to "is this list current".
     const json run = root.value("run", json::object());
     if (!run.value("final", false))
         return;
@@ -181,11 +167,6 @@ void AdvisoryService::storeBatch(const std::string& payloadJson)
     const std::string error = run.value("error", std::string());
     const std::string startedAt = run.value("started_at", std::string());
 
-    // Counted from the table rather than accumulated across batches. A run arrives as several
-    // frames — 588 advisories do not fit in one — and this service holds no per-run state on
-    // purpose: a restart between batches would otherwise leave a half-counted run on screen, and
-    // the table already knows the answer. `revised` is measured from the run's own start instant,
-    // which is why collectord stamps it rather than engined.
     db.exec("INSERT INTO security_advisory_sync "
             "(oid, started_at, finished_at, status, listed, stored, revised, error) "
             "VALUES (1, NULLIF($1,'')::timestamptz, now(), $2, $3::int, "
@@ -198,7 +179,7 @@ void AdvisoryService::storeBatch(const std::string& payloadJson)
             " revised = EXCLUDED.revised, error = EXCLUDED.error",
             {startedAt, status, listed, error});
 
-    LOG_INFO("advisory sync finished (status={}, listed={})", status, listed);
+    LOG_DEBUG("Advisory sync result recorded (status={}, listed={})", status, listed);
 }
 
 }

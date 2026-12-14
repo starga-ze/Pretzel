@@ -1,10 +1,3 @@
-// apid's HTTP surface. It is small — a health check and one authenticated ingest endpoint — but it
-// is the only part of pretzel that an unauthenticated stranger can reach, so what it answers to a
-// request it does not recognise matters as much as what it answers to one it does.
-//
-// routeIngest() is pure by construction: (request, expected token) in, response out. No service
-// manager, no router, no socket.
-
 #include "service/ingest/IngestRouting.h"
 
 #include "util/Logger.h"
@@ -36,14 +29,12 @@ HttpRequest egressPost(const std::string& authorization, const std::string& body
 
 HttpResponse route(const HttpRequest& req, const std::string& token = kToken)
 {
-    HttpResponse resp;   // default-constructed: 404, as an unmatched request must stay
+    HttpResponse resp;
     routeIngest(req, token, resp);
     return resp;
 }
 
 }
-
-// ── bearerToken ─────────────────────────────────────────────────────────────────────────────────
 
 TEST(BearerToken, ExtractsTheTokenAfterTheScheme)
 {
@@ -61,11 +52,8 @@ TEST(BearerToken, RejectsAnythingThatIsNotABearerHeader)
 
 TEST(BearerToken, AnEmptyBearerValueIsEmptyNotTheWholeHeader)
 {
-    // "Bearer " with nothing after it must not come back as something a comparison could match.
     EXPECT_EQ("", bearerToken("Bearer "));
 }
-
-// ── health ──────────────────────────────────────────────────────────────────────────────────────
 
 TEST(IngestRouting, HealthAnswersOkWithoutAnyCredential)
 {
@@ -89,8 +77,6 @@ TEST(IngestRouting, HealthIsGetOnly)
         EXPECT_EQ(404, route(req).status) << method;
     }
 }
-
-// ── authentication on the ingest endpoint ───────────────────────────────────────────────────────
 
 TEST(IngestRouting, AcceptsAReportCarryingTheConfiguredToken)
 {
@@ -118,21 +104,15 @@ TEST(IngestRouting, RejectsATokenThatIsMerelyAPrefixOrExtensionOfTheRealOne)
 
 TEST(IngestRouting, AnUnconfiguredTokenLocksTheEndpointRatherThanOpeningIt)
 {
-    // A blank configured token is a misconfiguration. Reading it as "no authentication required"
-    // would turn a deployment mistake into an open ingest endpoint.
     EXPECT_EQ(401, route(egressPost("Bearer anything"), "").status);
     EXPECT_EQ(401, route(egressPost(""), "").status);
 }
 
 TEST(IngestRouting, AuthenticationIsCheckedBeforeTheBodyIsParsed)
 {
-    // An unauthenticated caller must not be able to tell valid JSON from invalid by the status it
-    // gets back, and must not reach the parser at all.
     EXPECT_EQ(401, route(egressPost("Bearer wrong", "{ this is not json")).status);
     EXPECT_EQ(401, route(egressPost("Bearer wrong", "")).status);
 }
-
-// ── body handling ───────────────────────────────────────────────────────────────────────────────
 
 TEST(IngestRouting, RejectsABodyThatIsNotJson)
 {
@@ -143,8 +123,6 @@ TEST(IngestRouting, RejectsABodyThatIsNotJson)
 
 TEST(IngestRouting, RejectsJsonThatIsNotAnObject)
 {
-    // Valid JSON, wrong shape: a bare array or scalar has no fields to read, so it is a 400 rather
-    // than an accepted report with everything blank.
     for (const char* body : {"[]", R"(["a"])", "42", R"("a string")", "true", "null"})
     {
         EXPECT_EQ(400, route(egressPost(std::string("Bearer ") + kToken, body)).status) << "body " << body;
@@ -153,7 +131,6 @@ TEST(IngestRouting, RejectsJsonThatIsNotAnObject)
 
 TEST(IngestRouting, AcceptsAnObjectWhoseFieldsAreAllMissing)
 {
-    // The fields are read with defaults, so an empty object is a valid — if uninformative — report.
     EXPECT_EQ(202, route(egressPost(std::string("Bearer ") + kToken, "{}")).status);
 }
 
@@ -162,8 +139,6 @@ TEST(IngestRouting, AcceptsAFullReport)
     const std::string body = R"({"path":"mu","tenant":"1963594622","device_id":"fw-1","ip":"203.0.113.9"})";
     EXPECT_EQ(202, route(egressPost(std::string("Bearer ") + kToken, body)).status);
 }
-
-// ── everything else ─────────────────────────────────────────────────────────────────────────────
 
 TEST(IngestRouting, LeavesTheResponseUntouchedForAnUnknownRoute)
 {
@@ -187,8 +162,6 @@ TEST(IngestRouting, MatchesTheTargetExactlyRatherThanByPrefix)
     req.target = "/api/probe/egress?x=1";
     req.authorization = std::string("Bearer ") + kToken;
 
-    // Pinning current behaviour: the route compares whole strings, so a query string does not
-    // reach the handler. If apid ever needs query parameters, this is the assertion to revisit.
     EXPECT_EQ(404, route(req).status);
 }
 
@@ -204,8 +177,6 @@ TEST(IngestRouting, IngestEndpointIsPostOnly)
     }
 }
 
-// routeIngest() logs on both the rejection and the acceptance path, and LOG_* dereferences the
-// logger without checking it. Initialise it into a scratch file and mute it.
 int main(int argc, char** argv)
 {
     const auto logFile = std::filesystem::temp_directory_path() / "pretzel-tests" / "ingest-routing.log";

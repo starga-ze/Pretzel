@@ -1,27 +1,8 @@
-/* nav.js — everything that decides where you are and what you can reach.
- *
- * The single source of truth for the console's shape: which pages exist (PAGES), how
- * Configuration is made of (SETTINGS_GROUPS), and what the sidebar lists (SIDEBAR_NAV).
- * The sidebar, its flyouts, its collapse state and its tiers are all renderings of that.
- *
- *   NMS.nav.PAGES / SETTINGS_GROUPS / SETTINGS_SECTIONS / groupOfTab / parseHref
- *   NMS.nav.build() / initSidebar() / initFlyouts() / initTiers() / syncActive(tabId)
- */
 (function () {
   'use strict';
 
   window.NMS = window.NMS || {};
 
-  // ── Configuration pages ──────────────────────────────────────────────────
-  // One entry per page. The sidebar flyout lists them under their section heading and opening one
-  // shows that page alone; there is no tab row, so the section is read where the page is chosen.
-  //
-  //   Infrastructure  where things are, what is there, and how it is called
-  //   AI              which vendors serve a turn, and who inspects it on the way
-  //   System          who may sign in
-  //
-  // The order within a section is the order things are set up in, and the first entry is where a
-  // bare /settings lands.
   const page = (section, id, label) => ({ id, label, section, tabs: [{ id, label }] });
   const SETTINGS_GROUPS = [
     page('infra',  'sites',         'Sites'),
@@ -32,35 +13,17 @@
     page('ai',     'ai-provider',   'AI Provider'),
     page('ai',     'ai-route',      'AI Route'),
     page('system', 'user',          'User Management'),
-    // No `section`, deliberately: it has its own sidebar entry under Administrator, and the missing
-    // field keeps it out of the Configuration flyout. It stays in this list because ?tab=operation
-    // still has to resolve to a heading.
-    //
-    // `staging: false` because it is not part of the candidate. Its cards act on the appliance
-    // immediately — Load swaps the running configuration, Update re-crawls — so there is nothing
-    // here for a Publish to send (see buildTopbar).
     { id: 'system-operation', label: 'System Operation', staging: false, tabs: [
         { id: 'operation',    label: 'System Operation' } ] },
   ];
 
-  // The label each section carries in the Configuration flyout. The first two are the sidebar's own
-  // section names, spelled exactly as the column spells them — "Infra Service" and "AI Service"
-  // named the same two groups in two different words, and the reader had to work out that they
-  // were the same two groups. System has no counterpart up there because it is the appliance
-  // itself rather than anything it manages or talks to.
   const SETTINGS_SECTIONS = { infra: 'Infrastructure', ai: 'AI', system: 'System' };
 
   const SETTINGS_TABS = SETTINGS_GROUPS.reduce((acc, g) => acc.concat(g.tabs), []);
-  // Where a bare /settings (no ?tab=) lands. Published because the tab modules resolve the same
-  // fallback independently — each renders only when its own tab is active, so a module hard-coding
-  // a different default would paint its page under another group's heading.
   window.NMS = window.NMS || {};
   window.NMS.settingsDefaultTab = SETTINGS_TABS[0].id;
   const groupOfTab = (tabId) =>
     SETTINGS_GROUPS.find(g => g.tabs.some(t => t.id === tabId)) || SETTINGS_GROUPS[0];
-
-  // ── Sidebar definition ───────────────────────────────────────────────────
-  // Single source of truth for all pages.
 
   const SIDEBAR_NAV = [
 
@@ -70,51 +33,27 @@
              <polyline points="9 22 9 12 15 12 15 22"/>`,
     },
 
-    // Everything here is read through one site. No section labels inside it: the four rows are one
-    // kind of thing — what you do to a site — and a label per pair would be naming the obvious.
     { type: 'tier', id: 'site', label: 'Site', scoped: true,
       icon: `<path d="M12 21s7-5.686 7-11a7 7 0 1 0-14 0c0 5.314 7 11 7 11z"/>
              <circle cx="12" cy="10" r="2.6"/>` },
 
 
-
-    // The two reads of the estate: its shape, and what its APIs are returning.
     { type: 'section', label: 'Infrastructure' },
     {
-      // The estate as a picture rather than a list: who connects, what they land on, where it
-      // exits. Named for what it draws, not for where it sits — the section above already says
-      // that, and "Overview" would have been the only page here that did not say what it shows.
       type: 'link', id: 'site-topology', label: 'Topology', href: 'topology', scoped: true,
       icon: `<circle cx="5" cy="12" r="2.4"/><circle cx="12" cy="5.5" r="2.4"/>
              <circle cx="12" cy="18.5" r="2.4"/><circle cx="19" cy="12" r="2.4"/>
              <path d="M7 11l3-4M7 13l3 4M14 7l3 3.4M14 17l3-3.4"/>`,
     },
     {
-      // The other half of the same estate: not its shape, but what its APIs are actually returning
-      // and whether the collection cycle is still turning.
       type: 'link', id: 'api-collection', label: 'API Collection', href: 'collection', scoped: true,
       icon: `<path d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3z"/>
              <path d="M4 7v5c0 1.7 3.6 3 8 3s8-1.3 8-3V7"/>
              <path d="M4 12v5c0 1.7 3.6 3 8 3s8-1.3 8-3v-5"/>`,
     },
 
-    // Acting on the estate rather than reading it — which is why these are not filed with the two
-    // above, and why they are the pages that will need a confirmation step.
     { type: 'section', label: 'Control' },
     {
-      // The one row here that acts on a person rather than on a box: an end user hit a rule set to
-      // adminApproval and is sitting in front of a dialog waiting on a yes or a no. It belongs with
-      // Remote Access and Power Control because it is the same kind of errand — you come here to DO
-      // something, and every row ends in a decision that takes effect the moment it is pressed.
-      //
-      // Named for the object, not for the errand, and deliberately without the word Access. "Access
-      // Requests" would have put a second Access directly above Remote Access — one meaning an
-      // operator reaching INTO a device, the other a user asking permission to send something OUT
-      // of one. Opposite directions, same word, adjacent rows. "Approvals" was the other candidate
-      // and, in a product that has a Publish button, reads as config-change approvals.
-      //
-      // "User Requests" is also what the vendor's own console and API call these, so an operator
-      // who knows that screen finds the same noun here rather than having to map ours onto theirs.
       type: 'link', id: 'user-requests', label: 'User Requests', href: 'user-requests',
       scoped: true, badgeId: 'navUserRequests',
       icon: `<circle cx="9.5" cy="8" r="3.4"/>
@@ -136,36 +75,19 @@
              <polyline points="3 11.75 12 16.25 21 11.75"/>` },
     { type: 'section', label: 'AI' },
     {
-      // The internal assistant itself, not a view of it: the one page here that an ordinary
-      // employee would use rather than an operator. It sits above Infra Service because the
-      // security story on the pages below it starts with the traffic this page generates.
       type: 'link', id: 'assistant', label: 'Assistant', href: 'chatbot',
       icon: `<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>
              <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>`,
     },
     {
-      // The prompt sets the Assistant's guardrail is measured against. It sits beside the Assistant
-      // rather than under Infra Service because it is the same subject read from the other end: one
-      // page is the traffic, the other is the set the traffic is scored on.
       type: 'link', id: 'benchtest', label: 'Benchtest', href: 'benchtest',
       icon: `<path d="M4 20h16"/><rect x="5" y="11" width="3.6" height="6" rx="1"/>
              <rect x="10.2" y="7" width="3.6" height="10" rx="1"/>
              <rect x="15.4" y="13" width="3.6" height="4" rx="1"/>`,
     },
 
-    // Its own section rather than a third entry under Infra Service. What sits up there is the
-    // customer's estate — what they run and what it is doing; this is the VENDOR's product
-    // documentation, which the assistant answers out of. Two different subjects that happen to
-    // both be collected, and filing them together would make "Infra Service" mean "everything
-    // with a crawler behind it".
-    //
-    // Named for what it provides rather than for what it holds, so a second source — release
-    // notes, a customer's own runbooks — lands here without the section needing a new name.
     { type: 'section', label: 'Knowledge' },
     {
-      // The corpus as a reader sees it. Collecting it is an action on the appliance and stays
-      // under Administrator ▸ System Operation; this is where an operator comes to check what the
-      // assistant can actually answer out of, which is a different errand.
       type: 'link', id: 'pa-tech-docs', label: 'Tech Documentation', href: 'tech-doc',
       icon: `<path d="M12 6.6C10.4 5.1 8.4 4.6 6 4.6a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1
                       c2.4 0 4.4.5 6 2"/>
@@ -174,10 +96,6 @@
              <path d="M12 6.6v13"/>`,
     },
     {
-      // Beside Tech Documentation because both are the vendor's published material rather than
-      // the customer's estate — but the errand is the opposite one. Documentation is looked up
-      // when you already have a question; this is read when the vendor has one for you, so it is a
-      // queue and not a catalogue (see advisories.css for why the two pages look nothing alike).
       type: 'link', id: 'pa-advisories', label: 'Security Advisories', href: 'advisories',
       icon: `<path d="M12 3.2l7.2 2.7v5.3c0 4.2-2.9 7.9-7.2 9.3-4.3-1.4-7.2-5.1-7.2-9.3V5.9z"/>
              <line x1="12" y1="8.8" x2="12" y2="13"/>
@@ -186,13 +104,7 @@
 
     { type: 'section', label: 'Administrator' },
     {
-      // A flyout group, not a link: the pages are chosen here, each opening on its own.
       type: 'group', id: 'configuration', label: 'Configuration',
-      // `section` is what puts a group in this flyout, and its absence is what takes it out. A
-      // group promoted to a sidebar entry of its own drops the field and disappears from here,
-      // while staying in SETTINGS_GROUPS — the tab still has to resolve, and the topbar still
-      // reads its heading from the group. Mapped without this filter, a promoted group kept
-      // rendering here under a blank section header, so it appeared in both places at once.
       subitems: SETTINGS_GROUPS.filter(g => g.section).map(g => ({
         id: g.id,
         label: g.label,
@@ -212,9 +124,6 @@
                       a1.65 1.65 0 0 0-1.51 1z"/>`,
     },
     {
-      // Beside Configuration rather than inside it. Same page, same tab machinery — only the way
-      // in changed, because this is where an operator goes to act on the appliance rather than to
-      // describe it.
       type: 'link', id: 'system-operation', label: 'System Operation', href: 'settings?tab=operation',
       icon: `<path d="M12 3v4"/><path d="M12 17v4"/><path d="M5.6 5.6l2.9 2.9"/>
              <path d="M15.5 15.5l2.9 2.9"/><path d="M3 12h4"/><path d="M17 12h4"/>
@@ -240,66 +149,36 @@
     return `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">${inner}</svg>`;
   }
 
-  // Per-page top layout: title + optional detail tabs. Single source of truth so every
-  // page gets the same fixed header band (injected into #pageTopbar by buildTopbar).
   const PAGES = {
     'home':            { title: 'Home' },
-    // The assistant stages nothing and has nothing to re-fetch on demand, so it carries neither
-    // control. Its own header lives inside the page, where the session is.
     'chatbot':         { title: 'Assistant', bareTopbar: true },
-    // Two tabs, plain navigation like the audit page: Test browses the set and launches a run,
-    // Result reads runs that already happened. A run's result has to outlive the window it was
-    // watched in — the modal is a view of a run in flight, not the only place its numbers exist.
     'benchtest':       { title: 'Benchtest', tabs: [
                            { id: 'test',   label: 'Test'   },
                            { id: 'result', label: 'Result' } ] },
-    // The page is chosen in the sidebar flyout (SETTINGS_GROUPS); the topbar shows its name.
-    //
-    // `staging: true` — the only page whose tabs edit a candidate, so the only page that carries
-    // Publish and Revert. A group inside it may opt out with its own `staging: false`.
     'settings':        { title: 'Configuration', groups: SETTINGS_GROUPS, staging: true },
     'topology':        { title: 'Topology' },
     'collection':      { title: 'API Collection' },
     'user-requests':   { title: 'User Requests' },
     'log-viewer':      { title: 'System Log' },
     'laboratory':      { title: 'Laboratory' },
-    // Two ways in, for two errands: the sidebar's Knowledge Service entry for reading the corpus,
-    // and the Tech Documentation card under System Operation for collecting it. The title matches
-    // the sidebar label, because that is what the operator clicked to get here.
     'tech-doc':        { title: 'Tech Documentation' },
-    // One way in, unlike Tech Documentation: there is nothing for an operator to launch here. The
-    // feed is collected on a schedule and this page is only ever the reading of it.
     'advisories':      { title: 'Security Advisories' },
   };
 
-  // The flyout is rebuilt from the toggle's data-subitems each time it opens, so marking the
-  // active group there is enough to keep it correct after an in-place tab switch.
-  // Every group, not just Configuration by name. There is one flyout onto the settings page today,
-  // but a selector that named it was a selector that would go quietly wrong the next time there
-  // were two — which there briefly was.
-  //
-  // Groups are not the only way onto the settings page, which is why this judges the plain links
-  // too: System Operation sits beside Configuration as an ordinary link to `settings?tab=operation`.
-  // A click on a link navigates, and a navigation rebuilds the whole sidebar — but a flyout subitem
-  // switches the tab in place underneath it, and nothing then re-judged the link. So the highlight
-  // it was built with survived next to the group's, and both read as the current page.
   function syncSidebarActive(tabId) {
     document.querySelectorAll('.nav-group .nav-group-toggle').forEach(toggle => {
       let subs;
       try { subs = JSON.parse(toggle.dataset.subitems || '[]'); } catch (_) { return; }
-      if (!subs.some(s => s.tabs)) return;   // the site switcher's active entry is not a tab
+      if (!subs.some(s => s.tabs)) return;
       let any = false;
       subs.forEach(s => {
         s.active = !!(s.tabs && s.tabs.indexOf(tabId) !== -1);
         any = any || s.active;
       });
       toggle.dataset.subitems = JSON.stringify(subs);
-      // The toggle carries the highlight while the flyout is shut, which is almost always.
       toggle.classList.toggle('active', any);
     });
 
-    // Same rule buildSidebar applies, on the tab being switched to rather than the one in the URL
-    // bar: a link that pins no tab owns the whole page, one that pins a tab owns only that tab.
     document.querySelectorAll('a.nav-item[data-page]').forEach(a => {
       const h = parseHref(a.dataset.page);
       if (h.page !== 'settings') return;
@@ -321,14 +200,11 @@
     const activePage  = location.pathname.split('/').pop() || 'home';
     const params      = new URLSearchParams(location.search);
     const activeProto = params.get('proto') || '';
-    // Settings without ?tab= lands on the first tab, so resolve it here too or the sidebar
-    // would show no group highlighted on a bare /settings.
     const requestedTab = params.get('tab') || '';
     const activeTab = (activePage === 'settings' && !SETTINGS_TABS.some(t => t.id === requestedTab))
       ? SETTINGS_TABS[0].id
       : requestedTab;
 
-    // A link/subitem is active when its page matches and any tab/proto it pins matches.
     const hrefActive = (href, disabled) => {
       if (disabled) return false;
       const h = parseHref(href);
@@ -353,9 +229,6 @@
       </div>
       <nav class="sidebar-nav">`;
 
-    // The nav has two tiers — what is read through one site, and what is not — and the tier is a
-    // property of a RUN of items, not of any one of them. So a tier opens a wrapper and the next
-    // tier closes it; the scoped one gets the rail down its edge that says how far the site reaches.
     let tierOpen = false;
     let bodyOpen = false;
     const closeTier = () => {
@@ -368,19 +241,6 @@
     for (const item of SIDEBAR_NAV) {
       if (item.type === 'tier') {
         html += closeTier();
-        // The label sits OUTSIDE the wrapper, so it keeps the same left edge as every other tier
-        // label; the rail below it marks the thing it governs rather than the name of it.
-        //
-        // A scoped tier puts its switcher on that same line, at the far right — the heading and the
-        // answer to it read as one row, and the list below stays a list of services rather than a
-        // list with a control wedged into the top of it.
-        // The glyph is the tier's identity: collapsed it is all that is left of the heading, so the
-        // same one has to lead the word when there is room for the word.
-        //
-        // The heading is also the tier's switch. A caret leads it because that is what a row you
-        // can fold looks like everywhere else in this console, and the whole line is the target —
-        // a 10px word is not something to ask anyone to hit. The site switcher sits on this same
-        // line and keeps its own clicks; the handler steps over anything inside a .nav-group.
         html += `<div class="nav-tier-label${item.scoped ? ' is-site' : ''}" data-tier="${item.id}"` +
                 ` role="button" tabindex="0" aria-controls="navTierBody-${item.id}" aria-expanded="false">` +
                 `<svg class="nav-tier-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -394,9 +254,6 @@
                 `</div>`;
         html += `<div class="nav-tier">`;
         tierOpen = true;
-        // Its own box because a height can only be animated on something that has one. Both tiers
-        // have one now: the scoped tier folds when it has no site to read through, and either
-        // folds when the operator says so.
         html += `<div class="nav-tier-body" id="navTierBody-${item.id}"><div class="nav-tier-body-in">`;
         bodyOpen = true;
         continue;
@@ -423,13 +280,6 @@
       }
 
       if (item.type === 'group') {
-        // Flyout group: the toggle never navigates; hovering/clicking it reveals a
-        // flyout (built by initFlyouts from data-subitems) to the right — works the
-        // same expanded or collapsed. The group is "active" if a subitem is active.
-        //
-        // A subitem links to its group's first tab, so matching on the href alone would drop
-        // the highlight the moment the operator moved to a second tab. When the subitem lists
-        // the tabs it owns, membership decides instead.
         const subs = item.subitems.map(s => ({
           id: s.id, label: s.label, href: s.href, tabs: s.tabs || null,
           section: s.section || '',
@@ -494,20 +344,11 @@
 
     sidebar.innerHTML = html;
 
-    // The switcher is cached state rather than markup, so it is filled once the nav is in the DOM.
     window.NMS.utils.syncSidebarScope?.();
   }
 
-  // ── Sidebar collapse/expand ───────────────────────────────────────────────
-
   const COLLAPSED_KEY = 'sidebarCollapsed';
 
-  // Pages that carry a list of their own down the left and therefore want the icon rail: two
-  // full-width lists side by side is the layout the icon rail exists to avoid. Named here rather
-  // than declared by each page so the OUTGOING animation can know it too — the rail folds on the
-  // way out, before the navigation, instead of the next document appearing with a different
-  // geometry. (Those pages still stamp html.sb-init-collapsed pre-paint for a direct load or a
-  // refresh, where there is no click to animate.)
   const RAIL_COLLAPSED_PAGES = new Set(['chatbot']);
   const pageOf = (href) => String(href || '').split('?')[0].split('/').pop();
   const wantsIconRail = (page) => RAIL_COLLAPSED_PAGES.has(page || '');
@@ -527,8 +368,6 @@
       sidebar.classList.toggle('collapsed', collapsed);
       if (railToggle)
         railToggle.style.display = (!isMobile() && collapsed) ? 'flex' : 'none';
-      // The rail ignores folds and the full-width nav honours them, so the width is one of the
-      // inputs to how a tier stands — re-ask on every change, the pre-paint one included.
       window.NMS.syncTiers?.();
     }
 
@@ -536,17 +375,12 @@
       sidebar.classList.remove('collapsed');
       if (railToggle) railToggle.style.display = 'flex';
     } else {
-      // The page's own wish overrides the saved preference for the INITIAL state only: the toggle
-      // still works here, and every other page opens the way the operator left it.
       applyCollapsed(wantsIconRail(location.pathname.split('/').pop())
                      || localStorage.getItem(COLLAPSED_KEY) === 'true');
     }
 
-    // The pre-paint width is now owned by the .collapsed class (applied above); drop
-    // the bootstrap html class so it can't override width once the user toggles.
     document.documentElement.classList.remove('sb-init-collapsed');
 
-    // Toggle button is injected by buildSidebar — need to bind after inject
     const toggleBtn = document.getElementById('sidebarToggle');
     toggleBtn?.addEventListener('click', () => {
       const next = !isCollapsed();
@@ -554,18 +388,6 @@
       localStorage.setItem(COLLAPSED_KEY, String(next));
     });
 
-    // Fold on the way out, then navigate. Without this the rail is wide in the document being
-    // left and narrow in the one being loaded, and the change reads as the page jumping rather
-    // than as the rail closing — the two frames belong to different documents, so nothing ties
-    // them together except doing the visible part before the load starts.
-    //
-    // The wait is bounded by a timer as well as by transitionend: a browser that skips the
-    // transition (reduced motion, a background tab) fires no event, and a navigation that never
-    // happened is a far worse failure than one that was not animated.
-    // On `document`, not on the sidebar: the flyout groups are mounted on <body>, so a future
-    // entry that lives in one would otherwise navigate without the fold. The guard below is narrow
-    // enough that this cannot collide with the flyout's own same-page tab switching — it only
-    // fires for a link whose target page wants the icon rail, and no tab switch does.
     document.addEventListener('click', (e) => {
       const link = e.target.closest('a.nav-item[href], a.nav-flyout-item[href]');
       if (!link || isMobile() || e.defaultPrevented) return;
@@ -609,12 +431,6 @@
     });
   }
 
-  // ── Nav group flyouts ─────────────────────────────────────────────────────
-  // Groups don't expand inline; hovering/clicking the toggle reveals a flyout to the
-  // right. The panel is a single shared element appended to <body> so the sidebar's
-  // overflow never clips it — works identically whether the rail is expanded or
-  // collapsed, satisfying "still selectable when collapsed".
-
   function initFlyouts() {
     const sidebar = document.getElementById('sidebar');
     if (!sidebar) return;
@@ -642,17 +458,8 @@
       if (!toggle) return;
 
       let subs = [];
-      try { subs = JSON.parse(toggle.dataset.subitems || '[]'); } catch (_) { /* ignore */ }
+      try { subs = JSON.parse(toggle.dataset.subitems || '[]'); } catch (_) {  }
 
-      // A heading is emitted whenever the section changes, so a flyout whose items carry none
-      // renders exactly as it did before. Configuration is the only one that uses them today:
-      // without them nothing says whether a page configures the infrastructure, the AI or the system.
-      //
-      // The panel's own name is dropped when it has them. It would sit directly above the first
-      // section heading in the same size, weight and colour — two stacked labels where the reader
-      // expects one, the upper one naming the row they just pressed and so telling them nothing
-      // they did not know a moment ago. A flyout with no sections keeps it: there it is the only
-      // thing saying what the list is.
       const sectioned = subs.some(s => s.section);
       let section = null;
       flyout.innerHTML =
@@ -666,8 +473,6 @@
           const cls  = ['nav-flyout-item', s.active ? 'active' : '', s.soon ? 'is-soon' : ''].filter(Boolean).join(' ');
           const href = s.soon ? '#' : s.href;
           const tab  = (s.tabs && s.tabs.length) ? ` data-goto-tab="${s.tabs[0]}"` : '';
-          // A site row changes the scope rather than navigating, the same way a tab row switches in
-          // place rather than reloading.
           const site = s.site ? ` data-set-site="${s.site}"` : '';
           const title = s.title ? ` title="${s.title}"` : '';
           return head + `<a class="${cls}" href="${href}"${tab}${site}${title}>` +
@@ -677,8 +482,6 @@
                  `</a>`;
         }).join('');
 
-      // Already on the target page: switch in place rather than reloading, so the topbar and
-      // the staged Publish state survive (see NMS.gotoSettingsTab).
       flyout.querySelectorAll('[data-set-site]').forEach(a => {
         a.addEventListener('click', (e) => {
           e.preventDefault();
@@ -696,7 +499,6 @@
         });
       });
 
-      // Anchor to the right edge of the toggle, clamped to the viewport.
       const r = toggle.getBoundingClientRect();
       flyout.style.visibility = 'hidden';
       flyout.classList.add('visible');
@@ -712,9 +514,6 @@
       toggle.setAttribute('aria-expanded', 'true');
     }
 
-    // Delegated rather than bound per element: the site group's toggle is rebuilt whenever the
-    // estate changes, and a listener attached to the button it replaced would be attached to
-    // nothing. The group divs themselves are stable, so hover can stay on them.
     sidebar.querySelectorAll('.nav-group').forEach(group => {
       group.addEventListener('mouseenter', () => { cancelHide(); show(group); });
       group.addEventListener('mouseleave', scheduleHide);
@@ -730,7 +529,6 @@
     flyout.addEventListener('mouseenter', cancelHide);
     flyout.addEventListener('mouseleave', scheduleHide);
 
-    // Dismiss when clicking away, scrolling, or resizing (anchor would go stale).
     document.addEventListener('click', (e) => {
       if (!flyout.contains(e.target) && !e.target.closest('.nav-group')) hide();
     });
@@ -738,21 +536,13 @@
     window.addEventListener('resize', hide);
   }
 
-
-  // ── Nav tiers: fold and unfold ────────────────────────────────────────────
-  // Per browser, not per user: which halves of the nav someone keeps open is a view preference
-  // about this screen, the same kind of thing as the sidebar's own collapsed state, and it has no
-  // business making a round trip.
-
   const TIERS_KEY = 'pz.nav.tiers';
 
   function tierPrefs() {
     try { return JSON.parse(localStorage.getItem(TIERS_KEY) || '{}') || {}; }
-    catch (_) { return {}; }   // private window, or someone else's JSON under our key
+    catch (_) { return {}; }
   }
 
-  // Open unless it has been shut. A tier absent from the store is a tier nobody has touched, and
-  // the useful default for a nav is that you can see what is in it.
   function tierWanted(id) {
     return tierPrefs()[id] !== false;
   }
@@ -760,26 +550,9 @@
   function setTierWanted(id, open) {
     const prefs = tierPrefs();
     prefs[id] = open;
-    try { localStorage.setItem(TIERS_KEY, JSON.stringify(prefs)); } catch (_) { /* nothing to do */ }
+    try { localStorage.setItem(TIERS_KEY, JSON.stringify(prefs)); } catch (_) {  }
   }
 
-  // The scoped tier answers to two things at once: the operator's fold, and whether there is a site
-  // to read the rows through at all. With no site the rows would open onto pages that can only
-  // apologise, so the gate wins and the caret shows shut — pressing the heading then does nothing
-  // but record a preference for when a site is chosen.
-  //
-  // Folding is an expanded-mode control, and at 48px it is ignored — the preference is kept, not
-  // applied. Two reasons, and the second is the one that decided it:
-  //
-  //   · There is nothing at that width to show the state with. The caret and the rail are both
-  //     hidden, so a folded tier and a tier with nothing in it look identical.
-  //   · Only one of the two tiers could be unfolded again. The SHARED heading collapses to a
-  //     glyph, and pressing it folds; the SITE heading collapses to the site switcher, and
-  //     pressing THAT opens the site list — the more valuable of the two things a 48px rail can
-  //     offer. So SITE could be folded while expanded and then never reopened: a state the
-  //     operator can reach and cannot leave.
-  //
-  // The gate still applies at either width: no site, no rows.
   function tierOpenState(id) {
     if (id === 'site' && !window.NMS.utils.siteScope.get()) return false;
     if (document.getElementById('sidebar')?.classList.contains('collapsed')) return true;
@@ -796,7 +569,7 @@
     });
   }
   window.NMS = window.NMS || {};
-  window.NMS.syncTiers = syncTiers;   // the scope gate re-asks when the site changes
+  window.NMS.syncTiers = syncTiers;
 
   function initTiers() {
     const sidebar = document.getElementById('sidebar');
@@ -809,10 +582,8 @@
       syncTiers();
     };
 
-    // Delegated: the heading is rewritten whenever the nav is rebuilt, and the site switcher inside
-    // it is rewritten more often than that.
     sidebar.addEventListener('click', (e) => {
-      if (e.target.closest('.nav-group')) return;   // the switcher's own business
+      if (e.target.closest('.nav-group')) return;
       const label = e.target.closest('.nav-tier-label[data-tier]');
       if (label) toggle(label);
     });
@@ -821,7 +592,7 @@
       if (e.target.closest('.nav-group')) return;
       const label = e.target.closest('.nav-tier-label[data-tier]');
       if (!label) return;
-      e.preventDefault();                            // Space scrolls the nav otherwise
+      e.preventDefault();
       toggle(label);
     });
 

@@ -1,10 +1,3 @@
-// Covers pz::ipc::IpcCodec — framing for the hand-rolled IPC protocol.
-//
-// Everything the daemons say to each other passes through here. The failure modes that matter
-// are not "does a good frame decode" but the boundaries: a frame that arrived half-read, a
-// length field that lies, a version from an older binary. Getting those wrong desynchronises a
-// stream rather than dropping one message, so each is pinned separately.
-
 #include "ipc/IpcCodec.h"
 #include "ipc/IpcMessage.h"
 #include "ipc/IpcProtocol.h"
@@ -50,8 +43,6 @@ IpcFrameView viewOf(const std::vector<std::uint8_t>& v)
 
 }
 
-// ── Round trip ──────────────────────────────────────────────────────────────────────────
-
 TEST(IpcCodecRoundTrip, PreservesEveryHeaderField)
 {
     IpcCodec codec;
@@ -87,7 +78,6 @@ TEST(IpcCodecRoundTrip, HandlesAnEmptyPayload)
 
 TEST(IpcCodecRoundTrip, SurvivesBinaryPayloadsIncludingNulBytes)
 {
-    // Payloads are JSON today, but the codec must not treat the buffer as a C string.
     const std::string binary("a\0b\0\xff\xfe", 6);
 
     IpcCodec codec;
@@ -122,8 +112,6 @@ TEST(IpcCodecRoundTrip, EncodedFrameLengthIsHeaderPlusPayload)
     EXPECT_EQ(kHeaderLen + 100u, codec.encode(makeMessage(std::string(100, 'x'))).size());
 }
 
-// ── encode() refusals ───────────────────────────────────────────────────────────────────
-
 TEST(IpcCodecEncode, RefusesANullMessage)
 {
     IpcCodec codec;
@@ -134,7 +122,6 @@ TEST(IpcCodecEncode, RefusesANullMessage)
 
 TEST(IpcCodecEncode, RefusesAPayloadLargerThanTheFrameLimit)
 {
-    // Refusing here is what keeps a peer from being handed a length it will reject anyway.
     const std::string tooBig(IPC_MAX_FRAME_SIZE, 'x');
 
     IpcCodec codec;
@@ -151,8 +138,6 @@ TEST(IpcCodecEncode, AcceptsThePayloadThatExactlyFits)
     ASSERT_FALSE(frame.empty()) << "the largest legal payload must still encode";
     EXPECT_EQ(IPC_MAX_FRAME_SIZE, frame.size());
 }
-
-// ── decode() boundaries ─────────────────────────────────────────────────────────────────
 
 TEST(IpcCodecDecode, ReportsNeedMoreDataForAPartialHeader)
 {
@@ -177,8 +162,6 @@ TEST(IpcCodecDecode, ReportsNeedMoreDataForAPartialPayload)
 
 TEST(IpcCodecDecode, RejectsTrailingBytesAfterACompleteFrame)
 {
-    // decode() takes exactly one frame. Extra bytes mean the caller framed it wrong — accepting
-    // them would silently swallow the start of the next message.
     IpcCodec codec;
     auto frame = codec.encode(makeMessage("hello"));
     frame.push_back(0x00);
@@ -197,7 +180,6 @@ TEST(IpcCodecDecode, RejectsANullBuffer)
 
 TEST(IpcCodecDecode, RejectsAnUnknownProtocolVersion)
 {
-    // An older or newer daemon on the same socket: refuse rather than misread its layout.
     IpcCodec codec;
     auto frame = codec.encode(makeMessage("hello"));
     frame[0] = IPC_PROTOCOL_VERSION + 1;
@@ -208,7 +190,6 @@ TEST(IpcCodecDecode, RejectsAnUnknownProtocolVersion)
 
 TEST(IpcCodecDecode, RejectsANonZeroReservedField)
 {
-    // Reserved must stay zero so it can be given a meaning later without ambiguity.
     IpcCodec codec;
     auto frame = codec.encode(makeMessage("hello"));
 
@@ -225,7 +206,6 @@ TEST(IpcCodecDecode, RejectsANonZeroReservedField)
 
 TEST(IpcCodecDecode, ReportsTooLargeForAnOversizedLengthField)
 {
-    // A corrupt or hostile length must be refused by size, not by attempting the allocation.
     IpcCodec codec;
     auto frame = codec.encode(makeMessage("hello"));
 
@@ -243,8 +223,6 @@ TEST(IpcCodecDecode, ReportsTooLargeForAnOversizedLengthField)
 
 TEST(IpcCodecDecode, ClearsTheOutputParameterOnFailure)
 {
-    // The caller may reuse the same unique_ptr across reads; a rejected frame must not leave
-    // the previous message in it and look like a success.
     IpcCodec codec;
     std::unique_ptr<IpcMessage> out = makeMessage("stale");
 
@@ -254,9 +232,6 @@ TEST(IpcCodecDecode, ClearsTheOutputParameterOnFailure)
     EXPECT_EQ(IpcDecodeResult::InvalidFrame, codec.decode(viewOf(frame), out));
     EXPECT_EQ(nullptr, out);
 }
-
-// ── peekFrameSize() ─────────────────────────────────────────────────────────────────────
-// The read loop uses this to know how many bytes to wait for before calling decode().
 
 TEST(IpcCodecPeek, ReportsTheFullFrameLength)
 {
@@ -270,7 +245,6 @@ TEST(IpcCodecPeek, ReportsTheFullFrameLength)
 
 TEST(IpcCodecPeek, WorksFromTheHeaderAloneBeforeThePayloadArrives)
 {
-    // The whole point: the length is known once 16 bytes are in hand.
     IpcCodec codec;
     const auto frame = codec.encode(makeMessage(std::string(500, 'x')));
 
@@ -310,8 +284,6 @@ TEST(IpcCodecPeek, RejectsAnUnknownVersion)
 
 TEST(IpcCodecPeek, RejectsAnOversizedLengthField)
 {
-    // peek must refuse this too — otherwise the read loop would sit waiting for bytes that
-    // decode() was always going to reject.
     IpcCodec codec;
     auto frame = codec.encode(makeMessage("hello"));
 
@@ -326,11 +298,8 @@ TEST(IpcCodecPeek, RejectsAnOversizedLengthField)
     EXPECT_EQ(IpcPeekResult::InvalidFrame, codec.peekFrameSize(frame.data(), frame.size(), size));
 }
 
-// ── Streaming ───────────────────────────────────────────────────────────────────────────
-
 TEST(IpcCodecStreaming, TwoConcatenatedFramesAreSplitByPeekAndDecodedInOrder)
 {
-    // The realistic case: a socket read returns several messages at once.
     IpcCodec codec;
     const auto first = codec.encode(makeMessage("first", IpcCmd::ApiCredentialStateUpdate, 1));
     const auto second = codec.encode(makeMessage("second", IpcCmd::ApiConnectorTestResponse, 2));

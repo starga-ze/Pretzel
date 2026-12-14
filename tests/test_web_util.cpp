@@ -1,11 +1,3 @@
-// The four helpers every mgmtd web handler is built out of.
-//
-// parseBody is the one with teeth. Each controller used to write its own version and every copy
-// stopped one step short: it checked that the body PARSED, not that it was an object. `[]`, `42`
-// and `null` all parse, and the next line is invariably `input.value("...")` — which is an object
-// accessor and throws on anything else. There is no try/catch between a handler and the socket, so
-// a well-formed body of the wrong shape was a crash rather than a 400.
-
 #include "service/web/WebUtil.h"
 
 #include <gtest/gtest.h>
@@ -31,8 +23,6 @@ HttpRequest withBody(const std::string& body)
 
 }
 
-// ── parseBody ───────────────────────────────────────────────────────────────────────────────────
-
 TEST(ParseBody, AcceptsAJsonObjectAndHandsItOver)
 {
     HttpResponse resp;
@@ -45,7 +35,6 @@ TEST(ParseBody, AcceptsAJsonObjectAndHandsItOver)
 
 TEST(ParseBody, AcceptsAnEmptyObject)
 {
-    // A handler with only optional fields is entitled to an empty body.
     HttpResponse resp;
     json out;
 
@@ -69,8 +58,6 @@ TEST(ParseBody, RefusesABodyThatIsNotJsonAtAll)
 
 TEST(ParseBody, RefusesWellFormedJsonThatIsNotAnObject)
 {
-    // The case the per-controller copies missed. Each of these parses, and each one throws out of
-    // the first value() call a handler makes — nlohmann answers type_error.306 for every one.
     for (const char* body : {"[]", "[1,2]", R"("a string")", "42", "true", "null"})
     {
         HttpResponse resp;
@@ -84,8 +71,6 @@ TEST(ParseBody, RefusesWellFormedJsonThatIsNotAnObject)
 
 TEST(ParseBody, SaysWhichOfTheTwoWaysABodyWasWrong)
 {
-    // Worth distinguishing: "your JSON is broken" and "your JSON is fine but I wanted an object"
-    // send an integrator to different places.
     HttpResponse malformed;
     HttpResponse wrongShape;
     json out;
@@ -108,16 +93,12 @@ TEST(ParseBody, AnswersWithJsonSoTheBrowserCanReadTheError)
 
 TEST(ParseBody, DoesNotLeaveAPreviousValueBehindOnFailure)
 {
-    // A handler that forgot to check the return value must not find last request's object sitting
-    // in `out` and act on it.
     HttpResponse resp;
     json out = json{{"target", "10.0.0.1"}};
 
     ASSERT_FALSE(parseBody(withBody("nonsense"), resp, out));
     EXPECT_FALSE(out.is_object()) << out.dump();
 }
-
-// ── fill ────────────────────────────────────────────────────────────────────────────────────────
 
 TEST(Fill, SetsStatusBodyAndDefaultsToJson)
 {
@@ -137,8 +118,6 @@ TEST(Fill, TakesAnExplicitContentTypeForTheRoutesThatAreNotJson)
     EXPECT_EQ("text/plain; charset=utf-8", resp.contentType);
 }
 
-// ── queryParam ──────────────────────────────────────────────────────────────────────────────────
-
 TEST(QueryParam, ReadsAValueByName)
 {
     EXPECT_EQ("7", queryParam("/api/result?ticket=7", "ticket"));
@@ -156,7 +135,6 @@ TEST(QueryParam, IsEmptyWhenTheKeyOrTheQueryIsAbsent)
 
 TEST(QueryParam, DecodesTheValue)
 {
-    // Filters carry spaces and punctuation; a raw value would not survive the address bar.
     EXPECT_EQ("a b", queryParam("/api/logs?q=a+b", "q"));
     EXPECT_EQ("a b", queryParam("/api/logs?q=a%20b", "q"));
     EXPECT_EQ("level=err", queryParam("/api/logs?q=level%3Derr", "q"));
@@ -164,7 +142,6 @@ TEST(QueryParam, DecodesTheValue)
 
 TEST(QueryParam, MatchesTheWholeKeyRatherThanAPrefix)
 {
-    // "ticket" must not be answered by "ticket_id", or a poll would read the wrong field.
     EXPECT_EQ("", queryParam("/api/x?ticket_id=7", "ticket"));
     EXPECT_EQ("7", queryParam("/api/x?ticket_id=9&ticket=7", "ticket"));
 }
@@ -173,8 +150,6 @@ TEST(QueryParam, AnEmptyValueIsEmptyNotAbsent)
 {
     EXPECT_EQ("", queryParam("/api/x?q=", "q"));
 }
-
-// ── sessionCookie ───────────────────────────────────────────────────────────────────────────────
 
 TEST(SessionCookie, ReadsTheSessionValue)
 {
@@ -195,8 +170,6 @@ TEST(SessionCookie, FindsItAmongOtherCookies)
 
 TEST(SessionCookie, IsNotFooledByACookieThatMerelyEndsInSession)
 {
-    // "pz_session=..." is a different cookie. Matching it would hand the auth gate a value from
-    // somewhere else entirely.
     HttpRequest req;
     req.cookie = "pz_session=wrong; session=right";
     EXPECT_EQ("right", sessionCookie(req));

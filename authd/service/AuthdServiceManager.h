@@ -27,7 +27,6 @@ public:
 
     void start() override;
 
-    // The `auth` domain itself, not a document to dig through.
     void configure(const nlohmann::json& authConfig);
 
     void schedule() override;

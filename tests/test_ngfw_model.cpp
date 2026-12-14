@@ -1,18 +1,9 @@
-// topologyd's NGFW classifier: what a PAN-OS configuration document says a thing IS.
-//
-// The peer cases are taken verbatim from a live firewall's IKE gateway list, because the whole
-// NGFW↔SASE picture rests on reading those FQDNs correctly and they are not a format anyone can
-// re-derive from documentation. If Palo Alto changes the shape, these fail here rather than as a
-// silently emptied lane on the page.
-
 #include "service/topology/NgfwModel.h"
 
 #include <gtest/gtest.h>
 
 using namespace pz::topologyd::ngfw;
 using json = nlohmann::json;
-
-// ── Peer classification ───────────────────────────────────────────────────────────────────────
 
 TEST(Peer, ServiceConnectionCarriesLocationRegionAndTenant)
 {
@@ -25,8 +16,6 @@ TEST(Peer, ServiceConnectionCarriesLocationRegionAndTenant)
 
 TEST(Peer, RemoteNetworkFoldsRegionIntoItsLabel)
 {
-    // "south-korea-aspen.rn.<tenant>" — one label, not two. The region is not separately
-    // recoverable here and must come back empty rather than be sliced out of the SPN name.
     const Peer p = classifyPeer("south-korea-aspen.rn.nnjy2ycyn.gpcloudservice.com");
     EXPECT_EQ(p.kind, PeerKind::RemoteNetwork);
     EXPECT_EQ(p.label, "south-korea-aspen");
@@ -36,8 +25,6 @@ TEST(Peer, RemoteNetworkFoldsRegionIntoItsLabel)
 
 TEST(Peer, TenantTokenIsWhatSeparatesTwoPrismaTenants)
 {
-    // The join key for hub detection: same shape, different tenant, and the model must not merge
-    // them into one fabric.
     const Peer a = classifyPeer("south-korea-aspen.rn.nnjy2ycyn.gpcloudservice.com");
     const Peer b = classifyPeer("south-korea-iberis.rn.s2yyn552n.gpcloudservice.com");
     EXPECT_EQ(a.kind, b.kind);
@@ -64,8 +51,6 @@ TEST(Peer, BareAddressIsAnExternalPeerNotAFabricEndpoint)
 
 TEST(Peer, HalfFinishedHostnameIsExternalRatherThanGuessedIntoTheFabric)
 {
-    // A real entry on the live box. It contains "sc-" and would match a sloppier rule; it is not a
-    // Prisma endpoint and drawing it as one would put a fabricated link on the page.
     const Peer p = classifyPeer("sc-fqdn-eval");
     EXPECT_EQ(p.kind, PeerKind::External);
     EXPECT_EQ(p.tenant, "");
@@ -84,8 +69,6 @@ TEST(Peer, PortAndPrefixAreStrippedBeforeMatching)
     EXPECT_EQ(classifyPeer("1.214.192.59/28").label, "1.214.192.59");
 }
 
-// ── Address scope ─────────────────────────────────────────────────────────────────────────────
-
 TEST(Address, PrivateRangesCoverRfc1918CgnatAndLinkLocal)
 {
     EXPECT_TRUE(isPrivateV4("192.168.1.1/23"));
@@ -100,8 +83,8 @@ TEST(Address, PublicAddressesFromTheLiveBoxAreNotPrivate)
 {
     EXPECT_FALSE(isPrivateV4("1.214.192.59/28"));
     EXPECT_FALSE(isPrivateV4("1.220.4.222/29"));
-    EXPECT_FALSE(isPrivateV4("172.15.0.1"));   // just outside 172.16/12
-    EXPECT_FALSE(isPrivateV4("172.32.0.1"));   // just outside the other end
+    EXPECT_FALSE(isPrivateV4("172.15.0.1"));
+    EXPECT_FALSE(isPrivateV4("172.32.0.1"));
 }
 
 TEST(Address, NonAddressesAreNotClaimedAsPrivate)
@@ -110,8 +93,6 @@ TEST(Address, NonAddressesAreNotClaimedAsPrivate)
     EXPECT_FALSE(isPrivateV4("south-korea-aspen.rn.x.gpcloudservice.com"));
     EXPECT_FALSE(isPrivateV4("999.1.1.1"));
 }
-
-// ── Document readers ──────────────────────────────────────────────────────────────────────────
 
 TEST(Entries, SingleEntryObjectIsNormalisedToAList)
 {
@@ -124,7 +105,6 @@ TEST(Entries, SingleEntryObjectIsNormalisedToAList)
 
 TEST(Entries, AnEmptyPanOsResultYieldsNoEntriesRatherThanThrowing)
 {
-    // What TunnelInterfaces returns when the vsys scope holds none: success, count 0, no `entry`.
     const json doc = json::parse(R"({"@status":"success","@code":"7","result":{"@count":"0"}})");
     EXPECT_EQ(entriesOf(doc).size(), 0u);
 }
@@ -175,8 +155,6 @@ TEST(Ike, GatewayCarriesItsInterfaceAndClassifiedPeer)
 
 TEST(GlobalProtect, PortalReportsItsInterfaceAndTheUnionOfAdvertisedGateways)
 {
-    // Two client configurations naming an overlapping gateway set — the portal advertises the
-    // union, and listing a gateway twice because two configs mention it would be noise.
     const json doc = json::parse(R"({"result":{"entry":[{
       "@name":"Sherpain-PO",
       "portal-config":{"local-address":{"ip":{"ipv4":"192.168.1.1/23"},"interface":"ethernet1/1"}},
@@ -218,8 +196,6 @@ TEST(GlobalProtect, GatewayCollectsEveryClientPoolAcrossItsConfigs)
 
 TEST(GlobalProtect, GatewayWithoutALocalAddressLeavesItBlankRatherThanInventingOne)
 {
-    // Real case: a gateway whose local-address is absent entirely. It still exists and belongs in
-    // the picture — it just cannot be pinned to an interface.
     const json doc = json::parse(R"({"result":{"entry":[{"@name":"Sherpain_GW","tunnel-mode":"yes"}]}})");
     const auto gws = readGpGateways(doc);
     ASSERT_EQ(gws.size(), 1u);
@@ -227,8 +203,6 @@ TEST(GlobalProtect, GatewayWithoutALocalAddressLeavesItBlankRatherThanInventingO
     EXPECT_EQ(gws[0].localIp, "");
 }
 
-// The role names are a contract with the page's CSS (.topo-port.role-<name>), so they are pinned
-// here rather than left to be discovered by a class that silently fails to match.
 TEST(InterfaceRole, NamesAreStableAndDistinct)
 {
     EXPECT_STREQ(ifRoleName(IfRole::Wan), "wan");
@@ -239,8 +213,6 @@ TEST(InterfaceRole, NamesAreStableAndDistinct)
     EXPECT_STREQ(ifRoleName(IfRole::Unknown), "unknown");
 }
 
-// The peer-kind names are the other half of that contract — they go into the topology document as
-// `kind`, which the page branches on to decide which lane an endpoint is drawn in.
 TEST(PeerKindNames, AreStableAndDistinct)
 {
     EXPECT_STREQ(peerKindName(PeerKind::ServiceConnection), "service_connection");
@@ -248,12 +220,8 @@ TEST(PeerKindNames, AreStableAndDistinct)
     EXPECT_STREQ(peerKindName(PeerKind::External), "external");
     EXPECT_STREQ(peerKindName(PeerKind::Unknown), "unknown");
 
-    // An enumerator added without a name here would fall through to "unknown" and quietly land
-    // every such peer in the wrong lane rather than failing.
     EXPECT_STRNE(peerKindName(PeerKind::ServiceConnection), peerKindName(PeerKind::RemoteNetwork));
 }
-
-// ── str(): one field, whatever type the vendor used ───────────────────────────────────────────
 
 TEST(Str, ReturnsAStringFieldVerbatim)
 {
@@ -263,8 +231,6 @@ TEST(Str, ReturnsAStringFieldVerbatim)
 
 TEST(Str, RendersANonStringFieldRatherThanDroppingIt)
 {
-    // PAN-OS is inconsistent about quoting: the same field comes back as a string on one release
-    // and a number or bool on another. Returning "" for those would silently empty the model.
     EXPECT_EQ(str(json::parse(R"({"mtu":1500})"), "mtu"), "1500");
     EXPECT_EQ(str(json::parse(R"({"enabled":true})"), "enabled"), "true");
     EXPECT_EQ(str(json::parse(R"({"member":["a","b"]})"), "member"), R"(["a","b"])");
@@ -279,8 +245,6 @@ TEST(Str, AbsentNullOrNonObjectYieldsEmpty)
     EXPECT_EQ(str(json(nullptr), "a"), "");
 }
 
-// ── entriesOf(): the PAN-OS list-or-object shape ──────────────────────────────────────────────
-
 TEST(Entries, AListComesBackUnchanged)
 {
     const auto e = entriesOf(json::parse(R"({"result":{"entry":[{"@name":"a"},{"@name":"b"}]}})"));
@@ -291,8 +255,6 @@ TEST(Entries, AListComesBackUnchanged)
 
 TEST(Entries, WorksWithOrWithoutTheResultWrapper)
 {
-    // Some collected documents are already unwrapped by the caller; both shapes have to read the
-    // same or half the readers would see nothing.
     const auto wrapped = entriesOf(json::parse(R"({"result":{"entry":[{"@name":"a"}]}})"));
     const auto bare = entriesOf(json::parse(R"({"entry":[{"@name":"a"}]})"));
     ASSERT_EQ(wrapped.size(), 1u);
@@ -312,14 +274,10 @@ TEST(Entries, AnythingThatIsNotAListOrObjectYieldsNoEntries)
 
 TEST(Entries, ANonObjectResultIsNotTreatedAsTheWrapper)
 {
-    // {"result":"..."} with a sibling entry: the wrapper is only honoured when it is an object, so
-    // the top-level entry is what should be read.
     const auto e = entriesOf(json::parse(R"({"result":"none","entry":[{"@name":"a"}]})"));
     ASSERT_EQ(e.size(), 1u);
     EXPECT_EQ(str(e[0], "@name"), "a");
 }
-
-// ── interfaceMode() / interfaceAddresses() ────────────────────────────────────────────────────
 
 TEST(Interfaces, ModeIsWhicheverNodeThePanOsDocumentCarries)
 {
@@ -335,17 +293,12 @@ TEST(Interfaces, ModeIsWhicheverNodeThePanOsDocumentCarries)
 
 TEST(Interfaces, ModeIsReportedInAFixedOrderWhenSeveralNodesArePresent)
 {
-    // Malformed but seen: a document carrying two mode nodes. The answer has to be deterministic,
-    // or the same firewall renders differently between polls.
     const json e = json::parse(R"({"layer2":{},"layer3":{}})");
     EXPECT_EQ(interfaceMode(e), "layer3");
 }
 
 TEST(Interfaces, AggregateGroupIsAModeButCarriesNoAddressesOfItsOwn)
 {
-    // A deliberate asymmetry: aggregate-group names the bundle an interface belongs to, and the
-    // addresses live on the bundle, not here. Reporting the mode while returning no address is
-    // the honest answer.
     const json e = json::parse(R"({"@name":"ethernet1/3","aggregate-group":"ae1"})");
     EXPECT_EQ(interfaceMode(e), "aggregate-group");
     EXPECT_TRUE(interfaceAddresses(e).empty());
@@ -363,7 +316,6 @@ TEST(Interfaces, AddressesAreReadFromTheFirstModeThatHasAny)
 
 TEST(Interfaces, ASingleAddressObjectIsNormalisedLikeAList)
 {
-    // PAN-OS collapses a one-element list to an object here as everywhere else.
     const json e = json::parse(R"({"layer3":{"ip":{"entry":{"@name":"10.2.2.2/30"}}}})");
     const auto addrs = interfaceAddresses(e);
     ASSERT_EQ(addrs.size(), 1u);
@@ -372,8 +324,6 @@ TEST(Interfaces, ASingleAddressObjectIsNormalisedLikeAList)
 
 TEST(Interfaces, AnEntryWithoutANameContributesNoAddress)
 {
-    // The address IS the entry name. An entry without one carries no address to report, and must
-    // not push an empty string that the page would render as a blank chip.
     const json e = json::parse(R"({"layer3":{"ip":{"entry":[{"@name":""},{"comment":"x"}]}}})");
     EXPECT_TRUE(interfaceAddresses(e).empty());
 }
@@ -390,7 +340,6 @@ TEST(Interfaces, AdminStateReadsLinkStateCaseInsensitivelyAndAheadOfDisabled)
     EXPECT_EQ(adminState(json::parse(R"({"link-state":"DOWN"})")), "down");
     EXPECT_EQ(adminState(json::parse(R"({"link-state":"Up"})")), "up");
 
-    // link-state is the more specific statement, so it wins over the generic disabled flag.
     EXPECT_EQ(adminState(json::parse(R"({"link-state":"up","disabled":"yes"})")), "up");
     EXPECT_EQ(adminState(json::parse(R"({"link-state":"down","disabled":"no"})")), "down");
 }
@@ -402,16 +351,12 @@ TEST(Interfaces, AdminStateTreatsOnlyAnExplicitDisabledFlagAsDown)
     EXPECT_EQ(adminState(json::parse(R"({"disabled":"no"})")), "up");
     EXPECT_EQ(adminState(json::parse(R"({"disabled":""})")), "up");
 
-    // An unrecognised link-state says nothing either way, so the default stands.
     EXPECT_EQ(adminState(json::parse(R"({"link-state":"auto"})")), "up");
     EXPECT_EQ(adminState(json::object()), "up");
 }
 
-// ── readIkeGateways() ─────────────────────────────────────────────────────────────────────────
-
 TEST(Ike, PeerAddressPrefersTheIpFieldOverTheFqdn)
 {
-    // Both present is unusual but legal. The IP is the one the tunnel actually uses.
     const json doc = json::parse(R"({"result":{"entry":[{"@name":"g",
       "peer-address":{"ip":"203.0.113.7","fqdn":"hq.south-korea.sc.abc123.gpcloudservice.com"}}]}})");
 
@@ -423,7 +368,6 @@ TEST(Ike, PeerAddressPrefersTheIpFieldOverTheFqdn)
 
 TEST(Ike, AGatewayWithNoPeerAddressIsUnknownRatherThanDropped)
 {
-    // It is still a configured gateway; it just has nothing on the far end we can name.
     const json doc = json::parse(R"({"result":{"entry":[{"@name":"half-built",
       "local-address":{"interface":"ethernet1/2"}}]}})");
 
@@ -450,8 +394,6 @@ TEST(Ike, VersionIsBlankWhenTheProtocolNodeIsAbsent)
     const json doc = json::parse(R"({"result":{"entry":[{"@name":"g","peer-address":{"ip":"198.51.100.1"}}]}})");
     EXPECT_EQ(readIkeGateways(doc)[0].version, "");
 }
-
-// ── readGpPortals() / readGpGateways() ────────────────────────────────────────────────────────
 
 TEST(GlobalProtect, PortalUnionCoversInternalGatewaysAsWellAsExternal)
 {
@@ -522,7 +464,6 @@ TEST(GlobalProtect, GatewayTunnelModeIsOnlyTrueForAnAffirmativeValue)
 
 TEST(GlobalProtect, GatewayAcceptsASinglePoolWrittenAsAStringRatherThanAList)
 {
-    // The same list-collapsing PAN-OS does everywhere, one level down in the pool member.
     const json doc = json::parse(R"({"result":{"entry":[{"@name":"g",
       "remote-user-tunnel-configs":{"entry":[{"@name":"c","ip-pool":{"member":"172.16.1.0/24"}}]}}]}})");
 
@@ -548,8 +489,6 @@ TEST(GlobalProtect, GatewayConfigWithoutAPoolContributesNothingAndBreaksNothing)
 
 TEST(GlobalProtect, ReadersReturnNothingForAnEmptyDocumentRatherThanThrowing)
 {
-    // A firewall with no GlobalProtect configured answers with an empty result, and that is a
-    // normal answer — most of the estate is not running GlobalProtect at all.
     for (const char* body : {R"({"result":{}})", R"({"result":{"entry":[]}})", R"({})", "null"})
     {
         const json doc = json::parse(body);
@@ -558,10 +497,6 @@ TEST(GlobalProtect, ReadersReturnNothingForAnEmptyDocumentRatherThanThrowing)
         EXPECT_TRUE(readIkeGateways(doc).empty()) << body;
     }
 }
-
-// ── The XML API ─────────────────────────────────────────────────────────────────────────────────
-// The same configuration arrives as JSON over REST or as XML, and the picture must not depend on
-// which. So each resource is written both ways and the two must convert to the same document.
 
 namespace
 {
@@ -671,7 +606,6 @@ TEST(ConfigXml, TheXpathNamesTheSameResourceRestDoes)
     EXPECT_EQ(resourcePath(xmlEndpoint(kDevice + "/vsys/entry/global-protect/global-protect-portal")), "/Network/GlobalProtectPortals");
     EXPECT_EQ(resourcePath(xmlEndpoint(kDevice + "/vsys/entry/global-protect/global-protect-gateway")), "/Network/GlobalProtectGateways");
 
-    // Not a whole resource: the tunnel side of a gateway, one interface, a list of names, a command.
     EXPECT_EQ(resourcePath(xmlEndpoint(kDevice + "/network/tunnel/global-protect-gateway")), "");
     EXPECT_EQ(resourcePath(xmlEndpoint(kDevice + "/network/interface/ethernet/entry[@name='ethernet1/1']")), "");
     EXPECT_EQ(resourcePath(xmlEndpoint(kDevice + "/network/tunnel/ipsec/entry/@name")), "");

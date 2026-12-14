@@ -52,7 +52,7 @@ void CommitService::sendQueueStatus(EnginedServiceManager& serviceManager) const
     msg->setPayload(std::vector<uint8_t>(payload.begin(), payload.end()));
 
     serviceManager.txRouter().handleIpcMessage(std::move(msg));
-    LOG_DEBUG("queue snapshot sent (tasks={})", m_queue.size());
+    LOG_DEBUG("Commit queue status sent to mgmtd (tasks={})", m_queue.size());
 }
 
 void CommitService::startNext(EnginedServiceManager& serviceManager)
@@ -81,7 +81,7 @@ void CommitService::handleEvent(EnginedServiceManager& serviceManager, const Com
         const pz::ipc::IpcMessage* msg = event.message();
         if (!msg || msg->getPayload().empty())
         {
-            LOG_ERROR("SettingsCommitRequest payload is empty");
+            LOG_WARN("Commit request rejected: payload is empty");
             return;
         }
 
@@ -91,7 +91,7 @@ void CommitService::handleEvent(EnginedServiceManager& serviceManager, const Com
         task.status = TaskStatus::Pending;
         m_queue.push_back(std::move(task));
 
-        LOG_INFO("task enqueued (id={}, queue_size={})", m_queue.back().id, m_queue.size());
+        LOG_DEBUG("Commit queued (task_id={}, queue_depth={})", m_queue.back().id, m_queue.size());
         sendQueueStatus(serviceManager);
 
         bool anyRunning = false;
@@ -117,7 +117,7 @@ void CommitService::handleEvent(EnginedServiceManager& serviceManager, const Com
             if (t.status == TaskStatus::Running)
             {
                 t.status = TaskStatus::Done;
-                LOG_DEBUG("task done (id={})", t.id);
+                LOG_INFO("Commit applied: all daemons converged (task_id={})", t.id);
                 break;
             }
         }
@@ -140,7 +140,9 @@ void CommitService::handleEvent(EnginedServiceManager& serviceManager, const Com
             if (t.status == TaskStatus::Running)
             {
                 t.status = TaskStatus::Failed;
-                LOG_ERROR("task failed, reload did not converge (id={})", t.id);
+                LOG_ERROR(
+                    "Commit failed: daemons did not converge on the new config before the reload timeout (task_id={})",
+                    t.id);
                 break;
             }
         }
@@ -157,7 +159,7 @@ void CommitService::handleEvent(EnginedServiceManager& serviceManager, const Com
     }
 
     default:
-        LOG_WARN("unhandled event (type={})", static_cast<std::uint32_t>(event.type()));
+        LOG_WARN("Commit event dropped: unhandled type (type={})", static_cast<std::uint32_t>(event.type()));
         break;
     }
 }
@@ -180,7 +182,7 @@ void CommitService::handleAction(EnginedServiceManager& serviceManager, const Co
 
         if (!running)
         {
-            LOG_ERROR("ApplyCommit fired but no Running task found");
+            LOG_ERROR("Commit apply skipped: no running task in the queue");
             return;
         }
 
@@ -191,7 +193,7 @@ void CommitService::handleAction(EnginedServiceManager& serviceManager, const Co
         }
         catch (const std::exception& e)
         {
-            LOG_ERROR("failed to parse commit payload (error={})", e.what());
+            LOG_ERROR("Commit failed: payload is not valid JSON (task_id={}, error={})", running->id, e.what());
             running->status = TaskStatus::Failed;
             sendQueueStatus(serviceManager);
             startNext(serviceManager);
@@ -200,7 +202,7 @@ void CommitService::handleAction(EnginedServiceManager& serviceManager, const Co
 
         if (!changes.is_array())
         {
-            LOG_ERROR("payload root must be a JSON array");
+            LOG_ERROR("Commit failed: payload root is not a JSON array (task_id={})", running->id);
             running->status = TaskStatus::Failed;
             sendQueueStatus(serviceManager);
             startNext(serviceManager);
@@ -219,7 +221,7 @@ void CommitService::handleAction(EnginedServiceManager& serviceManager, const Co
 
             if (scopeName.empty() || domain.empty() || !change.contains("values"))
             {
-                LOG_WARN("skipping malformed change entry");
+                LOG_WARN("Commit change skipped: entry lacks scope, domain or values (task_id={})", running->id);
                 failed++;
                 continue;
             }
@@ -227,22 +229,20 @@ void CommitService::handleAction(EnginedServiceManager& serviceManager, const Co
             const json& values = change["values"];
             if (!values.is_object())
             {
-                LOG_WARN("'values' not object (scope={}, domain={})", scopeName, domain);
+                LOG_WARN("Commit change skipped: 'values' is not an object (task_id={}, scope={}, domain={})",
+                         running->id, scopeName, domain);
                 failed++;
                 continue;
             }
 
-            // Two levels now, not three. The system/service split under each daemon was there to
-            // say "infrastructure" versus "what an operator picked"; the scope says that instead —
-            // `global` is the infrastructure, and mgmtd refuses to route a change addressing it.
             root[scopeName][domain].merge_patch(values);
-            LOG_DEBUG("staged (scope={}, domain={}, keys={})", scopeName, domain, values.size());
+            LOG_DEBUG("Commit change staged (scope={}, domain={}, keys={})", scopeName, domain, values.size());
             applied++;
         }
 
         if (applied == 0)
         {
-            LOG_ERROR("no changes staged, task failed (id={})", running->id);
+            LOG_ERROR("Commit failed: no valid changes to stage (task_id={}, skipped={})", running->id, failed);
             running->status = TaskStatus::Failed;
             sendQueueStatus(serviceManager);
             startNext(serviceManager);
@@ -251,18 +251,17 @@ void CommitService::handleAction(EnginedServiceManager& serviceManager, const Co
 
         if (!pz::config::Config::commitConfig(root))
         {
-            LOG_ERROR("commitConfig failed, task failed (id={})", running->id);
+            LOG_ERROR("Commit failed: running_config write failed — check the database (task_id={})", running->id);
             running->status = TaskStatus::Failed;
             sendQueueStatus(serviceManager);
             startNext(serviceManager);
             return;
         }
 
-        LOG_INFO("committed new running_config version, scheduling reload "
-                 "(id={}, staged={}, skipped={})",
-                 running->id, applied, failed);
+        LOG_INFO("Commit written to running_config; reloading daemons (task_id={}, config_version={}, changes={}, "
+                 "skipped={})",
+                 running->id, pz::config::Config::runningConfigVersion(), applied, failed);
 
-        // Intentionally skips following daemon (i.e., engined, ipcd, mgmtd)
         static constexpr pz::ipc::IpcDaemon kServiceDaemons[] = {
             pz::ipc::IpcDaemon::Authd,
             pz::ipc::IpcDaemon::Probed,
@@ -279,18 +278,11 @@ void CommitService::handleAction(EnginedServiceManager& serviceManager, const Co
             cfgMsg->setCmd(pz::ipc::IpcCmd::ConfigApply);
             cfgMsg->setFlags(pz::ipc::IpcProtocol::toFlag(pz::ipc::IpcFlag::Request));
             serviceManager.txRouter().handleIpcMessage(std::move(cfgMsg));
-            LOG_DEBUG("ConfigReload sent (dst={})", pz::ipc::IpcProtocol::daemonToStr(dst));
+            LOG_DEBUG("ConfigApply sent (dst={})", pz::ipc::IpcProtocol::daemonToStr(dst));
         }
 
         pz::config::Config::invalidateConfigCache();
 
-        // State that has nothing left to be about, dropped now that the new document is live.
-        // AFTER invalidateConfigCache and not before: the prune reads the committed configuration
-        // to decide what survives, and the cached copy above this line is the one it replaced.
-        //
-        // Here rather than in each editor's own path because engined is the sole database writer
-        // and this is where a version becomes real. A console that deleted the row and the key in
-        // two steps would leave the second one undone whenever a publish half-failed.
         serviceManager.credentialService().pruneAiCredentials();
 
         serviceManager.bootstrapService().scheduleServiceReload();
@@ -298,7 +290,7 @@ void CommitService::handleAction(EnginedServiceManager& serviceManager, const Co
     }
 
     default:
-        LOG_WARN("unhandled action (type={})", static_cast<std::uint32_t>(action.type()));
+        LOG_WARN("Commit action dropped: unhandled type (type={})", static_cast<std::uint32_t>(action.type()));
         break;
     }
 }

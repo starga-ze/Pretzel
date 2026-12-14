@@ -1,17 +1,3 @@
-// The staging registry across a Configuration page load.
-//
-//   node --test tests/test_settings_staging.cjs
-//
-// No jsdom and no network: the eight tab modules are loaded into a stubbed context on a tab none
-// of them renders for, so what runs is exactly the path that decides the Config Review button —
-// each module's load() and the staging.refresh() it ends with.
-//
-// It exists because of a bug that unit tests could not have caught. refresh() asks EVERY provider
-// whether it is dirty, and each module calls it when its OWN load finishes — so a module that
-// leaves `deployed` and its staged copy out of step across an await is read in that state by the
-// others. Two of them did, and reported their whole domain as deleted for as long as the await
-// took: the button lit up with a count on arrival and went out again. Nothing is wrong with any
-// one module in isolation, which is the point.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
@@ -19,17 +5,12 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const WWW = path.join(__dirname, '..', 'mgmtd', 'www', 'js');
-// Script order as settings.html lists it: the shared dialog surfaces, then the staging layer,
-// then the tab modules that register providers against it.
 const MODULES = ['table-tools',
                  'ui/modal', 'ui/diff', 'ui/device-test',
                  'settings/draft', 'settings/staging', 'settings/review', 'settings/revert',
                  'ai-provider', 'ai-route', 'sites', 'config',
                  'api-keys', 'endpoints', 'api-connectors', 'users'];
 
-// Enough of a running-config for every module to find its own domain populated. The counts are
-// what matter: a domain that comes back empty cannot show this failure, because an empty
-// `deployed` matches the empty staged copy a module starts with.
 const CONFIG = {
   pretzel: {
     site: {
@@ -71,7 +52,6 @@ function makeStorage(seed) {
   });
 }
 
-// A DOM that answers everything and does nothing. The modules under test do not render here.
 const inert = new Proxy({}, {
   get(_, p) {
     if (p === 'querySelectorAll') return () => [];
@@ -178,8 +158,6 @@ test('a clean page load never claims a candidate', async () => {
     + claimed.map(t => `[${t.dirty.join(', ')}]`).join(' '));
 });
 
-// The registry's arrays are built inside the sandbox, whose Array is not this realm's, so
-// deepEqual would compare prototypes and not contents. Carry them across as plain data.
 const keys = (nms) => Array.from(nms.staging.dirtyKeys(), String);
 
 test('every module ends the load reporting clean', async () => {
@@ -188,7 +166,6 @@ test('every module ends the load reporting clean', async () => {
 });
 
 test('a staged draft is reported, and stays reported', async () => {
-  // One site renamed. The count must reach 1 and never fall back to 0 while the draft is there.
   const staged = [{ oid: 's1', name: 'HQ renamed', description: '' }];
   const { trace, NMS } = await loadPage({ drafts: { 'pz.draft.sites': JSON.stringify(staged) } });
   assert.ok(trace.some(t => t.n > 0), 'a staged draft was never reported');

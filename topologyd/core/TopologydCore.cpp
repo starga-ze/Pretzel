@@ -1,5 +1,6 @@
 #include "TopologydCore.h"
 #include "util/Logger.h"
+#include <unistd.h>
 
 namespace pz::topologyd
 {
@@ -10,13 +11,13 @@ TopologydCore::TopologydCore() : Core("topologyd")
 
 bool TopologydCore::onInit()
 {
-    LOG_INFO("topologyd: starting up");
+    LOG_INFO("topologyd starting: site topology composition (pid={})", ::getpid());
 
     m_ipcClient = std::make_unique<pz::ipc::IpcClient>(ipcConfig(), pz::ipc::IpcDaemon::Topologyd);
 
     if (!m_ipcClient->init())
     {
-        LOG_ERROR("failed to initialize IPC client");
+        LOG_ERROR("topologyd startup aborted: IPC client failed to initialise; topology requests cannot be served");
         return false;
     }
 
@@ -28,7 +29,7 @@ bool TopologydCore::onInit()
 
     if (!m_txRouter or !m_rxRouter)
     {
-        LOG_ERROR("failed to initialize IPC router");
+        LOG_ERROR("topologyd startup aborted: IPC router failed to initialise");
         return false;
     }
 
@@ -37,7 +38,7 @@ bool TopologydCore::onInit()
 
     if (!m_serviceManager)
     {
-        LOG_ERROR("TopologydServiceManager init failed");
+        LOG_ERROR("topologyd startup aborted: service manager failed to initialise");
         return false;
     }
 
@@ -45,7 +46,7 @@ bool TopologydCore::onInit()
 
     if (!m_process)
     {
-        LOG_ERROR("TopologydProcess init failed");
+        LOG_ERROR("topologyd startup aborted: process loop failed to initialise");
         return false;
     }
 
@@ -59,7 +60,7 @@ void TopologydCore::onLoop()
 {
     if (!m_process->start())
     {
-        LOG_ERROR("process failed to start");
+        LOG_ERROR("topologyd main loop not entered: process failed to start; daemon will exit");
         return;
     }
 
@@ -72,7 +73,7 @@ void TopologydCore::onLoop()
 
 void TopologydCore::onShutdown()
 {
-    LOG_INFO("shutting down");
+    LOG_INFO("topologyd stopping");
 
     pz::util::Logger::Shutdown();
 }

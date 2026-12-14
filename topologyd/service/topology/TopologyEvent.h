@@ -12,7 +12,7 @@ namespace pz::topologyd
 enum class TopologyEventType : std::uint32_t
 {
     Unknown = 0,
-    ReceiveRequest = 1,   // mgmtd asked for one site's composed picture
+    ReceiveRequest = 1,
 };
 
 class TopologyEvent final : public TopologydEvent

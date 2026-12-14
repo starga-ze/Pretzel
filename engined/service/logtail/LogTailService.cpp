@@ -20,8 +20,6 @@ using pz::db::Database;
 
 const std::string kLogDir = "/var/log/pretzel";
 
-// Every daemon writing under kLogDir. engined tails its own file too — its ingest lines just become
-// data like any other, bounded by retention.
 const std::vector<std::string> kDaemons = {"ipcd",       "engined",   "mgmtd", "authd",
                                            "probed",     "collectord", "topologyd", "apid"};
 
@@ -29,15 +27,10 @@ constexpr auto kPollInterval = std::chrono::seconds(2);
 constexpr auto kPruneInterval = std::chrono::seconds(60);
 constexpr int kRetentionDays = 7;
 
-// Cap one pass so a huge burst (or a first-time large file) can't stall the main loop; the rest is
-// caught up on subsequent passes.
 constexpr std::uint64_t kMaxReadBytes = 4u * 1024u * 1024u;
 
-// Rows per INSERT statement — keeps each statement and its parameter list a sane size.
 constexpr std::size_t kInsertBatch = 200;
 
-// A file log line: "[2026-07-22 13:46:19.996][INFO][File.cpp:89] message" once ANSI is stripped.
-// Groups: 1=timestamp 2=level 3=source-location 4=message.
 const std::regex& headerRe()
 {
     static const std::regex re(
@@ -45,8 +38,6 @@ const std::regex& headerRe()
     return re;
 }
 
-// spdlog colours the level in-band (short_level_flag), so file lines carry ESC sequences. Strip every
-// CSI/escape run so the stored message is clean text — this is the bulk of the old "noise".
 std::string stripAnsi(const std::string& in)
 {
     std::string out;
@@ -55,7 +46,6 @@ std::string stripAnsi(const std::string& in)
     {
         if (in[i] == '\033')
         {
-            // Skip ESC then an optional '[' and the parameter/intermediate bytes up to the final byte.
             ++i;
             if (i < in.size() && in[i] == '[')
             {
@@ -63,11 +53,11 @@ std::string stripAnsi(const std::string& in)
                 while (i < in.size() && !(in[i] >= '@' && in[i] <= '~'))
                     ++i;
                 if (i < in.size())
-                    ++i; // consume the final byte
+                    ++i;
             }
             else if (i < in.size())
             {
-                ++i; // a lone two-byte escape
+                ++i;
             }
             continue;
         }
@@ -90,7 +80,7 @@ int levelFromText(const std::string& lvl)
         return 4;
     if (lvl == "CRITICAL")
         return 5;
-    return 2; // "unkn" and anything unexpected map to info
+    return 2;
 }
 
 }
@@ -98,7 +88,7 @@ int levelFromText(const std::string& lvl)
 void LogTailService::start()
 {
     m_started = true;
-    LOG_INFO("log tail service started (daemons={})", kDaemons.size());
+    LOG_INFO("System log tailing started (daemons={})", kDaemons.size());
 }
 
 void LogTailService::poll(std::chrono::steady_clock::time_point now)
@@ -130,7 +120,7 @@ void LogTailService::tailDaemon(const std::string& daemon)
 
     struct ::stat st{};
     if (::stat(path.c_str(), &st) != 0)
-        return; // no file yet — daemon not started
+        return;
 
     const std::uint64_t inode = static_cast<std::uint64_t>(st.st_ino);
     const std::uint64_t size = static_cast<std::uint64_t>(st.st_size);
@@ -148,8 +138,6 @@ void LogTailService::tailDaemon(const std::string& daemon)
         }
     }
 
-    // First sight of this daemon: start at the current end so we tail forward instead of backfilling a
-    // possibly-large existing file (old format, already-rotated history). Rows accrue from now on.
     if (!haveCk)
     {
         db.exec("INSERT INTO system_log_offset (daemon, inode, offset_b) VALUES ($1,$2,$3) "
@@ -158,7 +146,6 @@ void LogTailService::tailDaemon(const std::string& daemon)
         return;
     }
 
-    // Rotation (fresh inode) or truncation (shrunk below our mark): restart at the head of the file.
     if (inode != ckInode || size < offset)
         offset = 0;
 
@@ -182,16 +169,11 @@ void LogTailService::tailDaemon(const std::string& daemon)
     f.read(buf.data(), static_cast<std::streamsize>(want));
     buf.resize(static_cast<std::size_t>(f.gcount()));
 
-    // Whole lines only: anything past the last newline is a partial line still being written — leave
-    // it in the file and pick it up next pass.
     const auto lastNl = buf.find_last_of('\n');
     if (lastNl == std::string::npos)
         return;
     buf.resize(lastNl + 1);
 
-    // Fold lines into entries. A header line opens an entry; lines without a header continue the one
-    // before them (multi-line messages). Each entry remembers its byte position so the last, possibly
-    // still-growing, entry can be left unconsumed for next pass.
     struct Pending
     {
         std::uint64_t pos;
@@ -228,7 +210,6 @@ void LogTailService::tailDaemon(const std::string& daemon)
             pending.back().entry.message += '\n';
             pending.back().entry.message += line;
         }
-        // else: a continuation with no open entry (offset landed mid-message) — drop as noise.
     }
 
     std::vector<Entry> toInsert;
@@ -236,22 +217,19 @@ void LogTailService::tailDaemon(const std::string& daemon)
 
     if (pending.size() >= 2)
     {
-        // Every entry but the last was closed by a following header, so it is complete.
         toInsert.reserve(pending.size() - 1);
         for (std::size_t i = 0; i + 1 < pending.size(); ++i)
             toInsert.push_back(std::move(pending[i].entry));
-        newOffset = offset + pending.back().pos; // leave the last entry's bytes for next pass
+        newOffset = offset + pending.back().pos;
     }
     else if (pending.size() == 1)
     {
-        // A lone entry might still be growing; don't insert it, but skip any leading noise before it.
         newOffset = offset + pending.front().pos;
         if (newOffset == offset)
-            return; // nothing to consume yet — wait for the next entry to close this one
+            return;
     }
     else
     {
-        // No header at all in this region: orphan/noise lines. Consume them so we don't rescan.
         newOffset = offset + buf.size();
     }
 
@@ -263,8 +241,6 @@ bool LogTailService::flushBatch(const std::string& daemon, const std::vector<Ent
 {
     auto& db = Database::instance();
 
-    // Rows and the checkpoint move together: on any failure we roll back and leave the offset where it
-    // was, so the same bytes are retried next pass rather than lost or half-written.
     if (!db.exec("BEGIN"))
         return false;
 
@@ -311,9 +287,6 @@ bool LogTailService::flushBatch(const std::string& daemon, const std::vector<Ent
         return false;
     }
 
-    // Deliberately silent: logging each batch here would write to engined.log, which this very tailer
-    // then re-ingests next pass — a self-feeding trickle that never goes quiet even when idle. The
-    // inserted rows are their own evidence; start() already logs that the service is running.
     return true;
 }
 

@@ -1,11 +1,3 @@
-// Covers pz::ipc::IpcProtocol — the wire header's flag helpers, byte-order conversion and
-// enum/string mappings.
-//
-// This is a hand-rolled protocol shared by eight daemons, so its rules live nowhere but in this
-// code. Two of them are worth pinning hard: the header is exactly 16 bytes (any drift silently
-// desynchronises every peer), and hostToNet/netToHost must round-trip (a mistake here turns
-// into "works on this machine" and nothing else).
-
 #include "ipc/IpcMessage.h"
 #include "ipc/IpcProtocol.h"
 
@@ -16,23 +8,15 @@
 
 using namespace pz::ipc;
 
-// ── Wire header layout ──────────────────────────────────────────────────────────────────
-
 TEST(IpcWireHeaderLayout, IsSixteenBytes)
 {
-    // Also asserted statically in the header; repeated here so a layout change fails a test
-    // with a readable name rather than only a compile error deep in an include chain.
     EXPECT_EQ(16u, sizeof(IpcWireHeader));
 }
 
 TEST(IpcWireHeaderLayout, ProtocolVersionIsTheExpectedOne)
 {
-    // A bump is intentional and must be deliberate: every daemon has to ship together, since
-    // decode() rejects a frame whose version differs.
     EXPECT_EQ(2, IPC_PROTOCOL_VERSION);
 }
-
-// ── Flags ───────────────────────────────────────────────────────────────────────────────
 
 TEST(IpcProtocolFlags, ToFlagProducesTheDocumentedBits)
 {
@@ -53,7 +37,6 @@ TEST(IpcProtocolFlags, OrFlagCombinesBoth)
 
 TEST(IpcProtocolFlags, OrFlagDoesNotSetUnrelatedBits)
 {
-    // engined sends Response|Error for a failed request; it must not read as a Request.
     const auto combined = IpcProtocol::orFlag(IpcFlag::Response, IpcFlag::Error);
 
     EXPECT_FALSE(IpcProtocol::hasFlag(combined, IpcFlag::Request));
@@ -81,8 +64,6 @@ TEST(IpcProtocolFlags, FlagsToStrNamesEverySetBit)
     EXPECT_NE(std::string::npos, s.find("Response")) << "got: " << s;
     EXPECT_NE(std::string::npos, s.find("Error")) << "got: " << s;
 }
-
-// ── Byte order ──────────────────────────────────────────────────────────────────────────
 
 namespace
 {
@@ -120,8 +101,6 @@ TEST(IpcProtocolByteOrder, HostToNetThenNetToHostRoundTrips)
 
 TEST(IpcProtocolByteOrder, SingleByteFieldsAreUntouched)
 {
-    // Byte-order conversion applies to the multi-byte fields only; converting a uint8 would be
-    // a no-op that still signals confusion about the layout.
     const IpcWireHeader net = IpcProtocol::hostToNet(sampleHeader());
 
     EXPECT_EQ(IPC_PROTOCOL_VERSION, net.version);
@@ -144,8 +123,6 @@ TEST(IpcProtocolByteOrder, RoundTripSurvivesExtremeValues)
     EXPECT_EQ(0xFFFFFFFFu, restored.payloadLen);
 }
 
-// ── Enum ↔ string ───────────────────────────────────────────────────────────────────────
-
 TEST(IpcProtocolNaming, DaemonRoundTripsThroughItsName)
 {
     const IpcDaemon daemons[] = {IpcDaemon::Ipcd,  IpcDaemon::Engined, IpcDaemon::Mgmtd,
@@ -167,9 +144,6 @@ TEST(IpcProtocolNaming, UnknownDaemonNameIsRejectedRatherThanGuessed)
 
 TEST(IpcProtocolNaming, EveryCommandHasAName)
 {
-    // A command added to the enum but not to cmdToStr shows up as the fallback string, which
-    // makes every log line about it useless. These are the ones the API connector path uses —
-    // one request command per operation, all answered by the single ApiConnectorTestResponse.
     const IpcCmd cmds[] = {IpcCmd::ClientHello,
                            IpcCmd::ServerHello,
                            IpcCmd::LocalUserUpdate,
@@ -200,12 +174,6 @@ TEST(IpcProtocolNaming, DistinctCommandsHaveDistinctNames)
     EXPECT_STRNE(IpcProtocol::cmdToStr(IpcCmd::ApiCredentialStateUpdate),
                  IpcProtocol::cmdToStr(IpcCmd::LocalUserUpdate));
 }
-
-// ── Message flags ─────────────────────────────────────────────────────────────────────────────
-//
-// The flag byte is how a receiver tells an answer from a question. Every router in the system
-// branches on these, and they are a bitfield rather than an enum precisely so an error response
-// can be both — so the predicates have to be independent of each other, not a switch in disguise.
 
 TEST(IpcMessageFlags, EachPredicateAnswersForItsOwnFlagOnly)
 {
@@ -249,8 +217,6 @@ TEST(IpcMessageFlags, NoFlagsMeansNoneOfThePredicatesHold)
 
 TEST(IpcMessageFlags, UnknownBitsDoNotSatisfyAnyPredicate)
 {
-    // A peer running a newer build may set bits this one does not know. They must be ignored, not
-    // read as whichever flag happens to share a byte with them.
     IpcMessage msg;
     msg.setFlags(0xF0);
 

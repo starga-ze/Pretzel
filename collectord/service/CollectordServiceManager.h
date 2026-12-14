@@ -45,7 +45,6 @@ public:
 
     CollectordTxRouter& txRouter();
 
-    // Pumped by CollectordProcess::tick(), so anything scheduled on it completes on the main loop.
     boost::asio::io_context& ioContext();
 
 private:

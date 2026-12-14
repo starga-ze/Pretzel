@@ -11,9 +11,6 @@
 
 namespace pz::mgmtd
 {
-
-// One query-string value from a request target, decoded; empty when absent. Every GET route that
-// takes filters parses its target this way, so the parser lives here rather than once per controller.
 inline std::string queryParam(const std::string& target, const std::string& key)
 {
     const auto q = target.find('?');
@@ -31,8 +28,6 @@ inline std::string queryParam(const std::string& target, const std::string& key)
     return {};
 }
 
-// Fill an HTTP response in one line — the small shape every web handler ends on. Inline in a header
-// so each controller shares the one definition rather than repeating it.
 inline void fill(pz::http::HttpResponse& r, int status, std::string body,
                  std::string contentType = "application/json; charset=utf-8")
 {
@@ -41,19 +36,9 @@ inline void fill(pz::http::HttpResponse& r, int status, std::string body,
     r.body = std::move(body);
 }
 
-// Read a request body that must be a JSON object, or answer 400 and say so.
-//
-// Every handler that takes a body was writing this itself, and each copy stopped one step short:
-// it checked that the body PARSED, not that it was an object. A body of `[]`, `42` or `null`
-// parses perfectly and then throws out of the first `input.value(...)` — nlohmann's value() is an
-// object accessor — and there is no try/catch between here and the socket, so a well-formed but
-// wrong-shaped body took the daemon down rather than earning a 400. Requiring the object here is
-// what makes that a refusal instead.
-//
-// Returns false when it has already filled `resp`; the caller's whole error path is `return`.
 inline bool parseBody(const pz::http::HttpRequest& req, pz::http::HttpResponse& resp, nlohmann::json& out)
 {
-    out = nlohmann::json::parse(req.body, nullptr, /*allow_exceptions=*/false);
+    out = nlohmann::json::parse(req.body, nullptr, false);
     if (out.is_discarded())
     {
         fill(resp, 400, R"({"error":"invalid JSON body"})");
@@ -67,8 +52,6 @@ inline bool parseBody(const pz::http::HttpRequest& req, pz::http::HttpResponse& 
     return true;
 }
 
-// The session cookie value, or empty. Shared by the router's auth gate and the handlers that read
-// the session (logout, whoami); inline here so there is one parser and no separate translation unit.
 inline std::string sessionCookie(const pz::http::HttpRequest& req)
 {
     const std::string& cookies = req.cookie;

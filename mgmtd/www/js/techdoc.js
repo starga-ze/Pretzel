@@ -1,4 +1,3 @@
-/* Appliance-owned corpus refresh. Hiding the dialog never cancels the worker. */
 (function () {
   'use strict';
   window.NMS = window.NMS || {};
@@ -10,10 +9,6 @@
   let exceptions = null, exceptionsOpen = false, exceptionsBusy = false, exceptionFilter = '';
   let exceptionTimer = null, exceptionSeq = 0;
 
-  // A technical noun phrase per reason, and nothing else: "HTTP 404" rather than "Gone", because
-  // the operator reading this row is about to open the page and check, and the wording they match
-  // against is the protocol's. Anything unmapped falls back to its own name, so a reason added
-  // later is visible before it is translated.
   const REASON = {
     unsupported_template:   'Unsupported template',
     http_404:               'HTTP 404',
@@ -30,9 +25,6 @@
   };
   const reasonLabel = r => REASON[r] || r;
 
-  // Three outcomes, because there are only three things that happen to a page. Two are verdicts
-  // about the site; the third is this crawler admitting it could not read the page, which is the
-  // only one anybody can act on - so it is the only one marked.
   const BUCKETS = [
     {key: 'collected', label: 'Collected'},
     {key: 'excluded',  label: 'Excluded'},
@@ -47,8 +39,6 @@
     if (!r.ok) throw Error(d.error || `Request failed (${r.status}).`);
     return d;
   }
-  // mgmtd answers these with a ticket and collects the real answer on a later poll, so every
-  // read of pretzel-ai goes through the same two steps rather than each caller repeating them.
   async function ask(url) {
     const { ticket } = await api(url);
     for (let i = 0; i < 90; i++) {
@@ -64,10 +54,6 @@
     try { status = await ask('/api/techdoc/status'); statusError = ''; }
     catch (e) { statusError = e.message; }
   }
-  // Read from the run's stored observations, so this answers mid-run as well as afterwards.
-  // A quiet call is the timer refreshing what is already on screen: it must not blank the list
-  // to a spinner, and a blip must not replace the rows with an error — only an opening request
-  // has nothing to fall back on and has to say so.
   async function loadExceptions(reason, quiet) {
     if (!quiet) { exceptionsBusy = true; exceptionFilter = reason || ''; updateProgress(); }
     const mine = ++exceptionSeq;
@@ -81,9 +67,6 @@
       if (mine === exceptionSeq) { exceptionsBusy = false; updateProgress(); scheduleExceptionRefresh(); }
     }
   }
-  // Five seconds, not the one the progress bar runs on: an answer costs a ticket round trip, and
-  // rows that move under a reader once a second cannot be read at all. Only while the crawl is
-  // still producing them, and only while the panel is open to show them.
   function scheduleExceptionRefresh() {
     clearTimeout(exceptionTimer);
     if (!exceptionsOpen || !running() || !document.getElementById('tdProgress')) return;
@@ -129,9 +112,6 @@
       <div id="tdStartError" role="alert"></div></div>`,
       '<button class="btn-sm" id="tdDismiss">Close</button><button class="btn-sm btn-primary" id="tdStart">Start</button>');
 
-    // The console's own dropdown rather than the operating system's, as every other select in this
-    // product uses. The hidden <select> stays as the value store, so the .value read below is
-    // unchanged.
     window.NMS.utils.enhanceSelects(ov.querySelector('#cmBody'));
 
     ov.querySelector('#tdDismiss').onclick = () => window.NMS.modal.close();
@@ -143,7 +123,6 @@
       try {
         await api('/api/techdoc/refresh', {method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({scope, dry_run})});
         prog = {running:true,stage:'discover',dry_run}; notice = ''; cancelling = false;
-        // The operator may have closed or replaced the modal while POST was in flight.
         if (ov.classList.contains('open') && ov.querySelector('#tdConfirm')) openProgress();
         startPolling();
       } catch (e) {
@@ -156,9 +135,6 @@
     };
   }
   function openProgress() {
-    // The list belongs to whichever run this window is about, and opening the window is the only
-    // moment that can change. Cleared here rather than on every poll, which would drop the list
-    // out from under someone reading it.
     exceptions = null; exceptionsOpen = false; exceptionFilter = ''; clearTimeout(exceptionTimer);
     window.NMS.modal.open('Tech Documentation update', '<div id="tdProgress"></div>',
       '<button class="btn-sm" id="tdHide">Close</button><button class="btn-sm td-cancel" id="tdCancel">Cancel update</button>');
@@ -177,16 +153,11 @@
   }
   function updateProgress() {
     const box = document.getElementById('tdProgress');
-    // Update in place: never reopen the shared modal on a timer.
     if (!box) return;
     const p = prog || {}, final = !!p.final;
-    // The live stream sends `done`; a finished run is rebuilt from its stored summary, which
-    // records the same number as `processed`. Reading only one left "Last result" at 0 / 22,192.
     const done = Number(p.done ?? p.processed ?? 0);
     const percent = p.total ? Math.min(100, Math.round(100 * done / p.total)) : 0;
     const label = {discover:'Discovering documents',fetch:'Reading and verifying',reconcile:'Reconciling corpus',done:'Completed',ok:'Completed',cancelled:'Cancelled',failed:'Failed'}[p.stage] || p.stage || 'Starting';
-    // This rebuilds the whole box once a second, which silently returned the exception list to
-    // the top on every tick — unreadable while scrolled into it. Read before the write.
     const scrolled = box.querySelector('.td-exc-rows')?.scrollTop || 0;
     box.innerHTML = `<p class="dlg-lede">${p.dry_run ? 'Preview · ' : ''}${esc(label)}</p>
       <div class="td-bar" role="progressbar" aria-label="Documents checked" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><div class="td-bar-fill" style="width:${percent}%"></div></div>
@@ -203,9 +174,6 @@
     const button = document.getElementById('tdCancel');
     if (button) { button.hidden = final; button.disabled = cancelling; button.textContent = cancelling ? 'Cancelling…' : 'Cancel update'; }
   }
-  // Excluded merges the two verdicts about the site - not documentation, and gone from it -
-  // because to an operator they are one fact: the page is correctly not in the corpus. The
-  // reasons behind them stay one click away rather than on screen as four parallel numbers.
   function buckets(p) {
     const value = {collected: Number(p.collected || 0), excluded: Number(p.excluded || 0),
                    unknown: Number(p.unknown || 0)};
@@ -214,8 +182,6 @@
         <span class="td-bucket-n">${num(value[b.key])}</span>
         <span class="td-bucket-name">${esc(b.label)}</span>
       </div>`).join('');
-    // A disclosure rather than a button: what it reveals belongs to the counts above it, and a
-    // button reads as an action taken elsewhere. Open, it joins the panel below into one card.
     const open = value.excluded + value.unknown;
     return `<div class="td-buckets">${rows}</div>
       ${open ? `<button class="td-disclose" id="tdExceptions" aria-expanded="${exceptionsOpen}">
@@ -226,12 +192,6 @@
     if (exceptionsBusy && !exceptions) return '<p class="cm-loading">Loading…</p>';
     if (exceptions?.error) return `<p class="op-msg err">${esc(exceptions.error)}</p>`;
     const items = exceptions?.exceptions || [], tally = exceptions?.tally || [];
-    // Grouped under the bucket each reason belongs to, because the reason alone does not say
-    // whether a page was ruled out or merely unread — and those have opposite consequences.
-    // Grouped under the bucket each reason belongs to, because the reason alone does not say
-    // whether a page was ruled out or merely unread — and those have opposite consequences.
-    // Reasons that did not occur are listed too, dimmed: "checked, did not happen" is a fact
-    // worth showing, and a row that simply vanishes cannot say it.
     const chip = t => `<button class="btn-sm td-chip${exceptionFilter === t.reason ? ' is-on' : ''}${
         t.count ? '' : ' is-nil'}" data-reason="${esc(t.reason)}" ${t.count ? '' : 'disabled'}>${esc(reasonLabel(t.reason))} <b>${num(t.count)}</b></button>`;
     const group = (label, key) => {
@@ -264,7 +224,7 @@
       exceptionsOpen = !exceptionsOpen;
       if (exceptionsOpen && !exceptions) return loadExceptions('');
       updateProgress();
-      scheduleExceptionRefresh();   // starts it on open, and clears it on close
+      scheduleExceptionRefresh();
     };
     document.querySelectorAll('#tdProgress .td-chip').forEach(chip => {
       chip.onclick = () => loadExceptions(chip.dataset.reason);
@@ -281,7 +241,6 @@
       try {
         const d = await api('/api/techdoc/progress');
         if (mine !== generation) return;
-        // A daemon restart may lose its in-memory progress slot. Do not display false success.
         if (d.idle && !d.running) {
           prog = {stage:'failed',final:true,error:'Progress is no longer available. Check the last run status.'};
         } else prog = Object.assign({}, prog, d);

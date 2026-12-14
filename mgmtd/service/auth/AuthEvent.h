@@ -8,14 +8,6 @@
 
 namespace pz::mgmtd
 {
-
-// An authentication answer from another daemon.
-//
-// AuthService had no event entry point before this: it is a set of synchronous helpers the web
-// controllers call, which is right for login() and validateSession() — those answer inside the
-// request that asked. SAML is the exception. The assertion is verified by authd, so the answer
-// arrives later, over IPC, addressed to a ticket the browser is polling. That is an event, and it
-// belongs to the auth domain rather than to whichever router happened to receive it.
 enum class AuthEventType : std::uint32_t
 {
     Unknown = 0,

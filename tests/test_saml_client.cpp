@@ -1,14 +1,3 @@
-// authd's SAML client, over the half that does not need a signed assertion.
-//
-// buildAuthnRedirectUrl() has to produce something an IdP can actually read back: the AuthnRequest
-// is DEFLATE'd, base64'd and percent-encoded, and every one of those three steps is a place where
-// a plausible-looking URL comes out the far end as garbage. So the assertions here undo the whole
-// chain and read the XML, rather than pattern-matching the encoded blob.
-//
-// verifyResponse() is covered only on its rejection paths — the ones that decide whether a forged
-// login gets in. Those all run before any valid signature would be needed, which is what makes
-// them testable without minting a certificate.
-
 #include "service/auth/SamlClient.h"
 
 #include "util/Logger.h"
@@ -129,8 +118,6 @@ std::string base64Decode(const std::string& in)
     return out;
 }
 
-// Raw DEFLATE (windowBits -15), the framing RFC 4180 §3.4.4.1 mandates for HTTP-Redirect. If the
-// client ever emitted a zlib- or gzip-wrapped stream instead, this call is what would notice.
 std::string rawInflate(const std::string& in)
 {
     z_stream zs{};
@@ -157,7 +144,6 @@ std::string rawInflate(const std::string& in)
     return ret == Z_STREAM_END ? out : std::string{};
 }
 
-// The full journey back: query value -> percent-decode -> base64-decode -> inflate -> XML.
 std::string authnRequestXml(const std::string& redirectUrl)
 {
     return rawInflate(base64Decode(percentDecode(queryValue(redirectUrl, "SAMLRequest"))));
@@ -193,8 +179,6 @@ std::string base64EncodePlain(const std::string& raw)
 
 }
 
-// ── buildAuthnRedirectUrl: refusal ──────────────────────────────────────────────────────────────
-
 TEST(SamlAuthnRequest, RefusesWhenSamlIsDisabled)
 {
     auto cfg = baseConfig();
@@ -205,8 +189,6 @@ TEST(SamlAuthnRequest, RefusesWhenSamlIsDisabled)
     EXPECT_EQ("saml disabled", r.error);
     EXPECT_TRUE(r.redirectUrl.empty());
 }
-
-// ── buildAuthnRedirectUrl: the URL around the payload ───────────────────────────────────────────
 
 TEST(SamlAuthnRequest, SendsTheBrowserToTheConfiguredSsoUrl)
 {
@@ -223,7 +205,6 @@ TEST(SamlAuthnRequest, AppendsToAnSsoUrlThatAlreadyCarriesAQuery)
     const auto r = configured(cfg).buildAuthnRedirectUrl("");
     ASSERT_TRUE(r.success) << r.error;
 
-    // A second '?' would make the whole SAMLRequest part of the previous parameter's value.
     EXPECT_EQ(1u, std::count(r.redirectUrl.begin(), r.redirectUrl.end(), '?')) << r.redirectUrl;
     EXPECT_EQ("acme", queryValue(r.redirectUrl, "tenant"));
     EXPECT_FALSE(queryValue(r.redirectUrl, "SAMLRequest").empty());
@@ -237,8 +218,6 @@ TEST(SamlAuthnRequest, PercentEncodesTheBase64PayloadSoItSurvivesTheQueryString)
     const std::string encoded = queryValue(r.redirectUrl, "SAMLRequest");
     ASSERT_FALSE(encoded.empty());
 
-    // base64 emits '+', '/' and '='. Raw in a query string, '+' silently becomes a space at the
-    // other end and the payload no longer inflates.
     EXPECT_EQ(std::string::npos, encoded.find('+'));
     EXPECT_EQ(std::string::npos, encoded.find('/'));
     EXPECT_EQ(std::string::npos, encoded.find('='));
@@ -262,13 +241,9 @@ TEST(SamlAuthnRequest, RelayStateCannotSmuggleInAnotherParameter)
     const auto r = configured(baseConfig()).buildAuthnRedirectUrl("x&SAMLRequest=forged");
     ASSERT_TRUE(r.success) << r.error;
 
-    // Decoding the value must give the caller's string back whole, and the real payload must not
-    // have been displaced by the injected one.
     EXPECT_EQ("x&SAMLRequest=forged", percentDecode(queryValue(r.redirectUrl, "RelayState")));
     EXPECT_FALSE(authnRequestXml(r.redirectUrl).empty()) << "the genuine SAMLRequest must still parse";
 }
-
-// ── buildAuthnRedirectUrl: what the IdP actually receives ───────────────────────────────────────
 
 TEST(SamlAuthnRequest, PayloadInflatesBackToTheAuthnRequestXml)
 {
@@ -295,8 +270,6 @@ TEST(SamlAuthnRequest, PayloadNamesThisServiceProviderAndItsAcsUrl)
     const std::string xml = authnRequestXml(r.redirectUrl);
     ASSERT_FALSE(xml.empty());
 
-    // The IdP posts its answer to whatever ACS URL this request names, so a wrong value here sends
-    // a valid assertion somewhere else entirely.
     EXPECT_NE(std::string::npos, xml.find("AssertionConsumerServiceURL=\"" + cfg.acsUrl + "\""));
     EXPECT_NE(std::string::npos, xml.find("<saml:Issuer>" + cfg.spEntityId + "</saml:Issuer>"));
     EXPECT_NE(std::string::npos, xml.find("Destination=\"" + cfg.idpSsoUrl + "\""));
@@ -307,8 +280,6 @@ TEST(SamlAuthnRequest, PayloadIdMatchesTheReturnedRequestId)
     const auto r = configured(baseConfig()).buildAuthnRedirectUrl("");
     ASSERT_TRUE(r.success) << r.error;
 
-    // The caller keeps requestId to match InResponseTo against; it only works if it is the ID that
-    // actually went out.
     EXPECT_NE(std::string::npos, authnRequestXml(r.redirectUrl).find("ID=\"" + r.requestId + "\""));
 }
 
@@ -321,8 +292,6 @@ TEST(SamlAuthnRequest, RequestIdIsAValidXmlIdAndFreshEveryTime)
     ASSERT_TRUE(first.success);
     ASSERT_TRUE(second.success);
 
-    // xsd:ID is an NCName: it may not start with a digit, which is why the leading underscore is
-    // there and not decoration.
     ASSERT_FALSE(first.requestId.empty());
     EXPECT_EQ('_', first.requestId.front());
     EXPECT_EQ(33u, first.requestId.size());
@@ -338,8 +307,6 @@ TEST(SamlAuthnRequest, IssueInstantIsUtcInXmlDateTimeForm)
     const auto at = xml.find("IssueInstant=\"");
     ASSERT_NE(std::string::npos, at);
 
-    // 2026-09-15T04:05:06Z — the trailing Z is what tells the IdP this is UTC rather than local
-    // time, and a clock-skew window is judged against it.
     const std::string instant = xml.substr(at + 14, 20);
     ASSERT_EQ(20u, instant.size()) << instant;
     EXPECT_EQ('T', instant[10]) << instant;
@@ -347,8 +314,6 @@ TEST(SamlAuthnRequest, IssueInstantIsUtcInXmlDateTimeForm)
     EXPECT_EQ('-', instant[4]) << instant;
     EXPECT_EQ(':', instant[13]) << instant;
 }
-
-// ── verifyResponse: the rejections that keep a forged login out ─────────────────────────────────
 
 TEST(SamlVerifyResponse, RefusesWhenSamlIsDisabled)
 {
@@ -388,8 +353,6 @@ TEST(SamlVerifyResponse, RejectsWellFormedXmlThatIsNotSigned)
         R"(<saml:Subject><saml:NameID>admin@example.com</saml:NameID></saml:Subject>)"
         R"(</saml:Assertion></samlp:Response>)";
 
-    // This is the whole point of SAML: a response that merely *says* who the user is proves
-    // nothing. Without a signature the assertion is attacker-supplied text.
     const auto r = configured(baseConfig()).verifyResponse(base64EncodePlain(unsignedResponse));
     EXPECT_FALSE(r.success) << "an unsigned assertion was accepted";
     EXPECT_FALSE(r.error.empty());
@@ -398,8 +361,6 @@ TEST(SamlVerifyResponse, RejectsWellFormedXmlThatIsNotSigned)
 
 TEST(SamlVerifyResponse, RejectsAResponseSignedByAnUnknownIssuerCertificate)
 {
-    // A Signature element that is present but cannot be checked against the configured IdP
-    // certificate must fail closed, not fall back to "well, it had a signature".
     const std::string forged =
         R"(<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol")"
         R"( xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r1" Version="2.0">)"
@@ -415,8 +376,6 @@ TEST(SamlVerifyResponse, RejectsAResponseSignedByAnUnknownIssuerCertificate)
     EXPECT_TRUE(r.groups.empty());
 }
 
-// SamlClient::configure() logs, and LOG_* dereferences the logger without checking it. Initialise
-// it into a scratch file and mute it — this suite asserts on return values, not on log lines.
 int main(int argc, char** argv)
 {
     const auto logFile = std::filesystem::temp_directory_path() / "pretzel-tests" / "saml-client.log";

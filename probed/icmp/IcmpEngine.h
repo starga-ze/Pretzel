@@ -6,6 +6,8 @@
 #include "io/Epoll.h"
 #include "socket/IcmpSocket.h"
 
+#include "util/LogThrottle.h"
+
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -58,6 +60,7 @@ private:
     bool m_initialized{false};
 
     std::chrono::steady_clock::time_point m_nextReopenAt{};
+    pz::util::FailureLatch m_reopenLatch;
 
     pz::io::Epoll m_epoll;
     std::vector<epoll_event> m_events;
